@@ -86,6 +86,19 @@ function WorkspaceContent() {
     thinkingText?: string;
     feedback?: 'like' | 'dislike';
     attachedFiles?: AttachedFile[];
+    attachments?: Array<{
+      id?: string;
+      type?: string;
+      name?: string;
+      mimeType?: string;
+      preview?: string;
+      fullUrl?: string;
+      sourceUrl?: string;
+      prompt?: string;
+      provider?: string;
+      model?: string;
+      isGeneratedImage?: boolean;
+    }>;
   };
   const DEFAULT_CONV_ID = 'conv-1';
   const DEFAULT_WELCOME_MSG: WorkspaceMessage[] = [{
@@ -478,18 +491,25 @@ function WorkspaceContent() {
     abortControllerRef.current = controller;
 
     try {
-      const resp = await fetch(`${getApiUrl()}/api/conversations/${targetConvId}/messages/stream`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        signal: controller.signal,
-        body: JSON.stringify({
-          content: fullPrompt,
-          mode: activeMode,
-          model: selectedModel,
-          attachments: currentFiles,
-        }),
-      });
+      const makeStreamRequest = () =>
+        fetch(`${getApiUrl()}/api/conversations/${targetConvId}/messages/stream`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          signal: controller.signal,
+          body: JSON.stringify({
+            content: fullPrompt,
+            mode: activeMode,
+            model: selectedModel,
+            attachments: currentFiles,
+          }),
+        });
+
+      let resp = await makeStreamRequest();
+      if (resp.status === 401) {
+        await apiClient.post('/api/auth/refresh').catch(() => {});
+        resp = await makeStreamRequest();
+      }
 
       if (!resp.ok || !resp.body) {
         const errJson = await resp.json().catch(() => ({}));
@@ -572,10 +592,11 @@ function WorkspaceContent() {
         );
       } else {
         const errorMsg = e?.message || getAPIErrorMessage();
+        const displayErr = errorMsg.startsWith('⚠️') ? errorMsg : `⚠️ ${errorMsg}`;
         setMessages(prev =>
           prev.map(m =>
             m.id === tempAiMsgId
-              ? { ...m, isThinking: false, isStreaming: false, content: m.content || `⚠️ ${errorMsg}` }
+              ? { ...m, isThinking: false, isStreaming: false, content: m.content || displayErr }
               : m
           )
         );
@@ -855,6 +876,7 @@ function WorkspaceContent() {
                       message={msg}
                       userName={userProfile.name}
                       onRegenerate={() => handleSendMessage(messages.filter(m => m.role === 'user').slice(-1)[0]?.content || 'Explain again')}
+                      onCreateVariation={(imgPrompt) => handleSendMessage(`Generate a fresh creative variation of: ${imgPrompt}`)}
                       onUpdateContent={(id, newContent) =>
                         setMessages(prev => prev.map(m => (m.id === id ? { ...m, content: newContent } : m)))
                       }

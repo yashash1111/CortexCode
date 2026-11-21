@@ -3,13 +3,27 @@
 import React, { useState } from 'react';
 import {
   Bot, Copy, Check, ThumbsUp, ThumbsDown, RefreshCw, Volume2, VolumeX,
-  Pause, Play, Sparkles, User, Bookmark, Download, Edit3, Save
+  Pause, Play, Sparkles, User, Bookmark, Download, Edit3, Save, Maximize2, Wand2, X
 } from 'lucide-react';
 import { useToast } from '@/providers/ToastProvider';
 import { useTextToSpeech } from '@/hooks/useTextToSpeech';
 import { CodeBlock } from '@/components/CodeBlock';
 import AttachmentViewer from './AttachmentViewer';
 import type { AttachedFile } from './types';
+
+export interface GeneratedImageAttachment {
+  id?: string;
+  type?: string;
+  name?: string;
+  mimeType?: string;
+  preview?: string;
+  fullUrl?: string;
+  sourceUrl?: string;
+  prompt?: string;
+  provider?: string;
+  model?: string;
+  isGeneratedImage?: boolean;
+}
 
 export interface MessageProps {
   message: {
@@ -23,13 +37,15 @@ export interface MessageProps {
     thinkingText?: string;
     feedback?: 'like' | 'dislike';
     attachedFiles?: AttachedFile[];
+    attachments?: GeneratedImageAttachment[];
   };
   userName: string;
   onRegenerate?: () => void;
+  onCreateVariation?: (prompt: string) => void;
   onUpdateContent?: (id: string, newContent: string) => void;
 }
 
-export default function MessageItem({ message, userName, onRegenerate, onUpdateContent }: MessageProps) {
+export default function MessageItem({ message, userName, onRegenerate, onCreateVariation, onUpdateContent }: MessageProps) {
   const toast = useToast();
   const tts = useTextToSpeech();
   const [copied, setCopied] = useState(false);
@@ -37,6 +53,7 @@ export default function MessageItem({ message, userName, onRegenerate, onUpdateC
   const [isEditingNote, setIsEditingNote] = useState(false);
   const [editedContent, setEditedContent] = useState(message.content);
   const [noteSaved, setNoteSaved] = useState(false);
+  const [lightboxImage, setLightboxImage] = useState<GeneratedImageAttachment | null>(null);
 
   const handleSaveNote = () => {
     try {
@@ -277,6 +294,74 @@ export default function MessageItem({ message, userName, onRegenerate, onUpdateC
           <AttachmentViewer attachments={message.attachedFiles} isUser={isUser} />
         )}
 
+        {/* AI Generated / Searched Images Viewer */}
+        {!isUser && Array.isArray(message.attachments) && message.attachments.some(a => a.type === 'image' && a.preview) && (
+          <div className="my-3 grid grid-cols-1 gap-3">
+            {message.attachments
+              .filter(a => a.type === 'image' && a.preview)
+              .map((img, idx) => {
+                const imgSrc = img.preview!;
+                const fullSrc = img.fullUrl || imgSrc;
+                return (
+                  <div
+                    key={img.id || idx}
+                    className="rounded-2xl border border-[var(--accent-border)] bg-[var(--bg-secondary)] overflow-hidden shadow-lg"
+                  >
+                    <div className="relative bg-black/20 flex items-center justify-center">
+                      <img
+                        src={imgSrc}
+                        alt={img.prompt || img.name || 'Generated image'}
+                        className="w-full max-h-[480px] object-contain cursor-zoom-in"
+                        onClick={() => setLightboxImage(img)}
+                      />
+                    </div>
+                    <div className="px-3.5 py-2.5 border-t border-[var(--border-default)] flex items-center justify-between gap-2 flex-wrap text-xs">
+                      <div className="text-[11px] text-[var(--text-muted)] truncate max-w-xs">
+                        {img.provider ? `${img.provider} · ${img.model || ''}` : img.name}
+                      </div>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => setLightboxImage(img)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] text-[11px] cursor-pointer"
+                        >
+                          <Maximize2 size={12} /> View Full Size
+                        </button>
+                        <a
+                          href={fullSrc}
+                          download={img.name || 'cortexcode-image.png'}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] text-[11px]"
+                        >
+                          <Download size={12} /> Download
+                        </a>
+                        {onRegenerate && (
+                          <button
+                            type="button"
+                            onClick={onRegenerate}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] text-[11px] cursor-pointer"
+                          >
+                            <RefreshCw size={12} /> Regenerate
+                          </button>
+                        )}
+                        {onCreateVariation && img.prompt && (
+                          <button
+                            type="button"
+                            onClick={() => onCreateVariation(img.prompt!)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--accent-soft)] hover:opacity-90 border border-[var(--accent-border)] text-[var(--accent-primary)] text-[11px] font-medium cursor-pointer"
+                          >
+                            <Wand2 size={12} /> Create Variation
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+          </div>
+        )}
+
         {/* Message Content Body */}
         {message.isThinking || (!message.content && message.isStreaming) ? (
           <div className="flex items-center gap-2.5 py-2 px-3.5 my-1 rounded-xl bg-[var(--accent-soft)] border border-[var(--accent-border)] w-fit">
@@ -440,6 +525,29 @@ export default function MessageItem({ message, userName, onRegenerate, onUpdateC
           className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 flex items-center justify-center font-bold text-xs text-white shrink-0 shadow-md mt-0.5"
         >
           {userName ? userName.charAt(0).toUpperCase() : <User size={15} />}
+        </div>
+      )}
+      {/* Full-Size Image Lightbox */}
+      {lightboxImage && (
+        <div
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4"
+          onClick={() => setLightboxImage(null)}
+        >
+          <div className="relative max-w-5xl max-h-[90vh] flex flex-col items-center gap-3" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              onClick={() => setLightboxImage(null)}
+              className="self-end p-2 rounded-full bg-white/10 hover:bg-white/20 text-white cursor-pointer"
+              aria-label="Close image preview"
+            >
+              <X size={18} />
+            </button>
+            <img
+              src={lightboxImage.fullUrl || lightboxImage.preview}
+              alt={lightboxImage.prompt || lightboxImage.name || 'Full size'}
+              className="max-w-full max-h-[80vh] rounded-2xl object-contain shadow-2xl"
+            />
+          </div>
         </div>
       )}
     </div>

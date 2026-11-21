@@ -81,25 +81,58 @@ export const geminiAdapter: ProviderAdapter = {
 
   async *stream(params: AdapterCallParams): AsyncGenerator<string, AdapterCallResult, unknown> {
     const payload = buildGeminiPayload(params.messages, params.temperature, params.maxTokens, params.responseFormat);
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${params.model}:streamGenerateContent?alt=sse&key=${params.apiKey}`;
+    const candidateModels = Array.from(
+      new Set([params.model, 'gemini-3-flash-preview', 'gemini-3.1-flash-lite-preview'])
+    );
+
+    let resp: globalThis.Response | null = null;
+    let activeModel = params.model;
+    let lastErr: unknown;
+
+    for (const modelName of candidateModels) {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:streamGenerateContent?alt=sse&key=${params.apiKey}`;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), params.timeoutMs);
+      try {
+        const candidateResp = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          signal: controller.signal,
+        });
+        clearTimeout(timer);
+
+        if (candidateResp.ok && candidateResp.body) {
+          resp = candidateResp;
+          activeModel = modelName;
+          break;
+        }
+        const errBody = await candidateResp.text().catch(() => '');
+        const classified = classifyProviderError('gemini', {
+          response: { status: candidateResp.status, data: { message: errBody || `HTTP ${candidateResp.status}` } },
+        });
+        lastErr = classified;
+        if (classified.kind === 'auth_error' || classified.kind === 'bad_request') {
+          throw classified;
+        }
+      } catch (err) {
+        clearTimeout(timer);
+        const classified = classifyProviderError('gemini', err);
+        lastErr = classified;
+        if (classified.kind === 'auth_error' || classified.kind === 'bad_request') {
+          throw classified;
+        }
+      }
+    }
+
+    if (!resp || !resp.body) {
+      throw lastErr || new Error('Gemini streaming failed across candidate models');
+    }
+
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), params.timeoutMs);
 
     try {
-      const resp = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-        signal: controller.signal,
-      });
-
-      if (!resp.ok || !resp.body) {
-        const errBody = await resp.text().catch(() => '');
-        throw classifyProviderError('gemini', {
-          response: { status: resp.status, data: { message: errBody || `HTTP ${resp.status}` } },
-        });
-      }
-
       const reader = resp.body.getReader();
       const decoder = new TextDecoder('utf-8');
       let buffer = '';
@@ -138,7 +171,7 @@ export const geminiAdapter: ProviderAdapter = {
       if (!outputTokens) outputTokens = approxTokens(fullText);
       return {
         content: fullText,
-        model: params.model,
+        model: activeModel,
         inputTokens,
         outputTokens,
         totalTokens: inputTokens + outputTokens,
