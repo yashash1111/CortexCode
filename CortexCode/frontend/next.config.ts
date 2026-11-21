@@ -45,6 +45,30 @@ const nextConfig: NextConfig = {
         destination: `${backendUrl}/api/github-intel/:path*`,
       },
       {
+        source: '/api/conversations',
+        destination: `${backendUrl}/api/conversations`,
+      },
+      {
+        source: '/api/conversations/:path*',
+        destination: `${backendUrl}/api/conversations/:path*`,
+      },
+      {
+        source: '/api/chat/:path*',
+        destination: `${backendUrl}/api/chat/:path*`,
+      },
+      {
+        source: '/api/mock-interviews/:path*',
+        destination: `${backendUrl}/api/mock-interviews/:path*`,
+      },
+      {
+        source: '/api/admin/:path*',
+        destination: `${backendUrl}/api/admin/:path*`,
+      },
+      {
+        source: '/api/images/:path*',
+        destination: `${backendUrl}/api/images/:path*`,
+      },
+      {
         source: '/api/backend-health',
         destination: `${backendUrl}/health`,
       },

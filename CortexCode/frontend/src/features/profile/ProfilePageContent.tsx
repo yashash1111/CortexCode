@@ -96,6 +96,7 @@ export function ProfilePageContent() {
   const [newSkillName, setNewSkillName] = useState('');
   const [newSkillCategory, setNewSkillCategory] = useState<ProfileSkill['category']>('language');
   const [newSkillLevel, setNewSkillLevel] = useState<ProfileSkill['level']>('intermediate');
+  const [editingSkill, setEditingSkill] = useState<ProfileSkill | null>(null);
   const [savingSkills, setSavingSkills] = useState(false);
 
   // Preferences State
@@ -737,24 +738,99 @@ export function ProfilePageContent() {
             <p className="text-xs text-[var(--text-muted)]">No skills added yet. Add your languages, frameworks, and tools above.</p>
           ) : (
             <div className="flex flex-wrap gap-2.5">
-              {skills.map((skill) => (
-                <div
-                  key={skill.id}
-                  className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] text-xs"
-                >
-                  <span className="font-semibold text-[var(--text-primary)]">{skill.name}</span>
-                  <span className="text-[10px] text-[var(--accent-primary)]">{skill.category} · {skill.level}</span>
-                  <button
-                    type="button"
-                    onClick={() => handleRemoveSkill(skill.id)}
-                    disabled={savingSkills}
-                    className="p-0.5 text-[var(--text-muted)] hover:text-[var(--status-error)] cursor-pointer"
-                    title="Remove skill"
+              {skills.map((skill) =>
+                editingSkill?.id === skill.id ? (
+                  <div
+                    key={skill.id}
+                    className="inline-flex flex-wrap items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[var(--bg-secondary)] border border-[var(--accent-border)] text-xs"
                   >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ))}
+                    <input
+                      type="text"
+                      value={editingSkill.name}
+                      onChange={(e) => setEditingSkill({ ...editingSkill, name: e.target.value })}
+                      className="w-28 px-2 py-1 rounded-lg bg-[var(--input-bg)] border border-[var(--input-border)] text-xs text-[var(--text-primary)] outline-none"
+                    />
+                    <select
+                      value={editingSkill.category}
+                      onChange={(e) =>
+                        setEditingSkill({ ...editingSkill, category: e.target.value as ProfileSkill['category'] })
+                      }
+                      className="px-2 py-1 rounded-lg bg-[var(--input-bg)] border border-[var(--input-border)] text-xs text-[var(--text-primary)] outline-none capitalize"
+                    >
+                      {(['language', 'framework', 'tool', 'other'] as const).map((c) => (
+                        <option key={c} value={c}>{c}</option>
+                      ))}
+                    </select>
+                    <select
+                      value={editingSkill.level}
+                      onChange={(e) =>
+                        setEditingSkill({ ...editingSkill, level: e.target.value as ProfileSkill['level'] })
+                      }
+                      className="px-2 py-1 rounded-lg bg-[var(--input-bg)] border border-[var(--input-border)] text-xs text-[var(--text-primary)] outline-none capitalize"
+                    >
+                      {(['beginner', 'intermediate', 'advanced', 'expert'] as const).map((l) => (
+                        <option key={l} value={l}>{l}</option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={savingSkills || !editingSkill.name.trim()}
+                      onClick={async () => {
+                        const nextSkills = skills.map((s) => (s.id === skill.id ? editingSkill : s));
+                        setSavingSkills(true);
+                        try {
+                          const updated = await saveProfileSkills(nextSkills);
+                          setSkills(updated.skills || nextSkills);
+                          setEditingSkill(null);
+                          toast.showSuccess('Skill Updated', `${editingSkill.name} updated.`);
+                        } catch {
+                          toast.showError('Update Failed', 'Could not update skill.');
+                        } finally {
+                          setSavingSkills(false);
+                        }
+                      }}
+                      className="p-1 text-[var(--status-success)] hover:opacity-80 cursor-pointer"
+                      title="Save skill"
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEditingSkill(null)}
+                      className="p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                      title="Cancel"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ) : (
+                  <div
+                    key={skill.id}
+                    className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] text-xs"
+                  >
+                    <span className="font-semibold text-[var(--text-primary)]">{skill.name}</span>
+                    <span className="text-[10px] text-[var(--accent-primary)] capitalize">{skill.category} · {skill.level}</span>
+                    <button
+                      type="button"
+                      onClick={() => setEditingSkill(skill)}
+                      disabled={savingSkills}
+                      className="p-0.5 text-[var(--text-muted)] hover:text-[var(--accent-primary)] cursor-pointer"
+                      title="Edit skill"
+                    >
+                      <Edit3 className="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveSkill(skill.id)}
+                      disabled={savingSkills}
+                      className="p-0.5 text-[var(--text-muted)] hover:text-[var(--status-error)] cursor-pointer"
+                      title="Remove skill"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )
+              )}
             </div>
           )}
         </div>

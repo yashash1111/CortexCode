@@ -287,6 +287,7 @@ export class ConversationService {
     mode: string;
     provider?: string;
     model?: string;
+    attachments?: unknown;
   }): Promise<MessageItemDTO> {
     const activeMode = normalizeChatMode(params.mode);
     const msg = await prisma.$transaction(async (tx) => {
@@ -298,6 +299,7 @@ export class ConversationService {
           mode: activeMode,
           provider: params.provider,
           model: params.model,
+          ...(params.attachments ? { attachments: params.attachments as any } : {}),
         },
       });
       await tx.conversation.update({

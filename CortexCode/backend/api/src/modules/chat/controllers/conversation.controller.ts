@@ -4,6 +4,8 @@ import { AIGateway, GatewayMessage } from '../../ai/services/aiGateway';
 import { AIService } from '../../ai/services/aiService';
 import { normalizeChatMode } from '../../ai/services/modePrompts';
 import { redactSecrets } from '../../ai/services/secretRedactor';
+import { classifyImageIntent } from '../../ai/services/imageIntent';
+import { ImageGenerationService } from '../../ai/services/imageGeneration.service';
 
 function writeSseEvent(res: Response, event: string, data: unknown) {
   if (res.writableEnded) return;
@@ -149,6 +151,120 @@ export class ConversationController {
         return;
       }
 
+      const imageIntent = classifyImageIntent(content);
+
+      if (imageIntent === 'image_search') {
+        writeSseEvent(res, 'activity', { stage: 'image_search', detail: 'Searching image sources...' });
+        const found = await ImageGenerationService.searchImages(content);
+        const attachmentsPayload = found.map((img, i) => ({
+          id: `search-img-${Date.now()}-${i}`,
+          type: 'image',
+          name: img.title,
+          mimeType: 'image/jpeg',
+          size: 0,
+          preview: img.thumbUrl,
+          fullUrl: img.url,
+          sourceUrl: img.sourceUrl,
+          isGeneratedImage: true,
+        }));
+        const summaryText =
+          found.length > 0
+            ? `Found ${found.length} images matching your request:`
+            : 'No matching public images were found for that query.';
+        writeSseEvent(res, 'token', { content: summaryText });
+        const savedAi = await ConversationService.saveAssistantMessage({
+          conversationId: ctx.conversation.id,
+          userId,
+          content: summaryText,
+          mode: activeMode,
+          provider: 'wikimedia',
+          model: 'commons-search',
+          attachments: attachmentsPayload,
+        });
+        writeSseEvent(res, 'message_complete', {
+          requestId,
+          conversationId: ctx.conversation.id,
+          message: savedAi,
+          provider: 'wikimedia',
+          model: 'commons-search',
+          usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+        });
+        res.end();
+        return;
+      }
+
+      if (imageIntent === 'generate_image') {
+        writeSseEvent(res, 'activity', {
+          stage: 'generating_image',
+          detail: 'Generating image via centralized AI provider...',
+        });
+        const generated = await ImageGenerationService.generateImage({
+          prompt: content.trim(),
+          userId,
+        });
+        const captionText = generated.caption || `Generated image for: "${content.trim().slice(0, 120)}"`;
+        const imageAttachment = [
+          {
+            id: `gen-img-${Date.now()}`,
+            type: 'image',
+            name: generated.filename,
+            mimeType: generated.mimeType,
+            size: 0,
+            preview: generated.url,
+            prompt: generated.prompt,
+            provider: generated.provider,
+            model: generated.model,
+            isGeneratedImage: true,
+          },
+        ];
+        writeSseEvent(res, 'token', { content: captionText });
+        const savedAi = await ConversationService.saveAssistantMessage({
+          conversationId: ctx.conversation.id,
+          userId,
+          content: captionText,
+          mode: activeMode,
+          provider: generated.provider,
+          model: generated.model,
+          attachments: imageAttachment,
+        });
+        writeSseEvent(res, 'message_complete', {
+          requestId,
+          conversationId: ctx.conversation.id,
+          message: savedAi,
+          provider: generated.provider,
+          model: generated.model,
+          usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+        });
+        res.end();
+        return;
+      }
+
+      let generatedAttachments: unknown[] | undefined;
+      if (imageIntent === 'image_and_code') {
+        writeSseEvent(res, 'activity', {
+          stage: 'generating_image',
+          detail: 'Generating image and source code...',
+        });
+        const generated = await ImageGenerationService.generateImage({
+          prompt: content.trim(),
+          userId,
+        });
+        generatedAttachments = [
+          {
+            id: `gen-img-${Date.now()}`,
+            type: 'image',
+            name: generated.filename,
+            mimeType: generated.mimeType,
+            size: 0,
+            preview: generated.url,
+            prompt: generated.prompt,
+            provider: generated.provider,
+            model: generated.model,
+            isGeneratedImage: true,
+          },
+        ];
+      }
+
       writeSseEvent(res, 'activity', {
         stage: 'generating',
         detail: `Running ${activeMode.toUpperCase()} mode via centralized AI gateway...`,
@@ -223,6 +339,7 @@ export class ConversationController {
         mode: activeMode,
         provider: finalMeta.provider,
         model: finalMeta.model,
+        ...(generatedAttachments ? { attachments: generatedAttachments } : {}),
       });
 
       writeSseEvent(res, 'message_complete', {
