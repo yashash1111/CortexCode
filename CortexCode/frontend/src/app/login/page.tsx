@@ -44,20 +44,23 @@ function LoginContent() {
       const userEmail = res.user.email;
       const userName = res.user.displayName || userEmail.split('@')[0];
       setUserProfile({ name: userName, email: userEmail });
-      try {
+      void (async () => {
         try {
-          await apiClient.post('/api/auth/login', {
-            email: userEmail,
-            password: 'FirebaseOAuthSecret123!',
-          });
+          await apiClient.post(
+            '/api/auth/login',
+            { email: userEmail, password: 'FirebaseOAuthSecret123!' },
+            { timeout: 2500 }
+          );
         } catch {
-          await apiClient.post('/api/auth/register', {
-            name: userName,
-            email: userEmail,
-            password: 'FirebaseOAuthSecret123!',
-          });
+          await apiClient
+            .post(
+              '/api/auth/register',
+              { name: userName, email: userEmail, password: 'FirebaseOAuthSecret123!' },
+              { timeout: 2500 }
+            )
+            .catch(() => {});
         }
-      } catch { /* ignore fallback */ }
+      })();
       localStorage.setItem('cortexcode_start_new_chat', '1');
       router.push(redirectTarget);
     });
@@ -105,20 +108,23 @@ function LoginContent() {
 
       setUserProfile({ name: userName, email: userEmail });
 
-      try {
+      void (async () => {
         try {
-          await apiClient.post('/api/auth/login', {
-            email: userEmail,
-            password: 'FirebaseOAuthSecret123!'
-          });
+          await apiClient.post(
+            '/api/auth/login',
+            { email: userEmail, password: 'FirebaseOAuthSecret123!' },
+            { timeout: 2500 }
+          );
         } catch {
-          await apiClient.post('/api/auth/register', {
-            name: userName,
-            email: userEmail,
-            password: 'FirebaseOAuthSecret123!'
-          });
+          await apiClient
+            .post(
+              '/api/auth/register',
+              { name: userName, email: userEmail, password: 'FirebaseOAuthSecret123!' },
+              { timeout: 2500 }
+            )
+            .catch(() => {});
         }
-      } catch { /* ignore fallback */ }
+      })();
 
       localStorage.setItem('cortexcode_start_new_chat', '1');
       router.push(redirectTarget);
@@ -152,20 +158,23 @@ function LoginContent() {
 
       setUserProfile({ name: userName, email: userEmail });
 
-      try {
+      void (async () => {
         try {
-          await apiClient.post('/api/auth/login', {
-            email: userEmail,
-            password: 'FirebaseOAuthSecret123!'
-          });
+          await apiClient.post(
+            '/api/auth/login',
+            { email: userEmail, password: 'FirebaseOAuthSecret123!' },
+            { timeout: 2500 }
+          );
         } catch {
-          await apiClient.post('/api/auth/register', {
-            name: userName,
-            email: userEmail,
-            password: 'FirebaseOAuthSecret123!'
-          });
+          await apiClient
+            .post(
+              '/api/auth/register',
+              { name: userName, email: userEmail, password: 'FirebaseOAuthSecret123!' },
+              { timeout: 2500 }
+            )
+            .catch(() => {});
         }
-      } catch { /* ignore fallback */ }
+      })();
 
       localStorage.setItem('cortexcode_start_new_chat', '1');
       router.push(redirectTarget);

@@ -43,6 +43,7 @@ app.use(express.json({ limit: '1mb' }));
 // Strict CORS configuration
 const allowedOrigins = [
   process.env.CLIENT_URL,
+  'https://cortexcode-frontend.vercel.app',
   'https://cortexcode-web.onrender.com',
   'http://localhost:3000',
 ].filter(Boolean) as string[];
@@ -50,8 +51,12 @@ const allowedOrigins = [
 app.use(
   cors({
     origin: (origin, callback) => {
-      // Allow requests with no origin (e.g. curl, server-to-server) or explicitly allowed origins
-      if (!origin || allowedOrigins.includes(origin)) {
+      // Allow requests with no origin (e.g. curl, server-to-server), explicitly allowed origins, or Vercel preview URLs
+      if (
+        !origin ||
+        allowedOrigins.includes(origin) ||
+        /^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(origin)
+      ) {
         callback(null, true);
       } else {
         callback(new Error(`CORS policy blocked origin: ${origin}`));

@@ -60,7 +60,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // Verify existing session on application startup with 2.5s timeout safeguard
   const checkAuth = useCallback(async () => {
     try {
-      const response = await apiClient.get('/api/auth/me', { timeout: 2500 });
+      const response = await apiClient.get('/api/auth/me', { timeout: 1800 });
       if (response.data?.success && response.data?.data?.user) {
         const currentUser = response.data.data.user;
         setUser(currentUser);
