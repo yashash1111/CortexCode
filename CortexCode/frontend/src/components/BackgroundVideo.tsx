@@ -33,7 +33,22 @@ export default function BackgroundVideo({ variant = 'home' }: BackgroundVideoPro
 
   return (
     <div suppressHydrationWarning className="contents">
-      {/* Native 2560x1440 H.264 video — GPU-composited without filter blur/upscaling */}
+      {/* Instant 0ms poster backdrop so there is zero blank delay before video streams */}
+      <img
+        src="/background-poster.jpg"
+        alt=""
+        aria-hidden="true"
+        fetchPriority="high"
+        className={`fixed inset-0 w-full h-full object-cover object-center z-[-3] pointer-events-none ${
+          isHome
+            ? 'opacity-100'
+            : isSubtle
+            ? 'opacity-10 dark:opacity-40'
+            : 'opacity-15 dark:opacity-65'
+        }`}
+      />
+
+      {/* Native H.264 video — GPU-composited without filter blur/upscaling */}
       <video
         ref={videoRef}
         autoPlay
@@ -41,11 +56,12 @@ export default function BackgroundVideo({ variant = 'home' }: BackgroundVideoPro
         muted
         playsInline
         preload="auto"
+        poster="/background-poster.jpg"
         disablePictureInPicture
         disableRemotePlayback
         suppressHydrationWarning
         style={{ transform: 'translateZ(0)', backfaceVisibility: 'hidden' }}
-        className={`fixed inset-0 w-full h-full object-cover object-center z-[-2] transition-opacity duration-500 will-change-transform ${
+        className={`fixed inset-0 w-full h-full object-cover object-center z-[-2] will-change-transform ${
           isHome
             ? 'opacity-100'
             : isSubtle
