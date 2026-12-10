@@ -47,7 +47,7 @@ const MOTION_KEY = 'cortexcode_reduced_motion';
 const ThemeContext = createContext<ThemeContextValue>({
   theme: 'system',
   resolvedTheme: 'dark',
-  accentColor: 'purple',
+  accentColor: 'blue',
   density: 'comfortable',
   reducedMotion: false,
   setTheme: () => {},
@@ -91,14 +91,14 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const isPublicDarkOnly = PUBLIC_DARK_ONLY_ROUTES.has(pathname || '/');
   const [theme, setThemeState] = useState<ThemeMode>('system');
   const [resolvedTheme, setResolvedTheme] = useState<ResolvedTheme>('dark');
-  const [accentColor, setAccentState] = useState<AccentColor>('purple');
+  const [accentColor, setAccentState] = useState<AccentColor>('blue');
   const [density, setDensityState] = useState<DensityMode>('comfortable');
   const [reducedMotion, setReducedMotionState] = useState<boolean>(false);
 
   useEffect(() => {
     const syncInitial = () => {
       let storedTheme: ThemeMode = 'system';
-      let storedAccent: AccentColor = 'purple';
+      let storedAccent: AccentColor = 'blue';
       let storedDensity: DensityMode = 'comfortable';
       let storedMotion = false;
 

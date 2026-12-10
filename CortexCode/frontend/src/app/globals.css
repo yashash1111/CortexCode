@@ -134,16 +134,16 @@
 
 [data-theme="dark"] {
   /* 1. Background colors */
-  --bg-main: #070A14;
-  --bg-secondary: #0B1021;
-  --bg-subtle: #131A31;
-  --bg-overlay: rgba(4, 6, 16, 0.78);
+  --bg-main: #0B1220;
+  --bg-secondary: #1E293B;
+  --bg-subtle: #1E293B;
+  --bg-overlay: rgba(11, 18, 32, 0.80);
 
   /* 2. Surface and card colors */
-  --bg-card: #0D1326;
-  --bg-elevated: #121A33;
-  --bg-hover: rgba(124, 58, 237, 0.12);
-  --bg-active: rgba(124, 58, 237, 0.22);
+  --bg-card: #0F172A;
+  --bg-elevated: #1E293B;
+  --bg-hover: rgba(37, 99, 235, 0.14);
+  --bg-active: rgba(37, 99, 235, 0.24);
 
   /* 3. Primary and secondary text */
   --text-primary: #F8FAFC;
@@ -152,28 +152,28 @@
   /* 4. Muted and disabled text */
   --text-muted: #94A3B8;
   --text-disabled: #64748B;
-  --text-inverse: #070A14;
+  --text-inverse: #0B1220;
 
   /* 5. Borders and dividers */
-  --border-default: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(139, 92, 246, 0.28);
-  --border-subtle: rgba(255, 255, 255, 0.05);
+  --border-default: rgba(148, 163, 184, 0.16);
+  --border-strong: rgba(56, 189, 248, 0.30);
+  --border-subtle: rgba(148, 163, 184, 0.08);
 
   /* 6. Primary and secondary buttons */
-  --btn-primary-bg: #6D28D9;
-  --btn-primary-hover: #7C3AED;
-  --btn-primary-text: #FFFFFF;
-  --btn-secondary-bg: #121A33;
-  --btn-secondary-hover: #1A2444;
+  --btn-primary-bg: #2563EB;
+  --btn-primary-hover: #1D4ED8;
+  --btn-primary-text: #F8FAFC;
+  --btn-secondary-bg: #1E293B;
+  --btn-secondary-hover: #283548;
   --btn-secondary-text: #F8FAFC;
-  --btn-secondary-border: rgba(255, 255, 255, 0.12);
+  --btn-secondary-border: rgba(148, 163, 184, 0.20);
 
   /* 7. Accent colors */
-  --accent-primary: #8B5CF6;
-  --accent-primary-hover: #A78BFA;
-  --accent-secondary: #6366F1;
-  --accent-soft: rgba(139, 92, 246, 0.15);
-  --accent-border: rgba(139, 92, 246, 0.35);
+  --accent-primary: #38BDF8;
+  --accent-primary-hover: #60A5FA;
+  --accent-secondary: #2563EB;
+  --accent-soft: rgba(37, 99, 235, 0.16);
+  --accent-border: rgba(56, 189, 248, 0.32);
 
   /* 8. Success colors */
   --status-success: #4ADE80;
@@ -201,30 +201,30 @@
   --input-placeholder: #64748B;
 
   /* 13. Focus and hover colors */
-  --focus-ring: #818CF8;
+  --focus-ring: #38BDF8;
 
   /* 14. Sidebar and navigation colors */
-  --sidebar-bg: #080C1A;
-  --sidebar-border: rgba(255, 255, 255, 0.08);
-  --sidebar-item-hover: rgba(139, 92, 246, 0.1);
-  --sidebar-item-active: rgba(124, 58, 237, 0.22);
-  --header-bg: rgba(8, 12, 26, 0.78);
+  --sidebar-bg: #080E1A;
+  --sidebar-border: rgba(148, 163, 184, 0.12);
+  --sidebar-item-hover: rgba(37, 99, 235, 0.12);
+  --sidebar-item-active: rgba(37, 99, 235, 0.22);
+  --header-bg: rgba(11, 18, 32, 0.82);
 
   /* 15. Modal and dropdown colors */
-  --modal-bg: #0D1326;
-  --modal-border: rgba(139, 92, 246, 0.28);
-  --dropdown-bg: #10172E;
-  --dropdown-border: rgba(255, 255, 255, 0.1);
+  --modal-bg: #0F172A;
+  --modal-border: rgba(56, 189, 248, 0.22);
+  --dropdown-bg: #0F172A;
+  --dropdown-border: rgba(148, 163, 184, 0.16);
   --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.4);
   --shadow-md: 0 8px 24px -4px rgba(0, 0, 0, 0.55);
   --shadow-lg: 0 24px 48px -12px rgba(0, 0, 0, 0.75);
 
   /* 16. Charts and data visualization colors */
-  --chart-grid: rgba(255, 255, 255, 0.08);
+  --chart-grid: rgba(148, 163, 184, 0.10);
   --chart-axis: #94A3B8;
-  --chart-tooltip-bg: #10172E;
-  --chart-tooltip-border: rgba(139, 92, 246, 0.3);
-  --chart-series-1: #8B5CF6;
+  --chart-tooltip-bg: #0F172A;
+  --chart-tooltip-border: rgba(56, 189, 248, 0.30);
+  --chart-series-1: #2563EB;
   --chart-series-2: #38BDF8;
   --chart-series-3: #4ADE80;
   --chart-series-4: #FBBF24;
@@ -295,6 +295,128 @@ body {
   animation: fadeIn 0.18s ease-out forwards;
 }
 
+/* Landing Hero Staggered Entrance Animations */
+@keyframes heroReveal {
+  0% {
+    opacity: 0;
+    transform: translateY(18px) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes authEnter {
+  0% {
+    opacity: 0;
+    transform: translateY(12px) scale(0.99);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes navSlideDown {
+  0% {
+    opacity: 0;
+    transform: translateY(-14px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes gradientFlow {
+  0%, 100% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+}
+
+.animate-nav-enter {
+  animation: navSlideDown 0.65s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-hero-1 {
+  animation: heroReveal 0.7s cubic-bezier(0.16, 1, 0.3, 1) 0.08s both;
+}
+
+.animate-hero-2 {
+  animation: heroReveal 0.8s cubic-bezier(0.16, 1, 0.3, 1) 0.20s both;
+}
+
+.animate-hero-3 {
+  animation: heroReveal 0.8s cubic-bezier(0.16, 1, 0.3, 1) 0.36s both;
+}
+
+.animate-hero-4 {
+  animation: heroReveal 0.8s cubic-bezier(0.16, 1, 0.3, 1) 0.50s both;
+}
+
+.animate-hero-5 {
+  animation: heroReveal 0.8s cubic-bezier(0.16, 1, 0.3, 1) 0.64s both;
+}
+
+.animate-auth-brand {
+  animation: authEnter 0.4s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-auth-card {
+  animation: authEnter 0.45s cubic-bezier(0.22, 1, 0.36, 1) 0.05s both;
+}
+
+.animate-gradient-text {
+  background-size: 200% auto;
+  animation: gradientFlow 5s ease-in-out infinite;
+}
+
+/* AI Thinking Wave & Shimmer */
+@keyframes thinkingPulse {
+  0%, 80%, 100% {
+    transform: scale(0.65);
+    opacity: 0.4;
+  }
+  40% {
+    transform: scale(1.1);
+    opacity: 1;
+  }
+}
+
+@keyframes shimmerSweep {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.animate-thinking-dot-1 {
+  animation: thinkingPulse 1.2s ease-in-out infinite 0s;
+}
+.animate-thinking-dot-2 {
+  animation: thinkingPulse 1.2s ease-in-out infinite 0.18s;
+}
+.animate-thinking-dot-3 {
+  animation: thinkingPulse 1.2s ease-in-out infinite 0.36s;
+}
+
+.animate-shimmer-bar {
+  background: linear-gradient(
+    90deg,
+    rgba(30, 41, 59, 0.5) 0%,
+    rgba(56, 189, 248, 0.16) 50%,
+    rgba(30, 41, 59, 0.5) 100%
+  );
+  background-size: 200% 100%;
+  animation: shimmerSweep 1.8s ease-in-out infinite;
+}
+
 /* Loading Pulse */
 @keyframes loadingBar {
   0% { transform: translateX(-100%); }
@@ -309,9 +431,25 @@ body {
 @media (prefers-reduced-motion: reduce) {
   body,
   .animate-fade-in-up,
+  .animate-nav-enter,
+  .animate-hero-1,
+  .animate-hero-2,
+  .animate-hero-3,
+  .animate-hero-4,
+  .animate-hero-5,
+  .animate-auth-brand,
+  .animate-auth-card,
+  .animate-gradient-text,
+  .animate-thinking-dot-1,
+  .animate-thinking-dot-2,
+  .animate-thinking-dot-3,
+  .animate-shimmer-bar,
   .animate-loading-bar {
     transition: none !important;
     animation: none !important;
+    filter: none !important;
+    transform: none !important;
+    opacity: 1 !important;
   }
 }
 
@@ -456,9 +594,9 @@ body {
 .cortex-ambient-bg {
   background-color: var(--bg-main);
   background-image:
-    radial-gradient(ellipse 65% 45% at 75% 15%, rgba(99, 102, 241, 0.14), transparent 70%),
-    radial-gradient(ellipse 55% 45% at 15% 85%, rgba(139, 92, 246, 0.12), transparent 70%),
-    radial-gradient(ellipse 40% 35% at 50% 45%, rgba(79, 70, 229, 0.08), transparent 70%);
+    radial-gradient(ellipse 65% 45% at 75% 15%, rgba(37, 99, 235, 0.14), transparent 70%),
+    radial-gradient(ellipse 55% 45% at 15% 85%, rgba(56, 189, 248, 0.10), transparent 70%),
+    radial-gradient(ellipse 40% 35% at 50% 45%, rgba(139, 92, 246, 0.04), transparent 70%);
 }
 
 [data-theme="light"] .cortex-ambient-bg {

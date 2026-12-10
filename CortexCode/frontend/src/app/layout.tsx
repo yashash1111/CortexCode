@@ -8,6 +8,11 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: "CortexCode | AI Developer Workspace",
   description: "Context-aware AI for your codebase. Ask questions, detect bugs, and review pull requests instantly.",
+  icons: {
+    icon: "/logo.jpg",
+    shortcut: "/logo.jpg",
+    apple: "/logo.jpg",
+  },
 };
 
 const THEME_INIT_SCRIPT = `

@@ -26,7 +26,7 @@ export function InterviewComposer({
   const [answer, setAnswer] = useState('');
   const [showCodeEditor, setShowCodeEditor] = useState(false);
   const [code, setCode] = useState('');
-  const [language, setLanguage] = useState(defaultLanguage || 'javascript');
+  const [language, setLanguage] = useState((defaultLanguage || 'typescript').toLowerCase());
 
   const handleSend = (action: 'answer' | 'clarification') => {
     if ((!answer.trim() && !code.trim()) || isStreaming || isCompleted) return;
@@ -45,7 +45,7 @@ export function InterviewComposer({
   return (
     <div className="border-t border-[var(--border-default)] bg-[var(--header-bg)] backdrop-blur-xl p-3 sm:p-4 shrink-0">
       {showCodeEditor && (
-        <div className="mb-3 rounded-xl border border-[var(--border-strong)] bg-[var(--code-bg)] overflow-hidden">
+        <div className="mb-3 rounded-xl border border-[var(--border-strong)] bg-[var(--code-bg)] overflow-hidden animate-auth-card">
           <div className="flex items-center justify-between px-3 py-1.5 bg-[var(--code-header-bg)] border-b border-[var(--code-border)]">
             <span className="text-[11px] font-mono text-[var(--text-secondary)]">Code Solution Editor</span>
             <select
@@ -53,7 +53,7 @@ export function InterviewComposer({
               onChange={(e) => setLanguage(e.target.value)}
               className="px-2 py-0.5 rounded bg-[var(--input-bg)] border border-[var(--border-default)] text-xs text-[var(--text-primary)] outline-none"
             >
-              {['javascript', 'typescript', 'python', 'java', 'cpp', 'go', 'sql'].map((lang) => (
+              {['typescript', 'javascript', 'python', 'java', 'cpp', 'go', 'sql'].map((lang) => (
                 <option key={lang} value={lang}>
                   {lang}
                 </option>
@@ -70,7 +70,7 @@ export function InterviewComposer({
         </div>
       )}
 
-      <div className="rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-card)] p-2.5">
+      <div className="rounded-2xl border border-[var(--border-default)] focus-within:border-[#2563EB]/60 bg-[var(--bg-card)] p-2.5 transition-colors">
         <textarea
           value={answer}
           onChange={(e) => setAnswer(e.target.value)}
@@ -98,15 +98,15 @@ export function InterviewComposer({
               disabled={isCompleted}
               className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium border transition-colors cursor-pointer ${
                 showCodeEditor
-                  ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-primary)]'
-                  : 'bg-[var(--bg-secondary)] border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  ? 'bg-[#2563EB]/15 text-[#38BDF8] border-[#2563EB]/40'
+                  : 'bg-[var(--bg-secondary)] text-[var(--text-secondary)] border-[var(--border-default)] hover:bg-[var(--bg-hover)]'
               }`}
             >
               <Code2 className="w-3.5 h-3.5" />
-              <span>{showCodeEditor ? 'Hide Code' : 'Code Editor'}</span>
+              <span>Code Editor</span>
             </button>
 
-            {voiceEnabled && (
+            {voiceEnabled && !isCompleted && !isStreaming && (
               <VoiceInput
                 onTranscript={(text) => setAnswer((prev) => (prev ? `${prev} ${text}` : text))}
               />
@@ -115,10 +115,10 @@ export function InterviewComposer({
             <button
               type="button"
               onClick={() => handleSend('clarification')}
-              disabled={isStreaming || isCompleted || !answer.trim()}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-40 transition-colors cursor-pointer"
+              disabled={isStreaming || isCompleted || (!answer.trim() && !code.trim())}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-[var(--text-secondary)] disabled:opacity-40 cursor-pointer"
             >
-              <HelpCircle className="w-3.5 h-3.5" />
+              <HelpCircle className="w-3.5 h-3.5 text-[#38BDF8]" />
               <span>Ask Clarification</span>
             </button>
 
@@ -126,35 +126,33 @@ export function InterviewComposer({
               type="button"
               onClick={onSkip}
               disabled={isStreaming || isCompleted}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-40 transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-[var(--text-muted)] disabled:opacity-40 cursor-pointer"
             >
               <SkipForward className="w-3.5 h-3.5" />
               <span>Skip</span>
             </button>
           </div>
 
-          <div>
-            {isStreaming ? (
-              <button
-                type="button"
-                onClick={onStopStreaming}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[var(--status-error)] text-white text-xs font-semibold cursor-pointer"
-              >
-                <Square className="w-3 h-3 fill-current" />
-                <span>Stop</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => handleSend('answer')}
-                disabled={isCompleted || (!answer.trim() && !code.trim())}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white text-xs font-semibold disabled:opacity-40 shadow-md transition-all cursor-pointer"
-              >
-                <Send className="w-3.5 h-3.5" />
-                <span>Submit Answer</span>
-              </button>
-            )}
-          </div>
+          {isStreaming ? (
+            <button
+              type="button"
+              onClick={onStopStreaming}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold cursor-pointer shadow-sm"
+            >
+              <Square className="w-3.5 h-3.5 fill-current" />
+              <span>Stop</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => handleSend('answer')}
+              disabled={isCompleted || (!answer.trim() && !code.trim())}
+              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#0EA5E9] hover:from-[#1D4ED8] hover:to-[#0284C7] disabled:opacity-40 text-white text-xs font-semibold shadow-md cursor-pointer"
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span>Submit Answer</span>
+            </button>
+          )}
         </div>
       </div>
     </div>

@@ -1,13 +1,13 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   Menu, Sparkles, ChevronDown, Activity, LogOut, X,
   BarChart3, TrendingUp, Zap, MessageSquare, Code2, FileText,
-  Search, Target, Bot, ShieldCheck, Briefcase, Bell,
-  FolderKanban, Lightbulb, GraduationCap
+  Search, Target, Bot, ShieldCheck, Briefcase
 } from 'lucide-react';
+import NotificationBell, { type AppNotification, type AppNotificationType } from '@/components/NotificationBell';
 import Sidebar from '@/features/chat/Sidebar';
 import EmptyState from '@/features/chat/EmptyState';
 import MessageItem from '@/features/chat/MessageItem';
@@ -115,24 +115,76 @@ function WorkspaceContent() {
   const [activeConvId, setActiveConvId] = useState<string | null>(DEFAULT_CONV_ID);
   const [messages, setMessages] = useState<WorkspaceMessage[]>(DEFAULT_WELCOME_MSG);
   const [hydrated, setHydrated] = useState(false);
+  const backendOfflineRef = useRef(
+    typeof window !== 'undefined' && sessionStorage.getItem('cortexcode_backend_offline') === '1'
+  );
+
+  // Fast startup probe so the first chat/image message never stalls waiting for an offline backend
+  useEffect(() => {
+    fetch('/api/backend-health', { signal: AbortSignal.timeout(500) })
+      .then((r) => {
+        if (!r.ok) {
+          backendOfflineRef.current = true;
+          sessionStorage.setItem('cortexcode_backend_offline', '1');
+        } else {
+          backendOfflineRef.current = false;
+          sessionStorage.removeItem('cortexcode_backend_offline');
+        }
+      })
+      .catch(() => {
+        backendOfflineRef.current = true;
+        try { sessionStorage.setItem('cortexcode_backend_offline', '1'); } catch { /* ignore */ }
+      });
+  }, []);
 
   // Hydrate from localStorage AFTER mount (client-only, avoids SSR mismatch)
   useEffect(() => {
     queueMicrotask(() => {
       try {
+        const savedDraft = localStorage.getItem('cortexcode_draft_input_v1');
+        if (savedDraft) setInputMessage(savedDraft);
+        const savedSearch = localStorage.getItem('cortexcode_sidebar_search_v1');
+        if (savedSearch) setSearchQuery(savedSearch);
+
         const savedConvs = localStorage.getItem(STORAGE_CONVS_KEY);
-        const savedActiveId = localStorage.getItem(STORAGE_ACTIVE_KEY) || DEFAULT_CONV_ID;
+        const parsedConvs: Record<string, WorkspaceConversation[]> = savedConvs
+          ? JSON.parse(savedConvs)
+          : DEFAULT_CONVERSATIONS;
 
-        if (savedConvs) setConversations(JSON.parse(savedConvs));
-        setActiveConvId(savedActiveId);
-
-        const savedMsgs = localStorage.getItem(msgKey(savedActiveId));
-        if (savedMsgs) {
-          setMessages(JSON.parse(savedMsgs));
-        } else if (savedActiveId === DEFAULT_CONV_ID) {
-          setMessages(DEFAULT_WELCOME_MSG);
-        } else {
+        const shouldStartNewChat = localStorage.getItem('cortexcode_start_new_chat') === '1';
+        if (shouldStartNewChat) {
+          localStorage.removeItem('cortexcode_start_new_chat');
+          const newId = createId('conv');
+          const freshConv: WorkspaceConversation = {
+            id: newId,
+            title: 'New Conversation',
+            group: 'Today',
+            model: selectedModel,
+            updatedAt: new Date().toISOString(),
+          };
+          const nextConvs: Record<string, WorkspaceConversation[]> = {
+            ...parsedConvs,
+            'Today': [freshConv, ...(parsedConvs['Today'] || [])],
+          };
+          saveConversations(nextConvs);
+          localStorage.setItem(STORAGE_ACTIVE_KEY, newId);
+          saveMessages(newId, []);
+          setConversations(nextConvs);
+          setActiveConvId(newId);
           setMessages([]);
+        } else {
+          const savedActiveId = localStorage.getItem(STORAGE_ACTIVE_KEY) || DEFAULT_CONV_ID;
+          if (savedConvs) setConversations(parsedConvs);
+          setActiveConvId(savedActiveId);
+
+          const savedMsgs = localStorage.getItem(msgKey(savedActiveId));
+          if (savedMsgs) {
+            setMessages(JSON.parse(savedMsgs));
+          } else if (savedActiveId === DEFAULT_CONV_ID) {
+            setMessages(DEFAULT_WELCOME_MSG);
+          } else {
+            setMessages([]);
+          }
         }
       } catch { /* ignore */ }
       setHydrated(true);
@@ -163,15 +215,78 @@ function WorkspaceContent() {
     }
   }, [activeConvId, hydrated]);
 
+  useEffect(() => {
+    if (!hydrated) return;
+    try {
+      if (searchQuery) {
+        localStorage.setItem('cortexcode_sidebar_search_v1', searchQuery);
+      } else {
+        localStorage.removeItem('cortexcode_sidebar_search_v1');
+      }
+    } catch { /* ignore */ }
+  }, [searchQuery, hydrated]);
+
   // Model & AI Generation State
   const [selectedModel, setSelectedModel] = useState('CortexCode AI (GPT-4o)');
   const [inputMessage, setInputMessage] = useState('');
+
+  useEffect(() => {
+    if (!hydrated) return;
+    try {
+      if (inputMessage) {
+        localStorage.setItem('cortexcode_draft_input_v1', inputMessage);
+      } else {
+        localStorage.removeItem('cortexcode_draft_input_v1');
+      }
+    } catch { /* ignore */ }
+  }, [inputMessage, hydrated]);
   const [isGenerating, setIsGenerating] = useState(false);
   const abortControllerRef = useRef<AbortController | null>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
 
   // Settings Modal State
   const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+
+  const pushNotification = useCallback((type: AppNotificationType, title: string, description: string) => {
+    const item: AppNotification = {
+      id: createId('notif'),
+      type,
+      title,
+      description,
+      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      read: false,
+    };
+    setNotifications(prev => {
+      const next = [item, ...prev].slice(0, 25);
+      try { localStorage.setItem('cortexcode_notifications_v1', JSON.stringify(next)); } catch { /* ignore */ }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    queueMicrotask(() => {
+      try {
+        const raw = localStorage.getItem('cortexcode_notifications_v1');
+        if (raw) {
+          const parsed = JSON.parse(raw) as AppNotification[];
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            setNotifications(parsed);
+            return;
+          }
+        }
+        const initial: AppNotification = {
+          id: createId('notif'),
+          type: 'system',
+          title: 'CortexCode Workspace Ready',
+          description: 'Live Gemini AI streaming and external image search are active.',
+          timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          read: false,
+        };
+        setNotifications([initial]);
+      } catch { /* ignore */ }
+    });
+  }, []);
   const [settingsTab, setSettingsTab] = useState<'profile' | 'dashboard'>('profile');
 
   // Usage Stats
@@ -402,9 +517,10 @@ function WorkspaceContent() {
       debug: '🐛 Debug',
       explain: '📚 Explain',
       notes: '📝 Notes',
-      review: '🔍 Review'
+      review: '🔍 Review',
+      image: '🎨 Image',
     };
-    toast.showInfo('Mode Switched', `${modeNames[mode]} mode is now active`);
+    pushNotification('action', 'Mode Switched', `${modeNames[mode]} mode is now active.`);
   };
 
   // Handle Send Message with Real Backend SSE Streaming
@@ -416,12 +532,12 @@ function WorkspaceContent() {
 
     let resolvedConvId = activeConvId;
 
-    if (!resolvedConvId || resolvedConvId === DEFAULT_CONV_ID || resolvedConvId.startsWith('conv-')) {
+    if (!backendOfflineRef.current && (!resolvedConvId || resolvedConvId === DEFAULT_CONV_ID || resolvedConvId.startsWith('conv-'))) {
       try {
         const res = await apiClient.post('/api/conversations', {
           title: 'New Conversation',
           model: selectedModel,
-        });
+        }, { timeout: 1200 });
         const created = res.data?.data as WorkspaceConversation | undefined;
         if (created?.id) {
           const prevId = resolvedConvId;
@@ -433,6 +549,8 @@ function WorkspaceContent() {
           resolvedConvId = created.id;
         }
       } catch {
+        backendOfflineRef.current = true;
+        try { sessionStorage.setItem('cortexcode_backend_offline', '1'); } catch { /* ignore */ }
         if (!resolvedConvId) {
           const newId = createId('conv');
           setConversations(prev => ({
@@ -490,7 +608,100 @@ function WorkspaceContent() {
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
+    const isImageRequest =
+      activeMode === 'image' ||
+      (currentFiles.length === 0 &&
+        (/\b(generate|create|draw|make|design|render|paint|illustrate|find|search|fetch|show\s+me|get)\b.*\b(image|picture|photo|pic|illustration|artwork|logo|icon|banner|poster|wallpaper|avatar)\b/i.test(
+          userMsg.content
+        ) ||
+          /^(image|photo|picture|pic)\s+(of|for)\s+/i.test(userMsg.content)));
+
+    if (isImageRequest) {
+      setMessages(prev =>
+        prev.map(m => (m.id === tempAiMsgId ? { ...m, thinkingText: 'Searching external image sources...' } : m))
+      );
+      try {
+        const excludeUrls = messages
+          .flatMap((m) => m.attachments || [])
+          .map((a) => a.sourceUrl)
+          .filter((u): u is string => Boolean(u));
+
+        const imgRes = await fetch('/api/generate-image', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
+          body: JSON.stringify({ prompt: userMsg.content, excludeUrls }),
+        });
+        const imgJson = await imgRes.json().catch(() => ({}));
+        if (!imgRes.ok || !imgJson?.success || !imgJson?.data?.imageUrl) {
+          throw new Error(imgJson?.error?.message || 'No external images found.');
+        }
+
+        const { imageUrl, mimeType, sourceUrl, title, provider, model } = imgJson.data as {
+          imageUrl: string;
+          mimeType?: string;
+          sourceUrl?: string;
+          title?: string;
+          provider: string;
+          model: string;
+        };
+
+        setMessages(prev =>
+          prev.map(m =>
+            m.id === tempAiMsgId
+              ? {
+                  ...m,
+                  isThinking: false,
+                  isStreaming: false,
+                  content: `Found image for **"${userMsg.content}"**`,
+                  attachments: [
+                    {
+                      id: createId('img'),
+                      type: 'image',
+                      name: title ? `${title.replace(/[^a-z0-9_-]/gi, '_').slice(0, 40)}.jpg` : 'cortexcode-image.jpg',
+                      mimeType: mimeType || 'image/jpeg',
+                      preview: imageUrl,
+                      fullUrl: imageUrl,
+                      sourceUrl,
+                      prompt: userMsg.content,
+                      provider,
+                      model,
+                      isGeneratedImage: false,
+                    },
+                  ],
+                }
+              : m
+          )
+        );
+        pushNotification('image', 'External Image Found', `Fetched "${userMsg.content}" via ${provider}.`);
+      } catch (imgErr: unknown) {
+        const ie = imgErr as { name?: string; message?: string };
+        if (ie?.name !== 'AbortError') {
+          setMessages(prev =>
+            prev.map(m =>
+              m.id === tempAiMsgId
+                ? {
+                    ...m,
+                    isThinking: false,
+                    isStreaming: false,
+                    content: `⚠️ ${ie?.message || 'Could not find an external image. Please try again.'}`,
+                  }
+                : m
+            )
+          );
+        }
+      } finally {
+        setIsGenerating(false);
+        abortControllerRef.current = null;
+      }
+      return;
+    }
+
     try {
+      if (backendOfflineRef.current) {
+        throw new Error('BACKEND_OFFLINE');
+      }
+
       const makeStreamRequest = () =>
         fetch(`${getApiUrl()}/api/conversations/${targetConvId}/messages/stream`, {
           method: 'POST',
@@ -591,15 +802,123 @@ function WorkspaceContent() {
           prev.map(m => (m.id === tempAiMsgId ? { ...m, isThinking: false, isStreaming: false } : m))
         );
       } else {
-        const errorMsg = e?.message || getAPIErrorMessage();
-        const displayErr = errorMsg.startsWith('⚠️') ? errorMsg : `⚠️ ${errorMsg}`;
+        if (e?.message !== 'BACKEND_OFFLINE') {
+          backendOfflineRef.current = true;
+          try { sessionStorage.setItem('cortexcode_backend_offline', '1'); } catch { /* ignore */ }
+        }
+
+        // Stream directly from local Next.js /api/chat route for instant first-token latency
+        let streamedContent = '';
+        try {
+          const historyPayload = messages
+            .filter(m => !m.isThinking && m.content && m.id !== 'msg-init-1')
+            .slice(-30)
+            .map(m => {
+              const fileNote =
+                m.attachedFiles && m.attachedFiles.length > 0
+                  ? `\n[Attached files: ${m.attachedFiles.map(f => f.name).join(', ')}]`
+                  : '';
+              return { role: m.role, content: `${m.content}${fileNote}` };
+            });
+
+          const localRes = await fetch('/api/chat', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+            body: JSON.stringify({
+              message: fullPrompt,
+              history: historyPayload,
+              mode: activeMode,
+              stream: true,
+            }),
+          });
+
+          if (localRes.ok && localRes.body) {
+            const reader = localRes.body.getReader();
+            const decoder = new TextDecoder('utf-8');
+            let sseBuffer = '';
+            let revealedLen = 0;
+            let streamDone = false;
+
+            // Smooth word-by-word progressive reveal as SSE chunks arrive
+            const revealTimer = setInterval(() => {
+              if (revealedLen < streamedContent.length) {
+                const remaining = streamedContent.length - revealedLen;
+                const step = Math.max(2, Math.min(8, Math.ceil(remaining / 12)));
+                revealedLen = Math.min(streamedContent.length, revealedLen + step);
+                const visibleText = streamedContent.slice(0, revealedLen);
+                setMessages(prev =>
+                  prev.map(m =>
+                    m.id === tempAiMsgId
+                      ? { ...m, isThinking: false, isStreaming: true, content: visibleText }
+                      : m
+                  )
+                );
+              } else if (streamDone) {
+                clearInterval(revealTimer);
+              }
+            }, 18);
+
+            try {
+              while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                sseBuffer += decoder.decode(value, { stream: true });
+                const lines = sseBuffer.split('\n');
+                sseBuffer = lines.pop() || '';
+
+                for (const line of lines) {
+                  const trimmed = line.trim();
+                  if (!trimmed.startsWith('data: ')) continue;
+                  const dataStr = trimmed.slice(6).trim();
+                  if (!dataStr || dataStr === '[DONE]') continue;
+                  try {
+                    const parsed = JSON.parse(dataStr);
+                    if (parsed?.content) {
+                      streamedContent += parsed.content;
+                    }
+                  } catch { /* ignore partial chunk */ }
+                }
+              }
+              streamDone = true;
+
+              // Wait briefly for the progressive reveal to finish typing out remaining text
+              await new Promise<void>((resolve) => {
+                const checkDone = setInterval(() => {
+                  if (revealedLen >= streamedContent.length || controller.signal.aborted) {
+                    clearInterval(checkDone);
+                    clearInterval(revealTimer);
+                    resolve();
+                  }
+                }, 20);
+              });
+            } finally {
+              clearInterval(revealTimer);
+            }
+          } else if (localRes.ok) {
+            const localJson = await localRes.json().catch(() => ({}));
+            if (localJson?.success && localJson?.data?.content) {
+              streamedContent = localJson.data.content;
+            }
+          }
+        } catch { /* ignore */ }
+
+        const wasAborted = controller.signal.aborted;
+        const errorMsg = e?.message && e.message !== 'BACKEND_OFFLINE' ? e.message : getAPIErrorMessage();
+        const stoppedText = streamedContent || '*Generation stopped.*';
+        const displayErr = wasAborted
+          ? stoppedText
+          : streamedContent || (errorMsg.startsWith('⚠️') ? errorMsg : `⚠️ ${errorMsg}`);
         setMessages(prev =>
           prev.map(m =>
             m.id === tempAiMsgId
-              ? { ...m, isThinking: false, isStreaming: false, content: m.content || displayErr }
+              ? { ...m, isThinking: false, isStreaming: false, content: streamedContent || m.content || displayErr }
               : m
           )
         );
+        if (streamedContent && !wasAborted) {
+          pushNotification('ai', `AI Response Ready (${activeMode.toUpperCase()})`, streamedContent.slice(0, 90));
+        }
       }
     } finally {
       setIsGenerating(false);
@@ -680,18 +999,21 @@ function WorkspaceContent() {
         onSelectWorkspaceTab={setActiveWorkspaceTab}
       />
 
-      {/* GLOBAL COMMAND PALETTE (Cmd+K) */}
+      {/* GLOBAL COMMAND PALETTE (Cmd+K / Ctrl+K) */}
       <CommandPalette
         isOpen={showCmdPalette}
+        onOpen={() => setShowCmdPalette(true)}
         onClose={() => setShowCmdPalette(false)}
         onSelectTab={setActiveWorkspaceTab}
+        conversations={conversations}
+        onSelectConversation={handleSelectConversation}
       />
 
       {/* MAIN WORKSPACE CANVAS */}
       <main className="flex-1 flex flex-col h-full cortex-ambient-bg relative overflow-hidden">
 
         {/* TOP NAVIGATION BAR */}
-        <header className="h-14 border-b border-[var(--border-default)] bg-[var(--header-bg)] backdrop-blur-xl px-3 sm:px-6 flex items-center justify-between gap-3 z-20 shrink-0">
+        <header className="h-14 border-b border-[var(--border-default)] bg-[var(--header-bg)] backdrop-blur-xl px-3 sm:px-6 flex items-center justify-between gap-3 z-50 shrink-0">
           <div className="flex items-center gap-2.5 flex-1 min-w-0">
             {/* Mobile Menu Button */}
             <button
@@ -721,21 +1043,28 @@ function WorkspaceContent() {
           <div className="flex items-center gap-2.5 shrink-0">
             <ThemeSwitcher />
 
-            <button
-              type="button"
-              onClick={() =>
-                toast.showInfo(
-                  'System Status',
-                  `All systems operational · ${usageStats.tokensUsed.toLocaleString()} tokens used`
-                )
-              }
-              className="relative p-2 rounded-xl bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
-              title="Notifications"
-              aria-label="Notifications"
-            >
-              <Bell size={15} />
-              <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-rose-500" />
-            </button>
+            <NotificationBell
+              notifications={notifications}
+              tokensUsed={usageStats.tokensUsed}
+              onMarkAllRead={() => {
+                setNotifications(prev => {
+                  const next = prev.map(n => ({ ...n, read: true }));
+                  try { localStorage.setItem('cortexcode_notifications_v1', JSON.stringify(next)); } catch { /* ignore */ }
+                  return next;
+                });
+              }}
+              onMarkRead={(id) => {
+                setNotifications(prev => {
+                  const next = prev.map(n => (n.id === id ? { ...n, read: true } : n));
+                  try { localStorage.setItem('cortexcode_notifications_v1', JSON.stringify(next)); } catch { /* ignore */ }
+                  return next;
+                });
+              }}
+              onClearAll={() => {
+                setNotifications([]);
+                try { localStorage.removeItem('cortexcode_notifications_v1'); } catch { /* ignore */ }
+              }}
+            />
 
             <button
               type="button"
@@ -810,59 +1139,6 @@ function WorkspaceContent() {
                       Your AI Developer Intelligence Workspace
                     </p>
                   </div>
-                </div>
-
-                {/* 5-Pill Feature Quick Bar */}
-                <div className="flex items-center justify-center gap-2 flex-wrap">
-                  {[
-                    {
-                      label: 'Ask Anything',
-                      icon: MessageSquare,
-                      active: activeMode === 'chat',
-                      onClick: () => handleModeChange('chat'),
-                    },
-                    {
-                      label: 'Analyze Code',
-                      icon: Code2,
-                      active: activeMode === 'review' || activeMode === 'debug',
-                      onClick: () => handleModeChange('review'),
-                    },
-                    {
-                      label: 'Build Projects',
-                      icon: FolderKanban,
-                      active: false,
-                      onClick: () => setActiveWorkspaceTab('agents'),
-                    },
-                    {
-                      label: 'Get Insights',
-                      icon: Lightbulb,
-                      active: activeMode === 'explain',
-                      onClick: () => handleModeChange('explain'),
-                    },
-                    {
-                      label: 'Learn & Grow',
-                      icon: GraduationCap,
-                      active: activeMode === 'notes',
-                      onClick: () => handleModeChange('notes'),
-                    },
-                  ].map((pill) => {
-                    const Icon = pill.icon;
-                    return (
-                      <button
-                        key={pill.label}
-                        type="button"
-                        onClick={pill.onClick}
-                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border transition-all cursor-pointer ${
-                          pill.active
-                            ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-primary)] shadow-sm'
-                            : 'bg-[var(--bg-card)] border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:border-[var(--accent-border)]'
-                        }`}
-                      >
-                        <Icon size={13} className={pill.active ? 'text-[var(--accent-primary)]' : 'text-[var(--text-muted)]'} />
-                        <span>{pill.label}</span>
-                      </button>
-                    );
-                  })}
                 </div>
               </div>
 

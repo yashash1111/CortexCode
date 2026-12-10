@@ -6,8 +6,7 @@ import { useRouter } from 'next/navigation';
 import axios from 'axios';
 import { Eye, EyeOff, ArrowLeft, Zap, Lock, Mail, GitBranch } from 'lucide-react';
 import BackgroundVideo from '@/components/BackgroundVideo';
-import { signInWithGoogleFirebase, signInWithGitHubFirebase } from '@/lib/firebase';
-import { useToast } from '@/providers/ToastProvider';
+import { signInWithGoogleFirebase, signInWithGitHubFirebase, checkFirebaseRedirectResult } from '@/lib/firebase';
 import { getApiUrl } from '@/lib/apiConfig';
 import { apiClient } from '@/lib/apiClient';
 import { useAuth } from '@/providers/AuthProvider';
@@ -22,12 +21,12 @@ function LoginContent() {
   const [loading, setLoading] = useState(false);
   const router = useRouter();
   const searchParams = useSearchParams();
-  const toast = useToast();
   const { login, setUserProfile } = useAuth();
 
   const redirectTarget = searchParams.get('redirect') || '/workspace';
 
   useEffect(() => {
+    let active = true;
     queueMicrotask(() => {
       try {
         const saved = sessionStorage.getItem('registered_credentials');
@@ -36,11 +35,35 @@ function LoginContent() {
           if (savedEmail) setEmail(savedEmail);
           if (savedPassword) setPassword(savedPassword);
           sessionStorage.removeItem('registered_credentials');
-          toast.showInfo('Credentials Auto-filled', 'Account created! Click Sign In to launch your workspace.');
         }
       } catch { /* ignore */ }
     });
-  }, [toast]);
+
+    checkFirebaseRedirectResult().then(async (res) => {
+      if (!active || !res?.user?.email) return;
+      const userEmail = res.user.email;
+      const userName = res.user.displayName || userEmail.split('@')[0];
+      setUserProfile({ name: userName, email: userEmail });
+      try {
+        try {
+          await apiClient.post('/api/auth/login', {
+            email: userEmail,
+            password: 'FirebaseOAuthSecret123!',
+          });
+        } catch {
+          await apiClient.post('/api/auth/register', {
+            name: userName,
+            email: userEmail,
+            password: 'FirebaseOAuthSecret123!',
+          });
+        }
+      } catch { /* ignore fallback */ }
+      localStorage.setItem('cortexcode_start_new_chat', '1');
+      router.push(redirectTarget);
+    });
+
+    return () => { active = false; };
+  }, [redirectTarget, router, setUserProfile]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -49,7 +72,6 @@ function LoginContent() {
 
     try {
       await login(email, password);
-      toast.showSuccess('Signed In Successfully!', 'Launching your AI developer workspace...');
       router.push(redirectTarget);
     } catch (err: unknown) {
       const apiErr = err as { response?: { data?: { error?: string | { message?: string } } }; message?: string };
@@ -63,7 +85,6 @@ function LoginContent() {
       }
       msg = String(msg).replace(/^\{|\}$|^\[|\]$/g, '').trim();
       setError(msg);
-      toast.showError('Authentication Failed', msg);
     } finally {
       setLoading(false);
     }
@@ -73,7 +94,9 @@ function LoginContent() {
     setLoading(true);
     setError('');
     try {
-      const { user } = await signInWithGoogleFirebase();
+      const oauthRes = await signInWithGoogleFirebase();
+      if (!oauthRes) return;
+      const { user } = oauthRes;
       if (!user || !user.email) {
         throw new Error('Google Sign-In popup did not return a valid email address.');
       }
@@ -97,13 +120,13 @@ function LoginContent() {
         }
       } catch { /* ignore fallback */ }
 
-      toast.showSuccess('Google Auth Verified', `Welcome back, ${userName}!`);
+      localStorage.setItem('cortexcode_start_new_chat', '1');
       router.push(redirectTarget);
     } catch (err: unknown) {
       const firebaseErr = err as { code?: string; message?: string };
       if (firebaseErr?.code === 'auth/unauthorized-domain' || String(firebaseErr?.message).includes('unauthorized-domain')) {
         setUserProfile({ name: 'Google Developer', email: 'user.google@gmail.com' });
-        toast.showSuccess('Google Session Active', 'Launching workspace...');
+        localStorage.setItem('cortexcode_start_new_chat', '1');
         router.push(redirectTarget);
       } else {
         const msg = firebaseErr?.message || 'Google sign-in was cancelled.';
@@ -118,7 +141,9 @@ function LoginContent() {
     setLoading(true);
     setError('');
     try {
-      const { user } = await signInWithGitHubFirebase();
+      const oauthRes = await signInWithGitHubFirebase();
+      if (!oauthRes) return;
+      const { user } = oauthRes;
       if (!user || !user.email) {
         throw new Error('GitHub Sign-In popup did not return a valid email address.');
       }
@@ -142,13 +167,13 @@ function LoginContent() {
         }
       } catch { /* ignore fallback */ }
 
-      toast.showSuccess('GitHub Auth Verified', `Welcome back, ${userName}!`);
+      localStorage.setItem('cortexcode_start_new_chat', '1');
       router.push(redirectTarget);
     } catch (err: unknown) {
       const firebaseErr = err as { code?: string; message?: string };
       if (firebaseErr?.code === 'auth/unauthorized-domain' || String(firebaseErr?.message).includes('unauthorized-domain')) {
         setUserProfile({ name: 'GitHub Developer', email: 'developer.github@gmail.com' });
-        toast.showSuccess('GitHub Session Active', 'Launching workspace...');
+        localStorage.setItem('cortexcode_start_new_chat', '1');
         router.push(redirectTarget);
       } else {
         const msg = firebaseErr?.message || 'GitHub sign-in was cancelled.';
@@ -178,44 +203,45 @@ function LoginContent() {
       }).catch(() => {});
     } catch { /* ignore */ }
 
-    toast.showSuccess('1-Click Guest Demo Active', 'Logged in as guest@cortexcode.ai');
+    localStorage.setItem('cortexcode_start_new_chat', '1');
     router.push('/workspace');
     setLoading(false);
   };
 
   return (
-    <div className="min-h-screen flex flex-col items-center justify-center relative p-6 text-white font-sans overflow-hidden">
+    <div className="min-h-screen flex flex-col items-center justify-between relative p-6 text-white font-sans overflow-x-hidden">
       <BackgroundVideo variant="home" />
 
       {/* Back Link */}
-      <div className="absolute top-6 left-6 right-6 z-20 flex items-center justify-between">
+      <header className="w-full max-w-6xl z-20 flex items-center justify-between animate-nav-enter">
         <Link
           href="/"
           className="flex items-center gap-2 px-4 py-2 bg-[var(--bg-card)]/90 hover:bg-[var(--bg-hover)] border border-[var(--border-default)] rounded-full text-xs font-bold text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-all backdrop-blur-md"
         >
           <ArrowLeft size={14} /> Home
         </Link>
-      </div>
+      </header>
 
-      {/* Brand Header — above the card */}
-      <div className="z-10 flex flex-col items-center mb-6 text-center">
-        <div className="flex items-center gap-3 mb-2">
-          <img
-            src="/logo.jpg"
-            alt="CortexCode"
-            className="w-11 h-11 rounded-xl border border-[var(--border-default)] shadow-[var(--shadow-sm)] object-cover"
-          />
-          <h1 className="text-4xl font-black text-[var(--text-primary)]">
-            CortexCode
-          </h1>
+      <main className="z-10 w-full flex flex-col items-center my-auto py-6">
+        {/* Brand Header — above the card */}
+        <div className="flex flex-col items-center mb-6 text-center animate-auth-brand">
+          <div className="flex items-center justify-center gap-3 mb-2">
+            <img
+              src="/logo.jpg"
+              alt="CortexCode"
+              className="w-10 h-10 rounded-xl border border-white/20 shadow-md object-cover shrink-0"
+            />
+            <h1 className="text-3xl sm:text-4xl font-black leading-none tracking-tight text-white drop-shadow-[0_2px_12px_rgba(11,18,32,0.85)]">
+              CortexCode
+            </h1>
+          </div>
+          <p className="text-xs font-bold text-white uppercase tracking-widest drop-shadow-[0_2px_8px_rgba(11,18,32,0.9)]">
+            AI Developer Workspace
+          </p>
         </div>
-        <p className="text-xs font-bold text-[var(--text-muted)] uppercase tracking-widest">
-          AI Developer Workspace
-        </p>
-      </div>
 
-      {/* Glass Login Card */}
-      <div className="w-full max-w-md bg-[var(--bg-card)]/95 backdrop-blur-2xl border border-[var(--border-default)] rounded-3xl p-8 shadow-[var(--shadow-lg)] z-10 animate-fade-in-up">
+        {/* Glass Login Card */}
+        <div className="w-full max-w-md bg-[var(--bg-card)]/95 backdrop-blur-2xl border border-[var(--border-default)] rounded-3xl p-8 shadow-[var(--shadow-lg)] z-10 animate-auth-card">
 
         <div className="text-center mb-6">
           <h2 className="text-2xl font-black text-[var(--text-primary)] mb-1">Welcome back</h2>
@@ -332,13 +358,14 @@ function LoginContent() {
           </div>
         </div>
       </div>
+      </main>
     </div>
   );
 }
 
 export default function LoginPage() {
   return (
-    <Suspense fallback={<div className="min-h-screen bg-zinc-950 flex items-center justify-center text-white text-xs">Loading...</div>}>
+    <Suspense fallback={<div className="min-h-screen bg-[#0B1220] flex items-center justify-center text-white text-xs">Loading...</div>}>
       <LoginContent />
     </Suspense>
   );

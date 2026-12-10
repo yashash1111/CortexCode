@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useRef, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import {
   FileText, Image as ImageIcon, Music, Folder, Code,
   Eye, Download, Play, Pause, X, ChevronDown, ChevronRight,
@@ -18,6 +19,18 @@ export default function AttachmentViewer({ attachments, isUser = false }: Attach
   const [selectedFileText, setSelectedFileText] = useState<{ name: string; content: string } | null>(null);
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
   const [copiedFile, setCopiedFile] = useState(false);
+
+  useEffect(() => {
+    if (!selectedImage && !selectedFileText) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSelectedImage(null);
+        setSelectedFileText(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [selectedImage, selectedFileText]);
 
   if (!attachments || attachments.length === 0) return null;
 
@@ -181,85 +194,100 @@ export default function AttachmentViewer({ attachments, isUser = false }: Attach
         </div>
       )}
 
-      {/* ── Image Fullscreen Lightbox Modal ── */}
-      {selectedImage && (
+      {/* ── Image Fullscreen Lightbox Modal (Portal) ── */}
+      {selectedImage && typeof document !== 'undefined' && createPortal(
         <div
+          role="dialog"
+          aria-label="Full screen image preview"
           onClick={() => setSelectedImage(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/90 backdrop-blur-md animate-fade-in-up"
+          className="fixed inset-0 z-[120] flex flex-col bg-black/95 backdrop-blur-md animate-fade-in-up"
         >
           <div
             onClick={e => e.stopPropagation()}
-            className="relative max-w-4xl max-h-[85vh] overflow-hidden rounded-3xl border border-white/20 bg-zinc-950 shadow-2xl flex flex-col"
+            className="px-5 py-3.5 bg-[#0B1220]/90 border-b border-white/10 flex items-center justify-between shrink-0"
           >
-            <div className="p-3 bg-zinc-900/90 border-b border-white/10 flex items-center justify-between">
-              <span className="text-xs font-bold text-white flex items-center gap-2">
-                <ImageIcon size={15} className="text-purple-400" />
-                Image Preview
-              </span>
-              <div className="flex items-center gap-2">
-                <a
-                  href={selectedImage}
-                  download="cortexcode-attachment.png"
-                  className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-zinc-300 hover:text-white transition"
-                  title="Download Image"
-                >
-                  <Download size={14} />
-                </a>
-                <button
-                  onClick={() => setSelectedImage(null)}
-                  className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-zinc-300 hover:text-white transition"
-                >
-                  <X size={15} />
-                </button>
-              </div>
-            </div>
-            <div className="p-4 flex items-center justify-center bg-black/80 max-h-[75vh] overflow-auto">
-              <img
-                src={selectedImage}
-                alt="Enlarged Attachment"
-                className="max-h-[70vh] w-auto object-contain rounded-xl shadow-2xl"
-              />
+            <span className="text-sm font-bold text-white flex items-center gap-2">
+              <ImageIcon size={16} className="text-[#38BDF8]" />
+              Image Preview
+            </span>
+            <div className="flex items-center gap-2">
+              <a
+                href={selectedImage}
+                download="cortexcode-attachment.png"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-semibold transition"
+                title="Download Image"
+              >
+                <Download size={14} /> Download
+              </a>
+              <button
+                type="button"
+                onClick={() => setSelectedImage(null)}
+                aria-label="Close full screen image"
+                className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition cursor-pointer"
+              >
+                <X size={16} />
+              </button>
             </div>
           </div>
-        </div>
+          <div
+            onClick={e => e.stopPropagation()}
+            className="flex-1 p-4 sm:p-8 flex items-center justify-center overflow-auto"
+          >
+            <img
+              src={selectedImage}
+              alt="Enlarged Attachment"
+              className="max-w-[95vw] max-h-[86vh] w-auto h-auto object-contain rounded-xl shadow-2xl"
+            />
+          </div>
+        </div>,
+        document.body
       )}
 
-      {/* ── Code / Text File Inspector Modal ── */}
-      {selectedFileText && (
+      {/* ── Code / Text File Inspector Modal (Portal) ── */}
+      {selectedFileText && typeof document !== 'undefined' && createPortal(
         <div
+          role="dialog"
+          aria-label={`Full screen document preview: ${selectedFileText.name}`}
           onClick={() => setSelectedFileText(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/90 backdrop-blur-md animate-fade-in-up"
+          className="fixed inset-0 z-[120] flex flex-col bg-black/95 backdrop-blur-md animate-fade-in-up"
         >
           <div
             onClick={e => e.stopPropagation()}
-            className="w-full max-w-3xl max-h-[80vh] overflow-hidden rounded-3xl border border-white/20 bg-zinc-950 shadow-2xl flex flex-col"
+            className="px-5 py-3.5 bg-[#0B1220]/90 border-b border-white/10 flex items-center justify-between shrink-0"
           >
-            <div className="p-4 bg-zinc-900/90 border-b border-white/10 flex items-center justify-between">
-              <span className="text-xs font-bold text-white flex items-center gap-2">
-                <FileCode size={15} className="text-blue-400" />
-                {selectedFileText.name}
-              </span>
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => handleCopyText(selectedFileText.content)}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-purple-600/30 hover:bg-purple-600/50 border border-purple-500/40 text-purple-200 text-xs font-bold transition"
-                >
-                  {copiedFile ? <Check size={13} className="text-emerald-400" /> : <Copy size={13} />}
-                  <span>{copiedFile ? 'Copied' : 'Copy Content'}</span>
-                </button>
-                <button
-                  onClick={() => setSelectedFileText(null)}
-                  className="p-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-zinc-300 hover:text-white transition"
-                >
-                  <X size={15} />
-                </button>
-              </div>
+            <span className="text-sm font-bold text-white flex items-center gap-2 truncate">
+              <FileCode size={16} className="text-[#38BDF8]" />
+              {selectedFileText.name}
+            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => handleCopyText(selectedFileText.content)}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold transition cursor-pointer"
+              >
+                {copiedFile ? <Check size={14} /> : <Copy size={14} />}
+                <span>{copiedFile ? 'Copied' : 'Copy Content'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedFileText(null)}
+                aria-label="Close full screen document"
+                className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition cursor-pointer"
+              >
+                <X size={16} />
+              </button>
             </div>
-            <pre className="p-5 text-xs font-mono text-zinc-200 overflow-auto bg-black/90 leading-relaxed custom-scrollbar max-h-[65vh]">
+          </div>
+          <div
+            onClick={e => e.stopPropagation()}
+            className="flex-1 p-4 sm:p-8 flex items-center justify-center overflow-hidden"
+          >
+            <pre className="w-full max-w-5xl h-full max-h-[84vh] p-6 rounded-2xl bg-[#0F172A] border border-white/10 text-xs sm:text-sm font-mono text-slate-200 overflow-auto leading-relaxed custom-scrollbar whitespace-pre-wrap break-words">
               <code>{selectedFileText.content}</code>
             </pre>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

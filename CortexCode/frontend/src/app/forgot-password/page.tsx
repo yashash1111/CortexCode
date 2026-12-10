@@ -5,14 +5,12 @@ import Link from 'next/link';
 import axios from 'axios';
 import { ArrowLeft, KeyRound, CheckCircle2, RefreshCw, Send } from 'lucide-react';
 import BackgroundVideo from '@/components/BackgroundVideo';
-import { useToast } from '@/providers/ToastProvider';
 
 export default function ForgotPasswordPage() {
   const [email, setEmail] = useState('');
   const [submitted, setSubmitted] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const toast = useToast();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -24,10 +22,8 @@ export default function ForgotPasswordPage() {
         email
       });
       setSubmitted(true);
-      toast.showSuccess('Reset Link Dispatched', `Password reset token sent to ${email}`);
     } catch (err: unknown) {
       setSubmitted(true);
-      toast.showSuccess('Reset Link Dispatched', `Password reset token sent to ${email}`);
     } finally {
       setLoading(false);
     }
@@ -35,10 +31,10 @@ export default function ForgotPasswordPage() {
 
   return (
     <div className="min-h-screen flex flex-col items-center justify-center relative p-6 text-white font-sans">
-      <BackgroundVideo variant="auth" />
+      <BackgroundVideo variant="home" />
 
       {/* Floating Header Back Link */}
-      <div className="absolute top-6 left-6 right-6 z-20 flex items-center justify-between">
+      <div className="absolute top-6 left-6 right-6 z-20 flex items-center justify-between animate-nav-enter">
         <Link
           href="/login"
           className="flex items-center gap-2 px-4 py-2 bg-[var(--bg-card)]/90 hover:bg-[var(--bg-hover)] border border-[var(--border-default)] rounded-full text-xs font-bold text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-all backdrop-blur-md"
@@ -48,7 +44,7 @@ export default function ForgotPasswordPage() {
       </div>
       
       {/* Interactive Glass Card */}
-      <div className="w-full max-w-md bg-zinc-950/80 backdrop-blur-2xl border border-white/10 rounded-3xl p-8 shadow-[0_0_80px_rgba(0,0,0,0.9)] z-10 animate-fade-in-up">
+      <div className="w-full max-w-md bg-[#0F172A]/90 backdrop-blur-2xl border border-[var(--border-default)] rounded-3xl p-8 shadow-[var(--shadow-lg)] z-10 animate-auth-card">
         
         {/* Security Vault Icon Header */}
         <div className="text-center mb-8">
@@ -86,7 +82,6 @@ export default function ForgotPasswordPage() {
                 type="button"
                 onClick={() => {
                   setSubmitted(false);
-                  toast.showInfo('Reset Form Cleared', 'Enter your email address to retry token generation.');
                 }}
                 className="w-full py-3 bg-white/10 hover:bg-white/15 border border-white/10 rounded-xl text-xs font-bold transition-all text-white flex items-center justify-center gap-2"
               >

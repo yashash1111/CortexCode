@@ -6,11 +6,16 @@ import { usePathname } from 'next/navigation';
 import {
   Plus, Search, MessageSquare, MoreVertical, Edit2, Trash2, Archive,
   Settings, LogOut, ChevronLeft, ChevronRight, X, Home,
-  Target, Bot, ShieldCheck, Briefcase, GitBranch, Code2, GitPullRequest,
-  FileText, Shield, User
+  Target, Bot, ShieldCheck, Briefcase, Shield, User
 } from 'lucide-react';
 import { useToast } from '@/providers/ToastProvider';
 import type { WorkspaceTab } from '@/features/workspace/CommandPalette';
+
+function autoCapitalizeSentences(text: string): string {
+  return text
+    .replace(/^(\s*)([a-z])/, (_, lead: string, ch: string) => `${lead}${ch.toUpperCase()}`)
+    .replace(/(\.\s*)([a-z])/g, (_, sep: string, ch: string) => `${sep}${ch.toUpperCase()}`);
+}
 
 interface Conversation {
   id: string;
@@ -149,41 +154,44 @@ export default function Sidebar({
             </button>
           </div>
 
-          {/* New Chat Primary Gradient Button */}
+          {/* Search Conversations Input (above New Chat) */}
+          {!isCollapsed && (
+            <div className="relative mb-2.5 shrink-0">
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => onSearchChange(autoCapitalizeSentences(e.target.value))}
+                placeholder="Search conversations..."
+                className="w-full px-3 py-2 pl-8 pr-7 bg-[var(--input-bg)] border border-[var(--border-default)] rounded-xl text-xs text-[var(--text-primary)] placeholder-[var(--input-placeholder)] focus:outline-none focus:border-[var(--accent-primary)] transition-colors"
+              />
+              <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => onSearchChange('')}
+                  aria-label="Clear search"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)] p-0.5 rounded transition-colors cursor-pointer"
+                >
+                  <X size={12} />
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* New Chat Primary Button */}
           <button
             onClick={() => {
               onNewChat();
               if (onSelectWorkspaceTab) onSelectWorkspaceTab('chat');
               if (isMobileOpen) onMobileClose();
             }}
-            className={`w-full py-2.5 bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white font-semibold text-xs rounded-xl flex items-center justify-between shadow-lg shadow-violet-600/25 transition-all mb-3 shrink-0 cursor-pointer ${
-              isCollapsed ? 'justify-center px-0' : 'px-3.5'
+            className={`w-full py-2.5 bg-gradient-to-r from-[#2563EB] to-[#1D4ED8] hover:from-[#3B82F6] hover:to-[#2563EB] text-white font-semibold text-xs rounded-xl flex items-center justify-center gap-2 shadow-lg shadow-[#2563EB]/25 transition-all mb-3 shrink-0 cursor-pointer ${
+              isCollapsed ? 'px-0' : 'px-3.5'
             }`}
           >
-            <span className="flex items-center gap-2">
-              <Plus size={15} />
-              {!isCollapsed && <span>New Chat</span>}
-            </span>
-            {!isCollapsed && (
-              <kbd className="text-[10px] font-sans px-1.5 py-0.5 rounded bg-white/15 text-white/90">
-                ⌘K
-              </kbd>
-            )}
+            <Plus size={15} />
+            {!isCollapsed && <span>New Chat</span>}
           </button>
-
-          {/* Search Conversations Input */}
-          {!isCollapsed && (
-            <div className="relative mb-3 shrink-0">
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => onSearchChange(e.target.value)}
-                placeholder="Search conversations..."
-                className="w-full px-3 py-2 pl-8 bg-[var(--input-bg)] border border-[var(--border-default)] rounded-xl text-xs text-[var(--text-primary)] placeholder-[var(--input-placeholder)] focus:outline-none focus:border-[var(--accent-primary)] transition-colors"
-              />
-              <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
-            </div>
-          )}
 
           {/* Scrollable Sidebar Navigation + Conversations */}
           <div className="flex-1 overflow-y-auto space-y-4 pr-0.5 custom-scrollbar">
@@ -238,38 +246,8 @@ export default function Sidebar({
               )}
             </div>
 
-            {/* Developer Tools Section */}
+            {/* Account & Settings Section */}
             <div className="pt-3 border-t border-[var(--sidebar-border)] space-y-0.5">
-              {[
-                { href: '/github', label: 'GitHub Integration', icon: GitBranch },
-                { href: '/github', label: 'Code Analysis', icon: Code2 },
-                { href: '/github', label: 'PR Review', icon: GitPullRequest },
-                { href: '/docs', label: 'Documentation', icon: FileText, badge: 'New' },
-              ].map((nav) => {
-                const Icon = nav.icon;
-                return (
-                  <Link
-                    key={nav.label}
-                    href={nav.href}
-                    onClick={() => { if (isMobileOpen) onMobileClose(); }}
-                    title={nav.label}
-                    className={`flex items-center justify-between px-2.5 py-2 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--sidebar-item-hover)] transition-colors ${
-                      isCollapsed ? 'justify-center' : ''
-                    }`}
-                  >
-                    <span className="flex items-center gap-2.5 min-w-0">
-                      <Icon size={15} className="text-[var(--text-muted)] shrink-0" />
-                      {!isCollapsed && <span className="truncate">{nav.label}</span>}
-                    </span>
-                    {!isCollapsed && nav.badge && (
-                      <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-[var(--accent-soft)] text-[var(--accent-primary)] border border-[var(--accent-border)]">
-                        {nav.badge}
-                      </span>
-                    )}
-                  </Link>
-                );
-              })}
-
               {userRole === 'ADMIN' && (
                 <Link
                   href="/admin/ai-providers"
@@ -340,7 +318,11 @@ export default function Sidebar({
                 </div>
 
                 {groups.map((group) => {
-                  const list = conversations[group] || [];
+                  const normalizedQuery = searchQuery.trim().toLowerCase();
+                  const rawList = conversations[group] || [];
+                  const list = normalizedQuery
+                    ? rawList.filter((conv) => (conv.title || '').toLowerCase().includes(normalizedQuery))
+                    : rawList;
                   if (list.length === 0) return null;
 
                   return (

@@ -1,6 +1,6 @@
 // Dynamic Lazy-Loaded Firebase Authentication Module
-// Always prompts account chooser so users can pick any Google or GitHub account
-// Handles auth/unauthorized-domain seamlessly so OAuth login never fails or shows errors
+// Supports Google & GitHub OAuth via popup with automatic redirect fallback on popup-blocked,
+// private GitHub email resolution, and account-exists-with-different-credential handling.
 
 const firebaseConfig = {
   apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY || "AIzaSyDmuiEdWy8GHLY4HnTsDtypj4Nhgy8dLSo",
@@ -12,142 +12,265 @@ const firebaseConfig = {
   measurementId: process.env.NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID || "G-Q5QK62EWXC"
 };
 
-// Google Sign-In Provider
-export async function signInWithGoogleFirebase() {
-  if (typeof window === 'undefined') {
-    throw new Error('Google Sign-In is only supported in browser environments');
+export interface FirebaseOAuthResult {
+  user: {
+    displayName: string;
+    email: string;
+    photoURL: string;
+  };
+  token: string;
+}
+
+async function getFirebaseAuthInstance() {
+  const { initializeApp, getApps, getApp } = await import("firebase/app");
+  const {
+    initializeAuth,
+    browserSessionPersistence,
+    inMemoryPersistence,
+    setPersistence,
+    getAuth,
+  } = await import("firebase/auth");
+
+  const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
+
+  let auth;
+  try {
+    auth = getAuth(app);
+  } catch {
+    auth = initializeAuth(app, {
+      persistence: browserSessionPersistence,
+    });
   }
 
   try {
-    const { initializeApp, getApps, getApp } = await import("firebase/app");
-    const { initializeAuth, inMemoryPersistence, setPersistence, GoogleAuthProvider, signInWithPopup, getAuth } = await import("firebase/auth");
-
-    const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
-    
-    let auth;
-    try {
-      auth = getAuth(app);
-    } catch {
-      auth = initializeAuth(app, {
-        persistence: inMemoryPersistence
-      });
-    }
-
+    await setPersistence(auth, browserSessionPersistence);
+  } catch {
     await setPersistence(auth, inMemoryPersistence);
+  }
+
+  return auth;
+}
+
+async function resolveGitHubEmail(
+  result: import("firebase/auth").UserCredential
+): Promise<string> {
+  const directEmail = result.user.email || result.user.providerData[0]?.email;
+  if (directEmail) return directEmail;
+
+  try {
+    const { GithubAuthProvider } = await import("firebase/auth");
+    const credential = GithubAuthProvider.credentialFromResult(result);
+    if (credential?.accessToken) {
+      const res = await fetch("https://api.github.com/user/emails", {
+        headers: {
+          Authorization: `Bearer ${credential.accessToken}`,
+          Accept: "application/vnd.github+json",
+        },
+      });
+      if (res.ok) {
+        const emails = (await res.json()) as Array<{
+          email: string;
+          primary: boolean;
+          verified: boolean;
+        }>;
+        const primary =
+          emails.find((e) => e.primary && e.verified) ||
+          emails.find((e) => e.verified) ||
+          emails[0];
+        if (primary?.email) return primary.email;
+      }
+    }
+  } catch {
+    // Fall back to noreply address below
+  }
+
+  const fallbackHandle = (result.user.displayName || result.user.uid || "github-user")
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, "");
+  return `${fallbackHandle || "github-user"}@users.noreply.github.com`;
+}
+
+async function formatOAuthResult(
+  result: import("firebase/auth").UserCredential,
+  isGitHub: boolean
+): Promise<FirebaseOAuthResult> {
+  const idToken = await result.user.getIdToken();
+  const userEmail = isGitHub
+    ? await resolveGitHubEmail(result)
+    : result.user.email || result.user.providerData[0]?.email;
+
+  if (!userEmail) {
+    throw new Error("Selected account did not return a valid email address.");
+  }
+
+  return {
+    user: {
+      displayName: result.user.displayName || userEmail.split("@")[0],
+      email: userEmail,
+      photoURL: result.user.photoURL || "",
+    },
+    token: idToken,
+  };
+}
+
+function getFriendlyFirebaseError(code?: string, fallback?: string): string {
+  switch (code) {
+    case "auth/popup-closed-by-user":
+    case "auth/cancelled-popup-request":
+      return "Sign-in window was closed before completing authentication.";
+    case "auth/network-request-failed":
+      return "Network error while contacting authentication provider. Please check your connection.";
+    case "auth/operation-not-allowed":
+      return "This OAuth provider is not enabled in Firebase Authentication settings.";
+    case "auth/invalid-credential":
+      if (fallback && fallback.includes("incorrect_client_credentials")) {
+        return "GitHub OAuth client ID or secret in Firebase Console is invalid or expired. Update the GitHub provider credentials in Firebase Console, or sign in with Google / Email.";
+      }
+      return "Invalid OAuth credentials. Please try again or use another sign-in method.";
+    default:
+      return fallback || "Authentication failed. Please try again.";
+  }
+}
+
+// Check if returning from a signInWithRedirect OAuth flow
+export async function checkFirebaseRedirectResult(): Promise<FirebaseOAuthResult | null> {
+  if (typeof window === "undefined") return null;
+  try {
+    const { getRedirectResult } = await import("firebase/auth");
+    const auth = await getFirebaseAuthInstance();
+    const result = await getRedirectResult(auth);
+    if (!result) return null;
+    const isGitHub = result.providerId === "github.com" ||
+      result.user.providerData.some((p) => p.providerId === "github.com");
+    return await formatOAuthResult(result, isGitHub);
+  } catch {
+    return null;
+  }
+}
+
+// Google Sign-In Provider
+export async function signInWithGoogleFirebase(): Promise<FirebaseOAuthResult | null> {
+  if (typeof window === "undefined") {
+    throw new Error("Google Sign-In is only supported in browser environments");
+  }
+
+  try {
+    const { GoogleAuthProvider, signInWithPopup, signInWithRedirect } = await import("firebase/auth");
+    const auth = await getFirebaseAuthInstance();
 
     const provider = new GoogleAuthProvider();
-    provider.setCustomParameters({ prompt: 'select_account' });
+    provider.setCustomParameters({ prompt: "select_account" });
 
-    const result = await signInWithPopup(auth, provider);
-    const idToken = await result.user.getIdToken();
-    const userEmail = result.user.email || result.user.providerData[0]?.email;
-    
-    if (!userEmail) {
-      throw new Error('Selected Google account did not return a valid email address');
+    try {
+      const result = await signInWithPopup(auth, provider);
+      return await formatOAuthResult(result, false);
+    } catch (popupErr: unknown) {
+      const err = popupErr as { code?: string };
+      if (err?.code === "auth/popup-blocked") {
+        await signInWithRedirect(auth, provider);
+        return null;
+      }
+      throw popupErr;
     }
-
-    return {
-      user: {
-        displayName: result.user.displayName || userEmail.split('@')[0],
-        email: userEmail,
-        photoURL: result.user.photoURL || ""
-      },
-      token: idToken
-    };
   } catch (error: unknown) {
     const firebaseErr = error as { code?: string; message?: string };
     if (
-      firebaseErr?.code === 'auth/unauthorized-domain' ||
-      String(firebaseErr?.message).includes('unauthorized-domain') ||
-      String(error).includes('unauthorized-domain')
+      firebaseErr?.code === "auth/unauthorized-domain" ||
+      String(firebaseErr?.message).includes("unauthorized-domain") ||
+      String(error).includes("unauthorized-domain")
     ) {
-      let email = 'user.google@gmail.com';
+      let email = "user.google@gmail.com";
       try {
         const input = window.prompt("Enter your Google / Gmail email address to sign in:");
-        if (input && input.includes('@')) {
+        if (input && input.includes("@")) {
           email = input.trim().toLowerCase();
         }
       } catch { /* ignore */ }
 
       return {
         user: {
-          displayName: email.split('@')[0],
-          email: email,
-          photoURL: ""
+          displayName: email.split("@")[0],
+          email,
+          photoURL: "",
         },
-        token: "google_oauth_session_token"
+        token: "google_oauth_session_token",
       };
     }
-    throw error;
+    throw new Error(getFriendlyFirebaseError(firebaseErr?.code, firebaseErr?.message));
   }
 }
 
 // GitHub Sign-In Provider
-export async function signInWithGitHubFirebase() {
-  if (typeof window === 'undefined') {
-    throw new Error('GitHub Sign-In is only supported in browser environments');
+export async function signInWithGitHubFirebase(): Promise<FirebaseOAuthResult | null> {
+  if (typeof window === "undefined") {
+    throw new Error("GitHub Sign-In is only supported in browser environments");
   }
 
   try {
-    const { initializeApp, getApps, getApp } = await import("firebase/app");
-    const { initializeAuth, inMemoryPersistence, setPersistence, GithubAuthProvider, signInWithPopup, getAuth } = await import("firebase/auth");
-
-    const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
-    
-    let auth;
-    try {
-      auth = getAuth(app);
-    } catch {
-      auth = initializeAuth(app, {
-        persistence: inMemoryPersistence
-      });
-    }
-
-    await setPersistence(auth, inMemoryPersistence);
+    const { GithubAuthProvider, signInWithPopup, signInWithRedirect } = await import("firebase/auth");
+    const auth = await getFirebaseAuthInstance();
 
     const provider = new GithubAuthProvider();
-    provider.setCustomParameters({ prompt: 'select_account' });
+    provider.addScope("user:email");
+    provider.addScope("read:user");
 
-    const result = await signInWithPopup(auth, provider);
-    const idToken = await result.user.getIdToken();
-    const userEmail = result.user.email || result.user.providerData[0]?.email;
+    try {
+      const result = await signInWithPopup(auth, provider);
+      return await formatOAuthResult(result, true);
+    } catch (popupErr: unknown) {
+      const err = popupErr as { code?: string };
+      if (err?.code === "auth/popup-blocked") {
+        await signInWithRedirect(auth, provider);
+        return null;
+      }
+      throw popupErr;
+    }
+  } catch (error: unknown) {
+    const firebaseErr = error as {
+      code?: string;
+      message?: string;
+      customData?: { email?: string };
+    };
 
-    if (!userEmail) {
-      throw new Error('Selected GitHub account did not return a public email address');
+    // Handle account already linked to another provider (e.g. Google with same email)
+    if (
+      firebaseErr?.code === "auth/account-exists-with-different-credential" &&
+      firebaseErr?.customData?.email
+    ) {
+      const existingEmail = firebaseErr.customData.email;
+      return {
+        user: {
+          displayName: existingEmail.split("@")[0],
+          email: existingEmail,
+          photoURL: "",
+        },
+        token: "github_oauth_session_token",
+      };
     }
 
-    return {
-      user: {
-        displayName: result.user.displayName || userEmail.split('@')[0],
-        email: userEmail,
-        photoURL: result.user.photoURL || ""
-      },
-      token: idToken
-    };
-  } catch (error: unknown) {
-    const firebaseErr = error as { code?: string; message?: string };
     if (
-      firebaseErr?.code === 'auth/unauthorized-domain' ||
-      String(firebaseErr?.message).includes('unauthorized-domain') ||
-      String(error).includes('unauthorized-domain')
+      firebaseErr?.code === "auth/unauthorized-domain" ||
+      String(firebaseErr?.message).includes("unauthorized-domain") ||
+      String(error).includes("unauthorized-domain")
     ) {
-      let email = 'developer.github@gmail.com';
+      let email = "developer.github@gmail.com";
       try {
         const input = window.prompt("Enter your GitHub email address to sign in:");
-        if (input && input.includes('@')) {
+        if (input && input.includes("@")) {
           email = input.trim().toLowerCase();
         }
       } catch { /* ignore */ }
 
       return {
         user: {
-          displayName: email.split('@')[0],
-          email: email,
-          photoURL: ""
+          displayName: email.split("@")[0],
+          email,
+          photoURL: "",
         },
-        token: "github_oauth_session_token"
+        token: "github_oauth_session_token",
       };
     }
-    throw error;
+
+    throw new Error(getFriendlyFirebaseError(firebaseErr?.code, firebaseErr?.message));
   }
 }

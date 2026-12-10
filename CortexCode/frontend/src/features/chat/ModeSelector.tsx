@@ -1,9 +1,9 @@
 'use client';
 
 import React from 'react';
-import { MessageSquare, Bug, BookOpen, FileText, Search } from 'lucide-react';
+import { MessageSquare, Bug, BookOpen, FileText, Search, Image as ImageIcon } from 'lucide-react';
 
-export type ChatMode = 'chat' | 'debug' | 'explain' | 'notes' | 'review';
+export type ChatMode = 'chat' | 'debug' | 'explain' | 'notes' | 'review' | 'image';
 
 interface ModeSelectorProps {
   activeMode: ChatMode;
@@ -45,12 +45,17 @@ const MODES: { id: ChatMode; label: string; icon: React.ReactNode; color: string
     icon: <Search size={14} />,
     color: 'from-amber-500 to-yellow-500',
     description: 'Code review & suggestions'
+  },
+  {
+    id: 'image',
+    label: 'Image',
+    icon: <ImageIcon size={14} />,
+    color: 'from-blue-600 to-cyan-500',
+    description: 'Search external real images'
   }
 ];
 
 export default function ModeSelector({ activeMode, onModeChange }: ModeSelectorProps) {
-  const current = MODES.find((m) => m.id === activeMode) || MODES[0];
-
   return (
     <div className="flex items-center justify-between gap-2 px-4 py-2 overflow-x-auto scrollbar-none shrink-0">
       <div className="flex items-center gap-1.5">
@@ -75,9 +80,6 @@ export default function ModeSelector({ activeMode, onModeChange }: ModeSelectorP
           );
         })}
       </div>
-      <span className="hidden lg:inline text-[11px] text-[var(--text-muted)] shrink-0">
-        {current.description}
-      </span>
     </div>
   );
 }

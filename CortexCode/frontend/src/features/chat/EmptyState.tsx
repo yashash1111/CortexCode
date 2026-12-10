@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { Sparkles, Code2, Terminal, Shield, Cpu, HelpCircle, ArrowRight, Bug, BookOpen, FileText, Search, MessageSquare } from 'lucide-react';
+import { Sparkles, Code2, Terminal, Shield, Cpu, HelpCircle, ArrowRight, Bug, BookOpen, FileText, Search, MessageSquare, Image as ImageIcon } from 'lucide-react';
 import type { ChatMode } from './ModeSelector';
 
 interface EmptyStateProps {
@@ -85,6 +85,20 @@ const MODE_CONFIG: Record<ChatMode, {
       { icon: <Cpu size={18} className="text-pink-400" />, title: 'Refactor this function to be more readable', category: 'Code Quality' },
       { icon: <Sparkles size={18} className="text-cyan-400" />, title: 'Check my TypeScript types and interfaces', category: 'TypeScript' },
     ]
+  },
+  image: {
+    badge: '🖼️ External Image Search',
+    badgeColor: 'bg-blue-950/40 border-cyan-500/30 text-cyan-300',
+    headline: 'What image would you like to find?',
+    subtext: 'Search external web and Wikimedia sources — CortexCode fetches real images directly into the chat.',
+    suggestions: [
+      { icon: <ImageIcon size={18} className="text-cyan-400" />, title: 'Alliance University Bangalore campus', category: 'University' },
+      { icon: <Sparkles size={18} className="text-blue-400" />, title: 'Eiffel Tower Paris sunset', category: 'Landmark' },
+      { icon: <Cpu size={18} className="text-emerald-400" />, title: 'Modern server room data center', category: 'Technology' },
+      { icon: <Code2 size={18} className="text-amber-400" />, title: 'GitHub Octocat logo', category: 'Logo' },
+      { icon: <Shield size={18} className="text-indigo-400" />, title: 'Golden Gate Bridge San Francisco', category: 'Cityscape' },
+      { icon: <BookOpen size={18} className="text-sky-400" />, title: 'Taj Mahal Agra architecture', category: 'Heritage' },
+    ]
   }
 };
 
@@ -93,12 +107,6 @@ export default function EmptyState({ onSelectPrompt, mode }: EmptyStateProps) {
 
   return (
     <div className="flex-1 flex flex-col items-center justify-center p-4 md:p-6 text-center max-w-4xl mx-auto my-auto animate-fade-in-up">
-      {/* Mode Badge */}
-      <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full border border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-primary)] text-xs font-semibold mb-3 backdrop-blur-md">
-        <Sparkles size={13} className="animate-pulse" />
-        <span>{config.badge}</span>
-      </div>
-
       <h2 className="text-2xl md:text-3xl font-bold tracking-tight text-[var(--text-primary)] mb-2">
         {config.headline}
       </h2>

@@ -3,7 +3,7 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import {
   Send, Square, Paperclip, FolderOpen, Sparkles, ChevronDown, Check,
-  SlidersHorizontal, MessageSquare, Bug, BookOpen, FileText, Search
+  SlidersHorizontal, MessageSquare, Bug, BookOpen, FileText, Search, Image as ImageIcon
 } from 'lucide-react';
 import { useToast } from '@/providers/ToastProvider';
 import FileAttachments from './FileAttachments';
@@ -14,6 +14,12 @@ import {
   isTextReadable, generateFileId, IGNORED_FOLDERS,
   type AttachedFile, type FolderFile
 } from './types';
+
+function autoCapitalizeSentences(text: string): string {
+  return text
+    .replace(/^(\s*)([a-z])/, (_, lead: string, ch: string) => `${lead}${ch.toUpperCase()}`)
+    .replace(/(\.\s*)([a-z])/g, (_, sep: string, ch: string) => `${sep}${ch.toUpperCase()}`);
+}
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB
 const MAX_FILES = 10;
@@ -49,6 +55,7 @@ const MODE_PLACEHOLDERS: Record<ChatMode, string> = {
   explain: 'What concept or code should I explain?',
   notes: 'Enter a topic or attach study material...',
   review: 'Attach code or a repository to review...',
+  image: 'Search for any real image (e.g. "alliance university campus")...',
 };
 
 const COMPOSER_MODELS = [
@@ -64,6 +71,7 @@ const TOOL_MODES: Array<{ id: ChatMode; label: string; desc: string; icon: React
   { id: 'explain', label: 'Explain Mode', desc: 'Break down concepts', icon: BookOpen },
   { id: 'notes', label: 'Study Notes', desc: 'Structured notes & summaries', icon: FileText },
   { id: 'review', label: 'Code Review', desc: 'Security & quality audit', icon: Search },
+  { id: 'image', label: 'Image Search', desc: 'Fetch real external images', icon: ImageIcon },
 ];
 
 export default function Composer({
@@ -150,6 +158,7 @@ export default function Composer({
         processed.length === 1 ? 'File Attached' : `${processed.length} Files Attached`,
         processed.map(f => f.name).join(', ')
       );
+      requestAnimationFrame(() => textareaRef.current?.focus());
     }
   }, [attachedFiles, processFile, setAttachedFiles, toast]);
 
@@ -203,6 +212,7 @@ export default function Composer({
 
     setAttachedFiles([...attachedFiles, folderAttachment]);
     toast.showSuccess('Folder Attached', `${folderName} — ${validFiles.length} files ready`);
+    requestAnimationFrame(() => textareaRef.current?.focus());
   }, [attachedFiles, setAttachedFiles, toast]);
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -261,7 +271,7 @@ export default function Composer({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
       if ((inputMessage.trim() || attachedFiles.length > 0) && !isGenerating) {
         handleSend();
@@ -289,20 +299,6 @@ export default function Composer({
       onDragOver={handleDragOver}
       onDrop={handleDrop}
     >
-      {/* Floating Stop Generating Pill (matches reference) */}
-      {isGenerating && (
-        <div className="flex justify-start mb-2.5">
-          <button
-            type="button"
-            onClick={onStopGenerating}
-            className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-strong)] text-xs font-medium text-[var(--text-primary)] shadow-md transition-colors cursor-pointer"
-          >
-            <Square size={11} className="fill-current text-[var(--text-primary)]" />
-            <span>Stop generating</span>
-          </button>
-        </div>
-      )}
-
       <div
         className={`relative bg-[var(--bg-card)] backdrop-blur-xl border rounded-2xl transition-all shadow-lg ${
           isDragOver
@@ -317,7 +313,7 @@ export default function Composer({
         <textarea
           ref={textareaRef}
           value={inputMessage}
-          onChange={(e) => setInputMessage(e.target.value)}
+          onChange={(e) => setInputMessage(autoCapitalizeSentences(e.target.value))}
           onKeyDown={handleKeyDown}
           rows={1}
           placeholder={
@@ -457,15 +453,28 @@ export default function Composer({
               </div>
             )}
 
-            <button
-              type="button"
-              onClick={handleSend}
-              disabled={!canSend}
-              className="p-2 bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white rounded-xl disabled:opacity-35 transition-all shadow-md shadow-violet-600/25 flex items-center justify-center cursor-pointer"
-              title="Send message"
-            >
-              <Send size={15} />
-            </button>
+            {isGenerating ? (
+              <button
+                type="button"
+                onClick={onStopGenerating}
+                className="p-2 bg-rose-600 hover:bg-rose-500 text-white rounded-xl transition-all shadow-md shadow-rose-600/30 flex items-center justify-center cursor-pointer"
+                title="Stop generating"
+                aria-label="Stop generating"
+              >
+                <Square size={14} className="fill-current" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleSend}
+                disabled={!canSend}
+                className="p-2 bg-[#2563EB] hover:bg-[#1D4ED8] text-white rounded-xl disabled:opacity-35 transition-all shadow-md shadow-[#2563EB]/25 flex items-center justify-center cursor-pointer"
+                title="Send message"
+                aria-label="Send message"
+              >
+                <Send size={15} />
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -473,17 +482,6 @@ export default function Composer({
       {/* Footer Status Bar */}
       <div className="flex items-center justify-between px-2 mt-2 text-[11px] text-[var(--text-muted)] gap-2 flex-wrap">
         <span className="hidden sm:inline">Enter to send · Shift+Enter for new line · Drag files to attach</span>
-        <div className="flex items-center gap-3 ml-auto font-mono">
-          <span className="inline-flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-[var(--status-success)]" />
-            <span>All systems operational</span>
-          </span>
-          {typeof tokensUsed === 'number' && (
-            <span className="text-[var(--text-secondary)]">
-              {tokensUsed.toLocaleString()} tokens this month
-            </span>
-          )}
-        </div>
       </div>
 
       {/* Hidden Inputs */}

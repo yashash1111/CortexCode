@@ -97,6 +97,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setUser(authenticatedUser);
         if (typeof window !== 'undefined') {
           localStorage.setItem('cortexcode_user', JSON.stringify(authenticatedUser));
+          localStorage.setItem('cortexcode_start_new_chat', '1');
         }
       } else {
         throw new Error(response.data?.error?.message || 'Login failed.');

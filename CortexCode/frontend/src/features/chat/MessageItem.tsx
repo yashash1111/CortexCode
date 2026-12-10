@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Bot, Copy, Check, ThumbsUp, ThumbsDown, RefreshCw, Volume2, VolumeX,
   Pause, Play, Sparkles, User, Bookmark, Download, Edit3, Save, Maximize2, Wand2, X
@@ -55,6 +56,15 @@ export default function MessageItem({ message, userName, onRegenerate, onCreateV
   const [noteSaved, setNoteSaved] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<GeneratedImageAttachment | null>(null);
 
+  useEffect(() => {
+    if (!lightboxImage) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLightboxImage(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [lightboxImage]);
+
   const handleSaveNote = () => {
     try {
       const key = 'cortexcode_saved_notes';
@@ -85,7 +95,6 @@ export default function MessageItem({ message, userName, onRegenerate, onCreateV
   const handleCopy = () => {
     navigator.clipboard.writeText(message.content);
     setCopied(true);
-    toast.showSuccess('Copied to Clipboard!', 'Message content copied.');
     setTimeout(() => setCopied(false), 2000);
   };
 
@@ -94,112 +103,213 @@ export default function MessageItem({ message, userName, onRegenerate, onCreateV
     toast.showInfo('Feedback Recorded', type === 'like' ? 'Thank you for your feedback!' : 'Feedback submitted.');
   };
 
-  // Helper to parse Inline Formatting (Bold, Inline Code, LaTeX cleanup)
+  // Helper to parse Inline Formatting (Bold, Italic, Inline Code, Links, LaTeX cleanup)
   const renderInlineFormattedText = (text: string) => {
-    // Clean up unrendered LaTeX notation if present
     const cleaned = text
       .replace(/\\\(\s*\\mathcal\{O\}\((.+?)\)\s*\\\)/g, 'O($1)')
       .replace(/\\\(\s*O\((.+?)\)\s*\\\)/g, 'O($1)')
       .replace(/\{?\\mathcal\{O\}\((.+?)\)\}?/g, 'O($1)')
-      .replace(/\\mathcal\{O\}/g, 'O');
+      .replace(/\\mathcal\{O\}/g, 'O')
+      .replace(/\\\((.+?)\\\)/g, '$1')
+      .replace(/\*\*\*(.+?)\*\*\*/g, '**$1**');
 
-    // Replace **bold** and `code` inline elements
-    const parts = cleaned.split(/(\*\*.*?\*\*|`.*?`)/g);
+    const tokenRegex = /(\*\*[^*]+?\*\*|\*[^*\n]+?\*|`[^`]+?`|\[[^\]]+?\]\(https?:\/\/[^\s)]+\))/g;
+    const parts = cleaned.split(tokenRegex);
 
     return parts.map((part, i) => {
-      if (part.startsWith('**') && part.endsWith('**')) {
+      if (!part) return null;
+      if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
         return <strong key={i} className="font-semibold text-[var(--text-primary)]">{part.slice(2, -2)}</strong>;
       }
-      if (part.startsWith('`') && part.endsWith('`')) {
+      if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
+        return <em key={i} className="italic text-[var(--text-primary)]">{part.slice(1, -1)}</em>;
+      }
+      if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
         return (
-          <code key={i} className="px-1.5 py-0.5 bg-[var(--code-header-bg)] border border-[var(--code-border)] rounded text-[var(--accent-primary)] font-mono text-xs">
+          <code key={i} className="px-1.5 py-0.5 bg-[var(--code-header-bg)] border border-[var(--code-border)] rounded text-[#38BDF8] font-mono text-xs">
             {part.slice(1, -1)}
           </code>
+        );
+      }
+      const linkMatch = part.match(/^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/);
+      if (linkMatch) {
+        return (
+          <a
+            key={i}
+            href={linkMatch[2]}
+            target="_blank"
+            rel="noreferrer"
+            className="text-[#38BDF8] hover:underline font-medium"
+          >
+            {linkMatch[1]}
+          </a>
         );
       }
       return part;
     });
   };
 
-  // Helper to parse Markdown Lines (Headings, Lists, Dividers, Paragraphs)
+  // Helper to parse Markdown Lines into Semantic HTML (Headings, Lists, Blockquotes, Tables, Paragraphs)
   const renderMarkdownText = (textBlock: string) => {
     const lines = textBlock.split('\n');
+    const elements: React.ReactNode[] = [];
+    let i = 0;
 
-    return (
-      <div className="space-y-2">
-        {lines.map((line, idx) => {
-          const trimmed = line.trim();
+    while (i < lines.length) {
+      const trimmed = lines[i].trim();
 
-          if (!trimmed) {
-            return <div key={idx} className="h-1" />;
+      if (!trimmed) {
+        i++;
+        continue;
+      }
+
+      if (trimmed === '---' || trimmed === '***' || trimmed === '___') {
+        elements.push(<hr key={`hr-${i}`} className="my-3 border-[var(--border-default)]" />);
+        i++;
+        continue;
+      }
+
+      if (trimmed.startsWith('# ')) {
+        elements.push(
+          <h1 key={`h1-${i}`} className="text-lg font-bold text-[var(--text-primary)] mt-3 mb-1.5 tracking-tight">
+            {renderInlineFormattedText(trimmed.slice(2))}
+          </h1>
+        );
+        i++;
+        continue;
+      }
+
+      if (trimmed.startsWith('## ')) {
+        elements.push(
+          <h2 key={`h2-${i}`} className="text-base font-bold text-[var(--text-primary)] mt-3 mb-1 tracking-tight">
+            {renderInlineFormattedText(trimmed.slice(3))}
+          </h2>
+        );
+        i++;
+        continue;
+      }
+
+      if (trimmed.startsWith('### ')) {
+        elements.push(
+          <h3 key={`h3-${i}`} className="text-sm font-bold text-[var(--text-primary)] mt-2.5 mb-1 tracking-tight">
+            {renderInlineFormattedText(trimmed.slice(4))}
+          </h3>
+        );
+        i++;
+        continue;
+      }
+
+      if (trimmed.startsWith('#### ')) {
+        elements.push(
+          <h4 key={`h4-${i}`} className="text-xs font-bold uppercase tracking-wider text-[#38BDF8] mt-2.5 mb-1">
+            {renderInlineFormattedText(trimmed.slice(5))}
+          </h4>
+        );
+        i++;
+        continue;
+      }
+
+      if (trimmed.startsWith('> ')) {
+        const quoteLines: string[] = [];
+        while (i < lines.length && lines[i].trim().startsWith('> ')) {
+          quoteLines.push(lines[i].trim().slice(2));
+          i++;
+        }
+        elements.push(
+          <blockquote
+            key={`bq-${i}`}
+            className="border-l-2 border-[#38BDF8]/60 pl-3.5 py-1 my-2 text-[var(--text-secondary)] bg-[#0F172A]/40 rounded-r-lg"
+          >
+            {quoteLines.map((ql, qi) => (
+              <p key={qi} className="leading-relaxed">{renderInlineFormattedText(ql)}</p>
+            ))}
+          </blockquote>
+        );
+        continue;
+      }
+
+      if (/^[-*•]\s+/.test(trimmed)) {
+        const listItems: string[] = [];
+        while (i < lines.length && /^[-*•]\s+/.test(lines[i].trim())) {
+          listItems.push(lines[i].trim().replace(/^[-*•]\s+/, ''));
+          i++;
+        }
+        elements.push(
+          <ul key={`ul-${i}`} className="list-disc pl-5 space-y-1.5 my-2 text-[var(--text-secondary)] marker:text-[#38BDF8]">
+            {listItems.map((item, li) => (
+              <li key={li} className="leading-relaxed pl-0.5">{renderInlineFormattedText(item)}</li>
+            ))}
+          </ul>
+        );
+        continue;
+      }
+
+      if (/^\d+\.\s+/.test(trimmed)) {
+        const listItems: string[] = [];
+        while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
+          listItems.push(lines[i].trim().replace(/^\d+\.\s+/, ''));
+          i++;
+        }
+        elements.push(
+          <ol key={`ol-${i}`} className="list-decimal pl-5 space-y-1.5 my-2 text-[var(--text-secondary)] marker:text-[#38BDF8] marker:font-semibold">
+            {listItems.map((item, li) => (
+              <li key={li} className="leading-relaxed pl-0.5">{renderInlineFormattedText(item)}</li>
+            ))}
+          </ol>
+        );
+        continue;
+      }
+
+      if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
+        const tableRows: string[][] = [];
+        while (i < lines.length && lines[i].trim().startsWith('|') && lines[i].trim().endsWith('|')) {
+          const row = lines[i].trim();
+          if (!/^\|[\s:-]+\|/.test(row)) {
+            tableRows.push(row.split('|').slice(1, -1).map((c) => c.trim()));
           }
-
-          // Horizontal Divider
-          if (trimmed === '---') {
-            return <hr key={idx} className="my-3 border-[var(--border-default)]" />;
-          }
-
-          // Heading 3: ### Title
-          if (trimmed.startsWith('### ')) {
-            return (
-              <h3 key={idx} className="text-base font-bold text-[var(--text-primary)] mt-4 mb-1 tracking-tight flex items-center gap-2">
-                {renderInlineFormattedText(trimmed.replace(/^###\s+/, ''))}
-              </h3>
-            );
-          }
-
-          // Heading 4: #### Title
-          if (trimmed.startsWith('#### ')) {
-            return (
-              <h4 key={idx} className="text-sm font-bold text-[var(--accent-primary)] mt-3 mb-1 tracking-tight">
-                {renderInlineFormattedText(trimmed.replace(/^####\s+/, ''))}
-              </h4>
-            );
-          }
-
-          // Bullet List: - item or * item
-          if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
-            return (
-              <div key={idx} className="flex items-start gap-2 ml-2 my-1 text-[var(--text-secondary)]">
-                <span className="text-[var(--accent-primary)] font-bold select-none">•</span>
-                <span className="flex-1">{renderInlineFormattedText(trimmed.replace(/^[-*]\s+/, ''))}</span>
-              </div>
-            );
-          }
-
-          // Numbered List: 1. item
-          const numMatch = trimmed.match(/^(\d+)\.\s+(.+)$/);
-          if (numMatch) {
-            return (
-              <div key={idx} className="flex items-start gap-2 ml-2 my-1 text-[var(--text-secondary)]">
-                <span className="text-[var(--accent-primary)] font-bold select-none min-w-[1.25rem] text-right">{numMatch[1]}.</span>
-                <span className="flex-1">{renderInlineFormattedText(numMatch[2])}</span>
-              </div>
-            );
-          }
-
-          // Table Row Header / Body
-          if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
-            if (trimmed.includes('---')) return null; // skip markdown table delimiter row
-            const cells = trimmed.split('|').filter(c => c.trim() !== '');
-            return (
-              <div key={idx} className="grid grid-cols-4 gap-2 p-2 bg-[var(--bg-secondary)] border border-[var(--border-default)] rounded-lg text-xs font-mono my-1">
-                {cells.map((cell, cIdx) => (
-                  <div key={cIdx} className="truncate">{renderInlineFormattedText(cell.trim())}</div>
-                ))}
-              </div>
-            );
-          }
-
-          // Standard Paragraph
-          return (
-            <p key={idx} className="leading-relaxed text-[var(--text-secondary)]">
-              {renderInlineFormattedText(trimmed)}
-            </p>
+          i++;
+        }
+        if (tableRows.length > 0) {
+          const [headerRow, ...bodyRows] = tableRows;
+          elements.push(
+            <div key={`tbl-${i}`} className="overflow-x-auto my-2.5 rounded-xl border border-[var(--border-default)]">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead className="bg-[var(--bg-secondary)] text-[var(--text-primary)] font-semibold">
+                  <tr>
+                    {headerRow.map((cell, ci) => (
+                      <th key={ci} className="px-3 py-2 border-b border-[var(--border-default)]">
+                        {renderInlineFormattedText(cell)}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border-default)] text-[var(--text-secondary)]">
+                  {bodyRows.map((row, ri) => (
+                    <tr key={ri} className="hover:bg-[var(--bg-hover)]/40">
+                      {row.map((cell, ci) => (
+                        <td key={ci} className="px-3 py-2">
+                          {renderInlineFormattedText(cell)}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           );
-        })}
-      </div>
-    );
+        }
+        continue;
+      }
+
+      elements.push(
+        <p key={`p-${i}`} className="leading-relaxed text-[var(--text-secondary)]">
+          {renderInlineFormattedText(trimmed)}
+        </p>
+      );
+      i++;
+    }
+
+    return <div className="space-y-2">{elements}</div>;
   };
 
   const renderFormattedContent = (content: string) => {
@@ -247,12 +357,14 @@ export default function MessageItem({ message, userName, onRegenerate, onCreateV
 
   return (
     <div className={`flex gap-3.5 animate-fade-in-up ${isUser ? 'justify-end' : 'justify-start'}`}>
-      {/* AI Assistant Avatar */}
+      {/* AI Assistant Avatar — CortexCode Logo */}
       {!isUser && (
-        <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-violet-600 via-indigo-600 to-blue-600 p-[1px] shrink-0 shadow-md mt-0.5">
-          <div className="w-full h-full bg-[var(--bg-secondary)] rounded-[11px] flex items-center justify-center">
-            <Bot size={17} className="text-[var(--accent-primary)]" />
-          </div>
+        <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#2563EB] via-[#3B82F6] to-[#38BDF8] p-[1px] shrink-0 shadow-md mt-0.5 overflow-hidden">
+          <img
+            src="/logo.jpg"
+            alt="CortexCode Logo"
+            className="w-full h-full rounded-[11px] object-cover"
+          />
         </div>
       )}
 
@@ -269,13 +381,18 @@ export default function MessageItem({ message, userName, onRegenerate, onCreateV
           <div className="flex items-center justify-between mb-3 pb-2.5 border-b border-[var(--border-default)] text-xs">
             <div className="flex items-center gap-2">
               {message.isThinking || message.isStreaming ? (
-                <span className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[11px] font-medium text-[var(--accent-primary)]">
-                  <Sparkles size={12} className="animate-pulse" />
-                  {message.thinkingText || 'Thinking... Analyzing your request'}
+                <span className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-[#2563EB]/15 border border-[#38BDF8]/30 text-[11px] font-semibold text-[#38BDF8]">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[#38BDF8] animate-pulse" />
+                  <span>CortexCode AI</span>
+                  {message.mode && (
+                    <span className="px-1.5 py-0.2 rounded-full bg-[#38BDF8]/15 text-[10px] font-bold uppercase text-[#F8FAFC]">
+                      {message.mode}
+                    </span>
+                  )}
                 </span>
               ) : (
                 <span className="font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
-                  <Sparkles size={13} className="text-[var(--accent-primary)]" />
+                  <img src="/logo.jpg" alt="CortexCode" className="w-4 h-4 rounded object-cover" />
                   CortexCode AI
                   {message.mode && (
                     <span className="ml-1 px-2 py-0.5 rounded-full bg-[var(--accent-soft)] border border-[var(--accent-border)] text-[10px] font-semibold uppercase text-[var(--accent-primary)]">
@@ -364,14 +481,22 @@ export default function MessageItem({ message, userName, onRegenerate, onCreateV
 
         {/* Message Content Body */}
         {message.isThinking || (!message.content && message.isStreaming) ? (
-          <div className="flex items-center gap-2.5 py-2 px-3.5 my-1 rounded-xl bg-[var(--accent-soft)] border border-[var(--accent-border)] w-fit">
-            <div className="relative flex items-center justify-center">
-              <span className="w-2.5 h-2.5 rounded-full bg-violet-500 animate-ping absolute opacity-75" />
-              <span className="w-2.5 h-2.5 rounded-full bg-violet-400" />
+          <div className="py-2 space-y-3">
+            <div className="flex items-center gap-3 px-3.5 py-2.5 rounded-xl bg-[#0F172A]/80 border border-[#38BDF8]/25 w-fit shadow-sm">
+              <div className="flex items-center gap-1.5" aria-hidden="true">
+                <span className="w-2 h-2 rounded-full bg-[#38BDF8] animate-thinking-dot-1" />
+                <span className="w-2 h-2 rounded-full bg-[#3B82F6] animate-thinking-dot-2" />
+                <span className="w-2 h-2 rounded-full bg-[#2563EB] animate-thinking-dot-3" />
+              </div>
+              <span className="text-xs font-semibold tracking-wide text-[#E2E8F0]">
+                {message.thinkingText || 'Analyzing your request...'}
+              </span>
             </div>
-            <span className="text-xs font-medium text-[var(--text-primary)]">
-              {message.thinkingText || 'Analyzing your request'}
-            </span>
+            <div className="space-y-2 max-w-md pt-0.5" aria-hidden="true">
+              <div className="h-2.5 w-full rounded-full animate-shimmer-bar" />
+              <div className="h-2.5 w-4/5 rounded-full animate-shimmer-bar" />
+              <div className="h-2.5 w-3/5 rounded-full animate-shimmer-bar" />
+            </div>
           </div>
         ) : isUser ? (
           <div className="text-sm font-medium whitespace-pre-wrap">{message.content}</div>
@@ -527,28 +652,51 @@ export default function MessageItem({ message, userName, onRegenerate, onCreateV
           {userName ? userName.charAt(0).toUpperCase() : <User size={15} />}
         </div>
       )}
-      {/* Full-Size Image Lightbox */}
-      {lightboxImage && (
+      {/* Full-Size Image Lightbox (Portal) */}
+      {lightboxImage && typeof document !== 'undefined' && createPortal(
         <div
-          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4"
+          role="dialog"
+          aria-label="Full screen image lightbox"
+          className="fixed inset-0 z-[120] bg-black/95 backdrop-blur-md flex flex-col animate-fade-in-up"
           onClick={() => setLightboxImage(null)}
         >
-          <div className="relative max-w-5xl max-h-[90vh] flex flex-col items-center gap-3" onClick={(e) => e.stopPropagation()}>
-            <button
-              type="button"
-              onClick={() => setLightboxImage(null)}
-              className="self-end p-2 rounded-full bg-white/10 hover:bg-white/20 text-white cursor-pointer"
-              aria-label="Close image preview"
-            >
-              <X size={18} />
-            </button>
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="px-5 py-3.5 bg-[#0B1220]/90 border-b border-white/10 flex items-center justify-between shrink-0"
+          >
+            <span className="text-sm font-bold text-white truncate">
+              {lightboxImage.prompt || lightboxImage.name || 'Image Preview'}
+            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <a
+                href={lightboxImage.fullUrl || lightboxImage.preview || ''}
+                download={lightboxImage.name || 'cortexcode-image.png'}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-semibold transition"
+              >
+                <Download size={14} /> Download
+              </a>
+              <button
+                type="button"
+                onClick={() => setLightboxImage(null)}
+                aria-label="Close image preview"
+                className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+          </div>
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex-1 flex items-center justify-center p-4 sm:p-8 overflow-auto"
+          >
             <img
               src={lightboxImage.fullUrl || lightboxImage.preview}
               alt={lightboxImage.prompt || lightboxImage.name || 'Full size'}
-              className="max-w-full max-h-[80vh] rounded-2xl object-contain shadow-2xl"
+              className="max-w-[95vw] max-h-[86vh] w-auto h-auto object-contain rounded-xl shadow-2xl"
             />
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

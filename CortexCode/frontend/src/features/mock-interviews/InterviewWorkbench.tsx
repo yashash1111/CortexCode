@@ -1,8 +1,16 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, PanelRight, Flag, Volume2, VolumeX, Loader2 } from 'lucide-react';
-import { useToast } from '@/providers/ToastProvider';
+import {
+  ArrowLeft,
+  PanelRight,
+  Flag,
+  Volume2,
+  VolumeX,
+  Loader2,
+  AlertCircle,
+  Sparkles,
+} from 'lucide-react';
 import { InterviewTimer } from './InterviewTimer';
 import { InterviewProgress } from './InterviewProgress';
 import { InterviewMessage } from './InterviewMessage';
@@ -27,12 +35,13 @@ export function InterviewWorkbench({
   onBack: () => void;
   onCompleted: (session: MockInterviewSession, report: MockInterviewReportData) => void;
 }) {
-  const toast = useToast();
   const [session, setSession] = useState<MockInterviewSession>(initialSession);
   const [messages, setMessages] = useState<MockInterviewMessage[]>(initialSession.messages || []);
   const [isStreaming, setIsStreaming] = useState(false);
   const [activityText, setActivityText] = useState<string>('');
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [isFinishing, setIsFinishing] = useState(false);
+  const [confirmFinish, setConfirmFinish] = useState(false);
   const [voiceEnabled, setVoiceEnabled] = useState(false);
   const [showDrawer, setShowDrawer] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
@@ -49,6 +58,7 @@ export function InterviewWorkbench({
     action: 'answer' | 'clarification';
   }) => {
     if (isStreaming) return;
+    setErrorBanner(null);
 
     const tempCandidateId = `cand-${Date.now()}`;
     const tempAiId = `ai-${Date.now() + 1}`;
@@ -79,7 +89,7 @@ export function InterviewWorkbench({
     ]);
 
     setIsStreaming(true);
-    setActivityText('Recording answer...');
+    setActivityText('Evaluating response...');
     const controller = new AbortController();
     abortRef.current = controller;
 
@@ -111,22 +121,18 @@ export function InterviewWorkbench({
             );
           },
           onError: (msg) => {
-            toast.showError('Interview Stream Error', msg);
+            setErrorBanner(msg);
             setMessages((prev) =>
-              prev.map((m) => (m.id === tempAiId && !m.content ? { ...m, content: `⚠️ ${msg}` } : m))
+              prev.map((m) => (m.id === tempAiId && !m.content ? { ...m, content: msg } : m))
             );
           },
         },
         controller.signal
       );
     } catch (err: unknown) {
-      const e = err as { name?: string; message?: string };
-      if (e?.name !== 'AbortError') {
-        const msg = e?.message || 'Failed to submit answer';
-        toast.showError('Error', msg);
-        setMessages((prev) =>
-          prev.map((m) => (m.id === tempAiId && !m.content ? { ...m, content: `⚠️ ${msg}` } : m))
-        );
+      if ((err as { name?: string })?.name !== 'AbortError') {
+        const msg = err instanceof Error ? err.message : 'Unable to stream interviewer response.';
+        setErrorBanner(msg);
       }
     } finally {
       setIsStreaming(false);
@@ -136,58 +142,67 @@ export function InterviewWorkbench({
   };
 
   const handleSkip = async () => {
-    if (isStreaming) return;
+    if (isStreaming || session.status === 'completed') return;
+    setErrorBanner(null);
     setIsStreaming(true);
-    setActivityText('Moving to next question...');
+    setActivityText('Preparing next question...');
     try {
       const res = await skipInterviewQuestion(session.id);
       setSession((prev) => ({ ...prev, ...res.session }));
-      setMessages((prev) => [...prev, res.skipMessage, res.interviewerMessage]);
+      if (res.message) {
+        setMessages((prev) => [...prev, res.message]);
+      }
     } catch (err: unknown) {
-      const e = err as { response?: { data?: { error?: { message?: string } } } };
-      toast.showError('Skip Failed', e?.response?.data?.error?.message || 'Could not skip question');
+      setErrorBanner(err instanceof Error ? err.message : 'Could not skip question.');
     } finally {
       setIsStreaming(false);
       setActivityText('');
     }
   };
 
-  const handleEndInterview = async () => {
+  const handleFinish = async () => {
     if (isFinishing) return;
+    setConfirmFinish(false);
     setIsFinishing(true);
+    setErrorBanner(null);
     try {
-      const res = await finishInterviewSession(session.id);
-      onCompleted(res.session, res.report);
+      const result = await finishInterviewSession(session.id);
+      onCompleted(result.session, result.report);
     } catch (err: unknown) {
-      const e = err as { response?: { data?: { error?: { message?: string } } } };
-      toast.showError(
-        'Report Generation Failed',
-        e?.response?.data?.error?.message || 'Could not generate evaluation report'
-      );
+      setErrorBanner(err instanceof Error ? err.message : 'Could not generate final report.');
     } finally {
       setIsFinishing(false);
     }
   };
 
+  const isCompleted = session.status === 'completed';
+
   return (
-    <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
-      {/* Interview Header */}
-      <div className="px-4 py-3 border-b border-[var(--border-default)] bg-[var(--header-bg)] backdrop-blur-xl flex items-center justify-between gap-3 flex-wrap shrink-0">
+    <div className="flex-1 flex flex-col min-h-0 overflow-hidden animate-auth-card">
+      {/* Top Bar */}
+      <div className="px-4 py-3 border-b border-[var(--border-default)] bg-[var(--header-bg)] backdrop-blur-xl flex items-center justify-between gap-3 shrink-0 flex-wrap">
         <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
             onClick={onBack}
-            className="p-2 rounded-xl bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-[var(--text-secondary)] cursor-pointer"
-            title="Back to Mock Interview Hub"
+            className="p-2 rounded-xl bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-[var(--text-secondary)] cursor-pointer transition-colors"
+            title="Back to Mock Interview Studio"
           >
             <ArrowLeft className="w-4 h-4" />
           </button>
           <div className="min-w-0">
-            <h2 className="text-sm font-bold text-[var(--text-primary)] truncate">
-              {session.title || `${session.role} Mock Interview`}
-            </h2>
+            <div className="flex items-center gap-2">
+              <h2 className="text-sm font-bold text-[var(--text-primary)] truncate">
+                {session.title || `${session.role} Mock Interview`}
+              </h2>
+              <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-emerald-500 text-[10px] font-semibold">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                Live AI
+              </span>
+            </div>
             <p className="text-[11px] text-[var(--text-muted)] truncate">
-              {session.role} · {session.interviewType} · {session.currentDifficulty || session.difficulty}
+              {session.interviewType} · {session.currentDifficulty || session.difficulty} · Question{' '}
+              {Math.min(session.questionsAsked || 1, session.questionLimit)} of {session.questionLimit}
             </p>
           </div>
         </div>
@@ -196,22 +211,18 @@ export function InterviewWorkbench({
           <InterviewTimer
             startedAt={session.startedAt}
             durationMinutes={session.durationMinutes}
-            isCompleted={session.status === 'completed'}
+            isCompleted={isCompleted}
           />
-
-          <span className="px-2.5 py-1.5 rounded-xl bg-[var(--accent-soft)] border border-[var(--accent-border)] text-xs font-mono font-semibold text-[var(--accent-primary)]">
-            Q {Math.min(session.questionsAsked, session.questionLimit)}/{session.questionLimit}
-          </span>
 
           <button
             type="button"
             onClick={() => setVoiceEnabled((v) => !v)}
             className={`p-2 rounded-xl border text-xs transition-colors cursor-pointer ${
               voiceEnabled
-                ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-primary)]'
-                : 'bg-[var(--bg-card)] border-[var(--border-default)] text-[var(--text-muted)]'
+                ? 'bg-[#2563EB]/15 border-[#2563EB]/40 text-[#38BDF8]'
+                : 'bg-[var(--bg-card)] border-[var(--border-default)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
             }`}
-            title={voiceEnabled ? 'Disable voice input/output' : 'Enable voice input/output'}
+            title={voiceEnabled ? 'Disable voice features' : 'Enable voice features'}
           >
             {voiceEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
           </button>
@@ -220,39 +231,74 @@ export function InterviewWorkbench({
             type="button"
             onClick={() => setShowDrawer((v) => !v)}
             className="lg:hidden p-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-default)] text-[var(--text-secondary)] cursor-pointer"
-            title="Toggle Progress Drawer"
+            title="Toggle interview progress"
           >
             <PanelRight className="w-4 h-4" />
           </button>
 
-          <button
-            type="button"
-            onClick={handleEndInterview}
-            disabled={isFinishing}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white text-xs font-semibold shadow-md disabled:opacity-50 cursor-pointer"
-          >
-            {isFinishing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Flag className="w-3.5 h-3.5" />}
-            <span>{isFinishing ? 'Generating Report...' : 'End & Evaluate'}</span>
-          </button>
+          {!isCompleted && (
+            confirmFinish ? (
+              <div className="inline-flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleFinish}
+                  disabled={isFinishing}
+                  className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer"
+                >
+                  Confirm Finish
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmFinish(false)}
+                  className="px-2.5 py-1.5 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] text-xs text-[var(--text-muted)] cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  if ((session.questionsAsked || 0) >= session.questionLimit) {
+                    handleFinish();
+                  } else {
+                    setConfirmFinish(true);
+                  }
+                }}
+                disabled={isFinishing || isStreaming}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#0EA5E9] hover:from-[#1D4ED8] hover:to-[#0284C7] text-white text-xs font-semibold shadow-sm transition-all disabled:opacity-50 cursor-pointer"
+              >
+                {isFinishing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Flag className="w-3.5 h-3.5" />}
+                <span>{isFinishing ? 'Generating Report...' : 'Finish & Evaluate'}</span>
+              </button>
+            )
+          )}
         </div>
       </div>
 
-      {/* Main Content + Right Progress Panel */}
+      {errorBanner && (
+        <div className="mx-4 mt-3 p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-500 flex items-center gap-2 shrink-0">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{errorBanner}</span>
+        </div>
+      )}
+
+      {/* Main Split View */}
       <div className="flex-1 flex min-h-0 overflow-hidden relative">
-        <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+        <div className="flex-1 flex flex-col min-w-0 min-h-0">
           <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5 custom-scrollbar">
             {messages.map((msg, idx) => (
               <InterviewMessage
                 key={msg.id}
                 message={msg}
                 voiceEnabled={voiceEnabled}
-                isStreaming={isStreaming && idx === messages.length - 1}
+                isStreaming={isStreaming && idx === messages.length - 1 && msg.role === 'interviewer'}
               />
             ))}
 
             {activityText && (
-              <div className="text-xs text-[var(--accent-primary)] flex items-center gap-2 px-3 py-1.5 rounded-full bg-[var(--accent-soft)] border border-[var(--accent-border)] w-fit">
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              <div className="flex items-center gap-2.5 text-xs text-[#38BDF8] pl-11 animate-pulse">
+                <Sparkles className="w-3.5 h-3.5" />
                 <span>{activityText}</span>
               </div>
             )}
@@ -265,24 +311,21 @@ export function InterviewWorkbench({
             onSkip={handleSkip}
             onStopStreaming={() => abortRef.current?.abort()}
             isStreaming={isStreaming}
-            isCompleted={session.status === 'completed'}
+            isCompleted={isCompleted}
             defaultLanguage={session.preferredLanguage}
             voiceEnabled={voiceEnabled}
           />
         </div>
 
         {/* Desktop Right Progress Panel */}
-        <aside className="hidden lg:block w-72 border-l border-[var(--border-default)] bg-[var(--bg-secondary)]/50 p-4 overflow-y-auto custom-scrollbar shrink-0">
-          <InterviewProgress session={session} />
+        <aside className="hidden lg:block w-80 border-l border-[var(--border-default)] bg-[var(--bg-secondary)]/50 p-4 overflow-y-auto custom-scrollbar shrink-0">
+          <InterviewProgress session={{ ...session, messages }} />
         </aside>
 
-        {/* Mobile/Tablet Expandable Progress Drawer */}
+        {/* Mobile Drawer */}
         {showDrawer && (
-          <div className="fixed inset-0 z-50 lg:hidden flex justify-end">
-            <div className="fixed inset-0 bg-[var(--bg-overlay)]" onClick={() => setShowDrawer(false)} />
-            <aside className="relative z-10 w-72 bg-[var(--sidebar-bg)] border-l border-[var(--border-default)] p-4 overflow-y-auto h-full">
-              <InterviewProgress session={session} />
-            </aside>
+          <div className="lg:hidden absolute inset-y-0 right-0 w-80 max-w-full bg-[var(--bg-secondary)] border-l border-[var(--border-default)] p-4 overflow-y-auto z-30 shadow-2xl">
+            <InterviewProgress session={{ ...session, messages }} />
           </div>
         )}
       </div>

@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Sparkles, Play, Loader2 } from 'lucide-react';
+import { Sparkles, Play, Loader2, Code2, Layers, Clock, HelpCircle } from 'lucide-react';
 import type { CreateInterviewPayload } from './interview.types';
 
 const ROLES = [
@@ -9,11 +9,9 @@ const ROLES = [
   'Backend Developer',
   'Full Stack Developer',
   'Software Engineer',
-  'Java Developer',
-  'Python Developer',
-  'Data Analyst',
   'AI/ML Engineer',
   'DevOps Engineer',
+  'Data Analyst',
   'Custom',
 ];
 
@@ -22,15 +20,15 @@ const DIFFICULTIES = ['Beginner', 'Intermediate', 'Advanced', 'Expert'];
 const INTERVIEW_TYPES = [
   'Technical',
   'DSA and Problem Solving',
-  'Core Computer Science',
   'System Design',
   'Frontend',
   'Backend',
   'Full Stack',
   'HR and Behavioral',
   'Project Discussion',
-  'Mixed Interview',
 ];
+
+const SUGGESTED_SKILLS = ['TypeScript', 'React', 'Node.js', 'Python', 'System Design', 'SQL', 'Docker', 'AWS'];
 
 export function InterviewSetup({
   onStartInterview,
@@ -48,17 +46,27 @@ export function InterviewSetup({
   const [experienceLevel, setExperienceLevel] = useState('1-3 years');
   const [difficulty, setDifficulty] = useState(initialPreset?.difficulty || 'Intermediate');
   const [interviewType, setInterviewType] = useState(initialPreset?.interviewType || 'Technical');
-  const [durationChoice, setDurationChoice] = useState<'10' | '20' | '30' | '45' | '60' | 'custom'>('30');
-  const [customDuration, setCustomDuration] = useState('25');
-  const [questionChoice, setQuestionChoice] = useState<'5' | '10' | '15' | 'custom'>('5');
-  const [customQuestions, setCustomQuestions] = useState('8');
+  const [durationMinutes, setDurationMinutes] = useState(30);
+  const [questionLimit, setQuestionLimit] = useState(5);
 
-  const [skillsText, setSkillsText] = useState('');
+  const [skillsText, setSkillsText] = useState('TypeScript, React, Node.js');
   const [preferredLanguage, setPreferredLanguage] = useState('TypeScript');
   const [topicsText, setTopicsText] = useState('');
   const [jobDescription, setJobDescription] = useState('');
   const [projectInfo, setProjectInfo] = useState('');
   const [error, setError] = useState('');
+
+  const toggleSkill = (skill: string) => {
+    const current = skillsText
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (current.includes(skill)) {
+      setSkillsText(current.filter((s) => s !== skill).join(', '));
+    } else {
+      setSkillsText([...current, skill].join(', '));
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -66,21 +74,7 @@ export function InterviewSetup({
 
     const role = selectedRole === 'Custom' ? customRole.trim() : selectedRole;
     if (!role || role.length < 2) {
-      setError('Please enter a valid job role.');
-      return;
-    }
-
-    const durationMinutes =
-      durationChoice === 'custom' ? Number(customDuration) : Number(durationChoice);
-    if (!Number.isFinite(durationMinutes) || durationMinutes < 5 || durationMinutes > 180) {
-      setError('Duration must be between 5 and 180 minutes.');
-      return;
-    }
-
-    const questionLimit =
-      questionChoice === 'custom' ? Number(customQuestions) : Number(questionChoice);
-    if (!Number.isFinite(questionLimit) || questionLimit < 1 || questionLimit > 30) {
-      setError('Question count must be between 1 and 30.');
+      setError('Please enter a valid target role.');
       return;
     }
 
@@ -99,99 +93,121 @@ export function InterviewSetup({
     });
   };
 
+  const activeSkills = skillsText
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
   return (
-    <form onSubmit={handleSubmit} className="space-y-6 max-w-4xl mx-auto">
-      <div className="p-6 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] shadow-lg space-y-5">
-        <div className="flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-xl bg-[var(--accent-soft)] border border-[var(--accent-border)] flex items-center justify-center text-[var(--accent-primary)]">
-            <Sparkles className="w-4 h-4" />
+    <form onSubmit={handleSubmit} className="space-y-6 max-w-4xl mx-auto animate-auth-card">
+      <div className="p-5 sm:p-6 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] shadow-lg space-y-6">
+        <div className="flex items-center gap-3 pb-4 border-b border-[var(--border-default)]">
+          <div className="w-10 h-10 rounded-xl bg-[#2563EB]/10 border border-[#2563EB]/25 flex items-center justify-center text-[#38BDF8]">
+            <Sparkles className="w-5 h-5" />
           </div>
           <div>
             <h2 className="text-base font-bold text-[var(--text-primary)]">Configure Your AI Mock Interview</h2>
             <p className="text-xs text-[var(--text-muted)]">
-              Adaptive AI interviewer powered by CortexCode&apos;s centralized AI gateway
+              Customize role, difficulty, and focus areas for your live Gemini AI interviewer
             </p>
           </div>
         </div>
 
         {error && (
-          <div className="p-3 rounded-xl bg-[var(--status-error-bg)] border border-[var(--status-error-border)] text-xs text-[var(--status-error)]">
+          <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-500">
             {error}
           </div>
         )}
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div>
-            <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">Job Role</label>
-            <select
-              value={selectedRole}
-              onChange={(e) => setSelectedRole(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--input-bg)] border border-[var(--input-border)] text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
-            >
+        {/* Role & Interview Type */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+          <div className="space-y-2">
+            <label className="text-xs font-semibold text-[var(--text-primary)]">Target Role</label>
+            <div className="flex flex-wrap gap-1.5">
               {ROLES.map((r) => (
-                <option key={r} value={r}>
+                <button
+                  key={r}
+                  type="button"
+                  onClick={() => setSelectedRole(r)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-medium border transition-all cursor-pointer ${
+                    selectedRole === r
+                      ? 'bg-[#2563EB] text-white border-[#2563EB] shadow-sm'
+                      : 'bg-[var(--bg-secondary)] text-[var(--text-secondary)] border-[var(--border-default)] hover:border-[#2563EB]/50'
+                  }`}
+                >
                   {r}
-                </option>
+                </button>
               ))}
-            </select>
+            </div>
             {selectedRole === 'Custom' && (
               <input
                 type="text"
                 value={customRole}
                 onChange={(e) => setCustomRole(e.target.value)}
                 placeholder="Enter custom role (e.g. Staff Security Engineer)"
-                className="mt-2 w-full px-3.5 py-2 rounded-xl bg-[var(--input-bg)] border border-[var(--input-border)] text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
+                className="w-full mt-2 px-3 py-2 rounded-xl bg-[var(--input-bg)] border border-[var(--border-default)] text-xs text-[var(--text-primary)] outline-none focus:border-[#2563EB]"
               />
             )}
           </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">Interview Type</label>
-            <select
-              value={interviewType}
-              onChange={(e) => setInterviewType(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--input-bg)] border border-[var(--input-border)] text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
-            >
-              {INTERVIEW_TYPES.map((t) => (
-                <option key={t} value={t}>
-                  {t}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">Experience Level</label>
+          <div className="space-y-2">
+            <label className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
+              <Layers className="w-3.5 h-3.5 text-[#38BDF8]" />
+              Interview Format
+            </label>
             <div className="flex flex-wrap gap-1.5">
-              {EXPERIENCE_LEVELS.map((exp) => (
+              {INTERVIEW_TYPES.map((t) => (
                 <button
-                  key={exp}
+                  key={t}
                   type="button"
-                  onClick={() => setExperienceLevel(exp)}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors cursor-pointer ${
-                    experienceLevel === exp
-                      ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-primary)] font-semibold'
-                      : 'bg-[var(--bg-secondary)] border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  onClick={() => setInterviewType(t)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-medium border transition-all cursor-pointer ${
+                    interviewType === t
+                      ? 'bg-[#2563EB] text-white border-[#2563EB] shadow-sm'
+                      : 'bg-[var(--bg-secondary)] text-[var(--text-secondary)] border-[var(--border-default)] hover:border-[#2563EB]/50'
                   }`}
                 >
-                  {exp}
+                  {t}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* Experience & Difficulty */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+          <div className="space-y-2">
+            <label className="text-xs font-semibold text-[var(--text-primary)]">Experience Level</label>
+            <div className="flex flex-wrap gap-1.5">
+              {EXPERIENCE_LEVELS.map((lvl) => (
+                <button
+                  key={lvl}
+                  type="button"
+                  onClick={() => setExperienceLevel(lvl)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-medium border transition-all cursor-pointer ${
+                    experienceLevel === lvl
+                      ? 'bg-[#0EA5E9]/15 text-[#38BDF8] border-[#38BDF8]/50'
+                      : 'bg-[var(--bg-secondary)] text-[var(--text-secondary)] border-[var(--border-default)] hover:border-[#2563EB]/40'
+                  }`}
+                >
+                  {lvl}
                 </button>
               ))}
             </div>
           </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">Difficulty</label>
+          <div className="space-y-2">
+            <label className="text-xs font-semibold text-[var(--text-primary)]">Difficulty Level</label>
             <div className="flex flex-wrap gap-1.5">
               {DIFFICULTIES.map((diff) => (
                 <button
                   key={diff}
                   type="button"
                   onClick={() => setDifficulty(diff)}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors cursor-pointer ${
+                  className={`px-3 py-1.5 rounded-xl text-xs font-medium border transition-all cursor-pointer ${
                     difficulty === diff
-                      ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-primary)] font-semibold'
-                      : 'bg-[var(--bg-secondary)] border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      ? 'bg-[#0EA5E9]/15 text-[#38BDF8] border-[#38BDF8]/50'
+                      : 'bg-[var(--bg-secondary)] text-[var(--text-secondary)] border-[var(--border-default)] hover:border-[#2563EB]/40'
                   }`}
                 >
                   {diff}
@@ -199,143 +215,160 @@ export function InterviewSetup({
               ))}
             </div>
           </div>
+        </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">Duration (minutes)</label>
-            <div className="flex flex-wrap gap-1.5">
-              {(['10', '20', '30', '45', '60', 'custom'] as const).map((d) => (
+        {/* Duration, Question Count, Language */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="space-y-2">
+            <label className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
+              <Clock className="w-3.5 h-3.5 text-[#38BDF8]" />
+              Duration
+            </label>
+            <div className="flex gap-1.5">
+              {[15, 30, 45, 60].map((mins) => (
                 <button
-                  key={d}
+                  key={mins}
                   type="button"
-                  onClick={() => setDurationChoice(d)}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors cursor-pointer ${
-                    durationChoice === d
-                      ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-primary)] font-semibold'
-                      : 'bg-[var(--bg-secondary)] border-[var(--border-default)] text-[var(--text-secondary)]'
+                  onClick={() => setDurationMinutes(mins)}
+                  className={`flex-1 py-2 rounded-xl text-xs font-semibold border transition-all cursor-pointer ${
+                    durationMinutes === mins
+                      ? 'bg-[#2563EB] text-white border-[#2563EB]'
+                      : 'bg-[var(--bg-secondary)] text-[var(--text-secondary)] border-[var(--border-default)]'
                   }`}
                 >
-                  {d === 'custom' ? 'Custom' : `${d}m`}
+                  {mins}m
                 </button>
               ))}
             </div>
-            {durationChoice === 'custom' && (
-              <input
-                type="number"
-                min={5}
-                max={180}
-                value={customDuration}
-                onChange={(e) => setCustomDuration(e.target.value)}
-                className="mt-2 w-32 px-3 py-1.5 rounded-xl bg-[var(--input-bg)] border border-[var(--input-border)] text-xs text-[var(--text-primary)] outline-none"
-              />
-            )}
           </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">Question Count</label>
-            <div className="flex flex-wrap gap-1.5">
-              {(['5', '10', '15', 'custom'] as const).map((q) => (
+          <div className="space-y-2">
+            <label className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
+              <HelpCircle className="w-3.5 h-3.5 text-[#38BDF8]" />
+              Questions
+            </label>
+            <div className="flex gap-1.5">
+              {[3, 5, 8, 10].map((cnt) => (
                 <button
-                  key={q}
+                  key={cnt}
                   type="button"
-                  onClick={() => setQuestionChoice(q)}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors cursor-pointer ${
-                    questionChoice === q
-                      ? 'bg-[var(--accent-soft)] border-[var(--accent-border)] text-[var(--accent-primary)] font-semibold'
-                      : 'bg-[var(--bg-secondary)] border-[var(--border-default)] text-[var(--text-secondary)]'
+                  onClick={() => setQuestionLimit(cnt)}
+                  className={`flex-1 py-2 rounded-xl text-xs font-semibold border transition-all cursor-pointer ${
+                    questionLimit === cnt
+                      ? 'bg-[#2563EB] text-white border-[#2563EB]'
+                      : 'bg-[var(--bg-secondary)] text-[var(--text-secondary)] border-[var(--border-default)]'
                   }`}
                 >
-                  {q === 'custom' ? 'Custom' : `${q} Qs`}
+                  {cnt} Qs
                 </button>
               ))}
             </div>
-            {questionChoice === 'custom' && (
-              <input
-                type="number"
-                min={1}
-                max={30}
-                value={customQuestions}
-                onChange={(e) => setCustomQuestions(e.target.value)}
-                className="mt-2 w-32 px-3 py-1.5 rounded-xl bg-[var(--input-bg)] border border-[var(--input-border)] text-xs text-[var(--text-primary)] outline-none"
-              />
-            )}
+          </div>
+
+          <div className="space-y-2">
+            <label className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
+              <Code2 className="w-3.5 h-3.5 text-[#38BDF8]" />
+              Preferred Language
+            </label>
+            <select
+              value={preferredLanguage}
+              onChange={(e) => setPreferredLanguage(e.target.value)}
+              className="w-full px-3 py-2 rounded-xl bg-[var(--input-bg)] border border-[var(--border-default)] text-xs text-[var(--text-primary)] outline-none focus:border-[#2563EB]"
+            >
+              {['TypeScript', 'JavaScript', 'Python', 'Java', 'C++', 'Go', 'SQL'].map((lang) => (
+                <option key={lang} value={lang}>
+                  {lang}
+                </option>
+              ))}
+            </select>
           </div>
         </div>
 
-        <div className="pt-3 border-t border-[var(--border-default)] grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div>
-            <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
-              Preferred Programming Language (optional)
-            </label>
-            <input
-              type="text"
-              value={preferredLanguage}
-              onChange={(e) => setPreferredLanguage(e.target.value)}
-              placeholder="TypeScript, Java, Python, Go..."
-              className="w-full px-3.5 py-2 rounded-xl bg-[var(--input-bg)] border border-[var(--input-border)] text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
-            />
+        {/* Skills & Topics */}
+        <div className="space-y-3">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <label className="text-xs font-semibold text-[var(--text-primary)]">Key Skills</label>
+            <div className="flex flex-wrap gap-1.5">
+              {SUGGESTED_SKILLS.map((skill) => {
+                const selected = activeSkills.includes(skill);
+                return (
+                  <button
+                    key={skill}
+                    type="button"
+                    onClick={() => toggleSkill(skill)}
+                    className={`px-2 py-0.5 rounded-full text-[11px] font-medium border transition-colors cursor-pointer ${
+                      selected
+                        ? 'bg-[#2563EB]/15 text-[#38BDF8] border-[#2563EB]/40'
+                        : 'bg-[var(--bg-secondary)] text-[var(--text-muted)] border-[var(--border-default)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    + {skill}
+                  </button>
+                );
+              })}
+            </div>
           </div>
+          <input
+            type="text"
+            value={skillsText}
+            onChange={(e) => setSkillsText(e.target.value)}
+            placeholder="Comma-separated skills (e.g. React, TypeScript, GraphQL, Redis)"
+            className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--input-bg)] border border-[var(--border-default)] text-xs text-[var(--text-primary)] placeholder-[var(--input-placeholder)] outline-none focus:border-[#2563EB]"
+          />
+        </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
-              Skills to Focus On (comma-separated, optional)
-            </label>
-            <input
-              type="text"
-              value={skillsText}
-              onChange={(e) => setSkillsText(e.target.value)}
-              placeholder="React, Node.js, PostgreSQL, Redis, System Design"
-              className="w-full px-3.5 py-2 rounded-xl bg-[var(--input-bg)] border border-[var(--input-border)] text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
-              Topics to Practice (comma-separated, optional)
-            </label>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="space-y-1.5">
+            <label className="text-xs font-semibold text-[var(--text-primary)]">Focus Topics (Optional)</label>
             <input
               type="text"
               value={topicsText}
               onChange={(e) => setTopicsText(e.target.value)}
-              placeholder="Concurrency, Caching, Dynamic Programming"
-              className="w-full px-3.5 py-2 rounded-xl bg-[var(--input-bg)] border border-[var(--input-border)] text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
+              placeholder="e.g. Caching, State Management, Concurrency"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--input-bg)] border border-[var(--border-default)] text-xs text-[var(--text-primary)] placeholder-[var(--input-placeholder)] outline-none focus:border-[#2563EB]"
             />
           </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
-              Project Info / Resume Highlights (optional)
-            </label>
+          <div className="space-y-1.5">
+            <label className="text-xs font-semibold text-[var(--text-primary)]">Project / Resume Context (Optional)</label>
             <input
               type="text"
               value={projectInfo}
               onChange={(e) => setProjectInfo(e.target.value)}
-              placeholder="Briefly describe a project you want to discuss"
-              className="w-full px-3.5 py-2 rounded-xl bg-[var(--input-bg)] border border-[var(--input-border)] text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
-            />
-          </div>
-
-          <div className="md:col-span-2">
-            <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
-              Job Description (optional)
-            </label>
-            <textarea
-              rows={2}
-              value={jobDescription}
-              onChange={(e) => setJobDescription(e.target.value)}
-              placeholder="Paste a target job description to tailor questions..."
-              className="w-full px-3.5 py-2 rounded-xl bg-[var(--input-bg)] border border-[var(--input-border)] text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)] resize-y"
+              placeholder="e.g. Built a real-time collaborative editor with WebSockets"
+              className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--input-bg)] border border-[var(--border-default)] text-xs text-[var(--text-primary)] placeholder-[var(--input-placeholder)] outline-none focus:border-[#2563EB]"
             />
           </div>
         </div>
 
-        <div className="flex justify-end pt-2">
+        <div className="space-y-1.5">
+          <label className="text-xs font-semibold text-[var(--text-primary)]">Job Description Snippet (Optional)</label>
+          <textarea
+            value={jobDescription}
+            onChange={(e) => setJobDescription(e.target.value)}
+            rows={2}
+            placeholder="Paste key responsibilities or requirements from a target job posting..."
+            className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--input-bg)] border border-[var(--border-default)] text-xs text-[var(--text-primary)] placeholder-[var(--input-placeholder)] outline-none focus:border-[#2563EB] resize-none"
+          />
+        </div>
+
+        <div className="flex items-center justify-end pt-2 border-t border-[var(--border-default)]">
           <button
             type="submit"
             disabled={isSubmitting}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white text-xs font-semibold shadow-lg shadow-violet-600/25 disabled:opacity-50 transition-all cursor-pointer"
+            className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#0EA5E9] hover:from-[#1D4ED8] hover:to-[#0284C7] disabled:opacity-60 text-white text-xs font-semibold shadow-lg shadow-[#2563EB]/25 transition-all cursor-pointer"
           >
-            {isSubmitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
-            <span>{isSubmitting ? 'Starting Interview...' : 'Start AI Mock Interview'}</span>
+            {isSubmitting ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>Preparing AI Interviewer...</span>
+              </>
+            ) : (
+              <>
+                <Play className="w-4 h-4 fill-current" />
+                <span>Start AI Mock Interview</span>
+              </>
+            )}
           </button>
         </div>
       </div>

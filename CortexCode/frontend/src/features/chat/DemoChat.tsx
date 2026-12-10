@@ -490,7 +490,39 @@ export default function DemoChat({ onClose }: DemoChatProps) {
 
       const startTime = getNowMs();
 
-      if (aiResponseStream && aiResponseStream.ok && aiResponseStream.body) {
+      // ── 3. Fallback to local Next.js /api/chat route if backend is offline ──
+      if (!aiResponseStream || !aiResponseStream.ok) {
+        try {
+          const localRes = await fetch('/api/chat', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              message: fullPrompt,
+              history,
+              mode: modeToUse
+            }),
+            signal: abortControllerRef.current.signal
+          });
+          if (localRes.ok) {
+            const localJson = await localRes.json().catch(() => ({}));
+            if (localJson?.success && localJson?.data?.content) {
+              accumulatedContent = localJson.data.content;
+              const duration = Math.max(0.4, Number(((getNowMs() - startTime) / 1000).toFixed(1)));
+              setMessages(prev =>
+                prev.map(m =>
+                  m.id === assistantMsgId
+                    ? { ...m, content: accumulatedContent, isThinking: false, thinkingDuration: duration }
+                    : m
+                )
+              );
+            }
+          }
+        } catch {
+          // ignore local fallback error
+        }
+      }
+
+      if (!accumulatedContent && aiResponseStream && aiResponseStream.ok && aiResponseStream.body) {
         const reader = aiResponseStream.body.getReader();
         const decoder = new TextDecoder('utf-8');
         let sseBuffer = '';
