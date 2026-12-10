@@ -4,7 +4,14 @@ const nextConfig: NextConfig = {
   devIndicators: false,
   serverExternalPackages: ['pdf-parse'],
   async rewrites() {
-    const backendUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
+    const rawBackendUrl = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001')
+      .trim()
+      .replace(/^["']|["']$/g, '')
+      .replace(/\/+$/, '');
+    const backendUrl =
+      rawBackendUrl.startsWith('http://') || rawBackendUrl.startsWith('https://')
+        ? rawBackendUrl
+        : `https://${rawBackendUrl}`;
     return [
       {
         source: '/api/auth/:path*',
