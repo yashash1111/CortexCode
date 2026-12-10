@@ -8,7 +8,13 @@ import {
   classifyProviderError,
 } from './types';
 
-function buildGeminiPayload(messages: AdapterMessage[], temperature: number, maxTokens: number, responseFormat: 'text' | 'json') {
+function buildGeminiPayload(
+  messages: AdapterMessage[],
+  temperature: number,
+  maxTokens: number,
+  responseFormat: 'text' | 'json',
+  modelName?: string
+) {
   const systemText = messages.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n');
   const contents: { role: string; parts: { text: string }[] }[] = [];
   for (const m of messages.filter((m) => m.role !== 'system')) {
@@ -22,7 +28,11 @@ function buildGeminiPayload(messages: AdapterMessage[], temperature: number, max
   if (contents.length === 0) contents.push({ role: 'user', parts: [{ text: 'Hello' }] });
 
   const generationConfig: Record<string, unknown> = { temperature, maxOutputTokens: maxTokens };
-  if (responseFormat === 'json') generationConfig.responseMimeType = 'application/json';
+  if (responseFormat === 'json') {
+    generationConfig.responseMimeType = 'application/json';
+  } else if (modelName && (modelName.includes('2.5') || modelName.includes('3.5')) && !modelName.includes('pro')) {
+    generationConfig.thinkingConfig = { thinkingBudget: 0 };
+  }
 
   return {
     ...(systemText ? { systemInstruction: { parts: [{ text: systemText }] } } : {}),
@@ -80,9 +90,8 @@ export const geminiAdapter: ProviderAdapter = {
   },
 
   async *stream(params: AdapterCallParams): AsyncGenerator<string, AdapterCallResult, unknown> {
-    const payload = buildGeminiPayload(params.messages, params.temperature, params.maxTokens, params.responseFormat);
     const candidateModels = Array.from(
-      new Set([params.model, 'gemini-3-flash-preview', 'gemini-3.1-flash-lite-preview'])
+      new Set(['gemini-2.5-flash', params.model, 'gemini-3-flash-preview', 'gemini-3.1-flash-lite-preview'])
     );
 
     let resp: globalThis.Response | null = null;
@@ -90,6 +99,7 @@ export const geminiAdapter: ProviderAdapter = {
     let lastErr: unknown;
 
     for (const modelName of candidateModels) {
+      const payload = buildGeminiPayload(params.messages, params.temperature, params.maxTokens, params.responseFormat, modelName);
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:streamGenerateContent?alt=sse&key=${params.apiKey}`;
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), params.timeoutMs);

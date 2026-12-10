@@ -110,6 +110,16 @@ const SYSTEM_PROMPT_TEMPLATE = (mode: string) =>
   `Remember and use all details from the conversation history above (names, code, files, previous answers, and user context). ` +
   `Format your responses with clean structure: use clear headings (## or ###), bullet points (- ), numbered lists (1. ), bold key terms (**term**), and fenced code blocks (\`\`\`lang). Avoid raw LaTeX math delimiters or stray symbols.`;
 
+function buildFastGeminiConfig(model: string): Record<string, unknown> {
+  const config: Record<string, unknown> = { maxOutputTokens: 2048 };
+  if (model.includes('2.5') || model.includes('3.5')) {
+    config.thinkingConfig = { thinkingBudget: 0 };
+  } else if (model.includes('gemini-3')) {
+    config.thinkingConfig = { thinkingLevel: 'minimal' };
+  }
+  return config;
+}
+
 async function tryDirectProviderCall(
   prompt: string,
   history: ChatHistoryItem[],
@@ -118,7 +128,7 @@ async function tryDirectProviderCall(
   const geminiKey = process.env.GEMINI_API_KEY?.trim();
   if (geminiKey) {
     const contents = buildGeminiContents(history, prompt);
-    for (const model of ['gemini-3.5-flash-lite', 'gemini-3.8-flash']) {
+    for (const model of ['gemini-2.5-flash', 'gemini-3.5-flash-lite', 'gemini-2.0-flash']) {
       try {
         const res = await fetch(
           `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(geminiKey)}`,
@@ -130,9 +140,7 @@ async function tryDirectProviderCall(
               systemInstruction: {
                 parts: [{ text: SYSTEM_PROMPT_TEMPLATE(mode) }],
               },
-              generationConfig: {
-                maxOutputTokens: 2048,
-              },
+              generationConfig: buildFastGeminiConfig(model),
               contents,
             }),
           }
@@ -257,85 +265,85 @@ export async function generateAiStreamServer(
   if (geminiKey) {
     const contents = buildGeminiContents(history, prompt);
 
-    try {
-      const upstream = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent?alt=sse&key=${encodeURIComponent(geminiKey)}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: AbortSignal.timeout(10000),
-          body: JSON.stringify({
-            systemInstruction: {
-              parts: [{ text: SYSTEM_PROMPT_TEMPLATE(mode) }],
+    for (const model of ['gemini-2.5-flash', 'gemini-3.5-flash-lite', 'gemini-2.0-flash']) {
+      try {
+        const upstream = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse&key=${encodeURIComponent(geminiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: AbortSignal.timeout(10000),
+            body: JSON.stringify({
+              systemInstruction: {
+                parts: [{ text: SYSTEM_PROMPT_TEMPLATE(mode) }],
+              },
+              generationConfig: buildFastGeminiConfig(model),
+              contents,
+            }),
+          }
+        );
+
+        if (upstream.ok && upstream.body) {
+          const reader = upstream.body.getReader();
+          const decoder = new TextDecoder('utf-8');
+
+          return new ReadableStream<Uint8Array>({
+            async start(controller) {
+              let buffer = '';
+              try {
+                while (true) {
+                  const { value, done } = await reader.read();
+                  if (done) break;
+                  buffer += decoder.decode(value, { stream: true });
+                  const lines = buffer.split('\n');
+                  buffer = lines.pop() || '';
+
+                  for (const line of lines) {
+                    const trimmed = line.trim();
+                    if (!trimmed.startsWith('data: ')) continue;
+                    const dataStr = trimmed.slice(6).trim();
+                    if (!dataStr || dataStr === '[DONE]') continue;
+                    try {
+                      const parsed = JSON.parse(dataStr);
+                      const parts = parsed?.candidates?.[0]?.content?.parts as Array<{ text?: string; thought?: boolean }> | undefined;
+                      const text = parts
+                        ?.filter((p) => !p.thought && typeof p.text === 'string')
+                        .map((p) => p.text)
+                        .join('');
+                      if (text) {
+                        controller.enqueue(encoder.encode(`data: ${JSON.stringify({ content: text })}\n\n`));
+                      }
+                    } catch { /* ignore partial chunk */ }
+                  }
+                }
+                if (buffer.trim().startsWith('data: ')) {
+                  const dataStr = buffer.trim().slice(6).trim();
+                  if (dataStr && dataStr !== '[DONE]') {
+                    try {
+                      const parsed = JSON.parse(dataStr);
+                      const parts = parsed?.candidates?.[0]?.content?.parts as Array<{ text?: string; thought?: boolean }> | undefined;
+                      const text = parts
+                        ?.filter((p) => !p.thought && typeof p.text === 'string')
+                        .map((p) => p.text)
+                        .join('');
+                      if (text) {
+                        controller.enqueue(encoder.encode(`data: ${JSON.stringify({ content: text })}\n\n`));
+                      }
+                    } catch { /* ignore */ }
+                  }
+                }
+                controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+              } catch {
+                // ignore stream interruption
+              } finally {
+                controller.close();
+              }
             },
-            generationConfig: {
-              maxOutputTokens: 2048,
-            },
-            contents,
-          }),
+          });
         }
-      );
-
-      if (upstream.ok && upstream.body) {
-        const reader = upstream.body.getReader();
-        const decoder = new TextDecoder('utf-8');
-
-        return new ReadableStream<Uint8Array>({
-          async start(controller) {
-            let buffer = '';
-            try {
-              while (true) {
-                const { value, done } = await reader.read();
-                if (done) break;
-                buffer += decoder.decode(value, { stream: true });
-                const lines = buffer.split('\n');
-                buffer = lines.pop() || '';
-
-                for (const line of lines) {
-                  const trimmed = line.trim();
-                  if (!trimmed.startsWith('data: ')) continue;
-                  const dataStr = trimmed.slice(6).trim();
-                  if (!dataStr || dataStr === '[DONE]') continue;
-                  try {
-                    const parsed = JSON.parse(dataStr);
-                    const parts = parsed?.candidates?.[0]?.content?.parts as Array<{ text?: string; thought?: boolean }> | undefined;
-                    const text = parts
-                      ?.filter((p) => !p.thought && typeof p.text === 'string')
-                      .map((p) => p.text)
-                      .join('');
-                    if (text) {
-                      controller.enqueue(encoder.encode(`data: ${JSON.stringify({ content: text })}\n\n`));
-                    }
-                  } catch { /* ignore partial chunk */ }
-                }
-              }
-              if (buffer.trim().startsWith('data: ')) {
-                const dataStr = buffer.trim().slice(6).trim();
-                if (dataStr && dataStr !== '[DONE]') {
-                  try {
-                    const parsed = JSON.parse(dataStr);
-                    const parts = parsed?.candidates?.[0]?.content?.parts as Array<{ text?: string; thought?: boolean }> | undefined;
-                    const text = parts
-                      ?.filter((p) => !p.thought && typeof p.text === 'string')
-                      .map((p) => p.text)
-                      .join('');
-                    if (text) {
-                      controller.enqueue(encoder.encode(`data: ${JSON.stringify({ content: text })}\n\n`));
-                    }
-                  } catch { /* ignore */ }
-                }
-              }
-              controller.enqueue(encoder.encode('data: [DONE]\n\n'));
-            } catch {
-              // ignore stream interruption
-            } finally {
-              controller.close();
-            }
-          },
-        });
+      } catch {
+        // try next fast model
       }
-    } catch {
-      // fall through to non-streaming fallback
     }
   }
 

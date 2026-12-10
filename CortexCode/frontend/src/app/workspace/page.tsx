@@ -717,12 +717,12 @@ function WorkspaceContent() {
         throw new Error('BACKEND_OFFLINE');
       }
 
-      const makeStreamRequest = () =>
+      const makeStreamRequest = (signal: AbortSignal) =>
         fetch(`${getApiUrl()}/api/conversations/${targetConvId}/messages/stream`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'include',
-          signal: controller.signal,
+          signal,
           body: JSON.stringify({
             content: fullPrompt,
             mode: activeMode,
@@ -731,10 +731,22 @@ function WorkspaceContent() {
           }),
         });
 
-      let resp = await makeStreamRequest();
-      if (resp.status === 401) {
-        await apiClient.post('/api/auth/refresh').catch(() => {});
-        resp = await makeStreamRequest();
+      const connectTimeout = new AbortController();
+      const onUserAbort = () => connectTimeout.abort();
+      controller.signal.addEventListener('abort', onUserAbort, { once: true });
+      const connectTimer = setTimeout(() => connectTimeout.abort(), 2500);
+
+      let resp: Response;
+      try {
+        resp = await makeStreamRequest(connectTimeout.signal);
+        clearTimeout(connectTimer);
+        if (resp.status === 401) {
+          await apiClient.post('/api/auth/refresh', undefined, { timeout: 2000 }).catch(() => {});
+          resp = await makeStreamRequest(controller.signal);
+        }
+      } finally {
+        clearTimeout(connectTimer);
+        controller.signal.removeEventListener('abort', onUserAbort);
       }
 
       if (!resp.ok || !resp.body) {
@@ -859,7 +871,7 @@ function WorkspaceContent() {
             const revealTimer = setInterval(() => {
               if (revealedLen < streamedContent.length) {
                 const remaining = streamedContent.length - revealedLen;
-                const step = Math.max(2, Math.min(8, Math.ceil(remaining / 12)));
+                const step = Math.max(4, Math.min(18, Math.ceil(remaining / 6)));
                 revealedLen = Math.min(streamedContent.length, revealedLen + step);
                 const visibleText = streamedContent.slice(0, revealedLen);
                 setMessages(prev =>
@@ -872,7 +884,7 @@ function WorkspaceContent() {
               } else if (streamDone) {
                 clearInterval(revealTimer);
               }
-            }, 18);
+            }, 14);
 
             try {
               while (true) {
