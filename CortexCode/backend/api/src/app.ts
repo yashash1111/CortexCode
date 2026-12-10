@@ -23,15 +23,21 @@ import jobsRoutes from './modules/observability/routes/jobs.routes';
 import docsRoutes from './modules/docs/routes/docs.routes';
 import githubIntelRoutes from './modules/github/routes/githubIntel.routes';
 import adminAiRoutes from './modules/admin/routes/adminAi.routes';
+import adminControlRoutes from './modules/admin/routes/adminControl.routes';
 import mockInterviewRoutes from './modules/mock-interviews/routes/mockInterview.routes';
 import profileRoutes from './modules/profile/routes/profile.routes';
 import imageRoutes from './modules/ai/routes/image.routes';
+import resumeRoutes from './modules/resume-analyzer/routes/resume.routes';
+import billingRoutes from './modules/billing/billing.routes';
+import { BillingController } from './modules/billing/billing.controller';
 
 const app: Application = express();
 
 // Security Middleware
 app.use(helmet());
 app.use(cookieParser() as any);
+// Razorpay webhook MUST receive raw body for HMAC-SHA256 signature verification
+app.post('/api/billing/webhook', express.raw({ type: 'application/json' }), BillingController.handleWebhook);
 app.use(express.json({ limit: '1mb' }));
 
 // Strict CORS configuration
@@ -76,9 +82,12 @@ app.use('/api/jobs', jobsRoutes);
 app.use('/api/docs', docsRoutes);
 app.use('/api/github-intel', githubIntelRoutes);
 app.use('/api/admin/ai-providers', adminAiRoutes);
+app.use('/api/admin/control', adminControlRoutes);
 app.use('/api/mock-interviews', mockInterviewRoutes);
 app.use('/api/profile', profileRoutes);
 app.use('/api/images', imageRoutes);
+app.use('/api/resume-analyzer', resumeRoutes);
+app.use('/api/billing', billingRoutes);
 app.use('/api/profile', profileRoutes);
 
 // Real Health Check

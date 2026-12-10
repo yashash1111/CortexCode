@@ -7,6 +7,7 @@ import {
 } from '../validators/mockInterview.validators';
 import { redactSecrets } from '../../ai/services/secretRedactor';
 import { ActivityService } from '../../profile/services/activity.service';
+import { EntitlementService } from '../../billing/entitlement.service';
 
 function writeSseEvent(res: Response, event: string, data: unknown) {
   if (res.writableEnded) return;
@@ -18,6 +19,17 @@ export class MockInterviewController {
   static async createSession(req: Request, res: Response) {
     try {
       const userId = req.user!.userId;
+      const quota = await EntitlementService.checkFeatureQuota(userId, 'mock_interview');
+      if (!quota.allowed) {
+        return res.status(403).json({
+          success: false,
+          error: {
+            message: `Monthly mock interview limit reached (${quota.used}/${quota.limit}). Upgrade to CortexCode Pro for 50 interviews/month.`,
+            code: 'PRO_UPGRADE_REQUIRED',
+            upgradeRequired: true,
+          },
+        });
+      }
       const input = validateCreateSessionInput(req.body);
       const session = await MockInterviewService.createSession(userId, input);
       res.status(201).json({ success: true, data: session });

@@ -12,6 +12,12 @@ export interface User {
   emailVerified?: boolean;
   role?: string;
   avatarUrl?: string | null;
+  entitlement?: {
+    tier: 'free' | 'pro';
+    isPro: boolean;
+    planCode: string;
+    activeUntil: string | null;
+  };
   preferences?: {
     theme?: 'light' | 'dark' | 'system';
     accentColor?: 'purple' | 'blue' | 'emerald' | 'rose' | 'amber';
@@ -85,6 +91,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   useEffect(() => {
     queueMicrotask(() => {
       void checkAuth();
+      fetch('/api/billing/status', { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((json) => {
+          const ent = json?.data?.entitlement;
+          if (ent) {
+            setUser((prev) => {
+              if (!prev) return prev;
+              const next = { ...prev, entitlement: ent };
+              try {
+                localStorage.setItem('cortexcode_user', JSON.stringify(next));
+              } catch {
+                // ignore
+              }
+              return next;
+            });
+          }
+        })
+        .catch(() => {});
     });
   }, [checkAuth]);
 

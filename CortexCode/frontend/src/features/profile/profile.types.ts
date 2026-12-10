@@ -12,6 +12,14 @@ export interface ProfilePreferences {
   accentColor: AccentColor;
   density: InterfaceDensity;
   reducedMotion: boolean;
+  emailNotifications: boolean;
+  securityAlerts: boolean;
+  productUpdates: boolean;
+  profileVisibility: 'private' | 'workspace' | 'public';
+  defaultWorkspaceTab: 'chat' | 'goals' | 'agents' | 'security' | 'mock-interview' | 'resume-analyzer';
+  preferredLanguage: string;
+  aiTone: 'concise' | 'balanced' | 'detailed';
+  aiModelPreference: string;
 }
 
 export interface ProfileUser {
@@ -24,11 +32,15 @@ export interface ProfileUser {
   avatarUrl?: string | null;
   developerRole?: string | null;
   bio?: string | null;
+  phone?: string | null;
   location?: string | null;
+  yearsOfExperience?: string | null;
   websiteUrl?: string | null;
+  portfolioUrl?: string | null;
   githubUrl?: string | null;
   linkedinUrl?: string | null;
   skills: ProfileSkill[];
+  careerInterests: string[];
   preferences: ProfilePreferences;
   role: string;
   createdAt: string;
@@ -38,6 +50,7 @@ export interface ProfileStats {
   totalConversations: number;
   totalCodeReviews: number;
   totalMockInterviews: number;
+  totalResumeAnalyses: number;
   totalActiveDays: number;
   currentStreak: number;
   longestStreak: number;
@@ -67,4 +80,57 @@ export interface ActivityResponse {
   totalActivities: number;
   days: HeatmapDay[];
   recentTimeline: ActivityTimelineItem[];
+}
+
+export interface ProfileSessionItem {
+  id: string;
+  device?: string;
+  browser?: string;
+  location?: string;
+  isCurrent?: boolean;
+  createdAt: string;
+  expiresAt?: string;
+}
+
+export interface ConnectedAccountsData {
+  github: {
+    connected: boolean;
+    username?: string;
+    avatarUrl?: string | null;
+    connectedAt?: string;
+  };
+  google: {
+    connected: boolean;
+    email?: string | null;
+  };
+  emailPassword: {
+    connected: boolean;
+    email?: string | null;
+  };
+}
+
+export interface ComprehensiveActivityData {
+  repositories: Array<{ id: string; name: string; fullName: string; language?: string | null; updatedAt: string }>;
+  documents: Array<{ id: string; title: string; status: string; createdAt: string }>;
+  conversations: Array<{ id: string; title: string; updatedAt: string }>;
+  assessments: Array<{
+    id: string;
+    status: string;
+    startedAt?: string | null;
+    assessment?: { title: string; difficulty: string };
+    result?: { overallScore: number; obtainedMarks: number; totalMarks: number } | null;
+  }>;
+  mockInterviews: Array<{ id: string; role: string; interviewType: string; status: string; updatedAt: string }>;
+  resumeAnalyses: Array<{
+    id: string;
+    fileName: string;
+    overallScore?: number | null;
+    atsScore?: number | null;
+    status: string;
+    createdAt: string;
+  }>;
+  usage: {
+    totalRequests: number;
+    totalTokens: number;
+  };
 }

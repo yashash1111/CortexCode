@@ -1,4 +1,5 @@
 import { AIGateway } from '../../ai/services/aiGateway';
+import { runIsolatedCodeValidation, type SandboxTestCase } from './codeSandbox.service';
 import {
   AnswerEvaluationResult,
   FinalReportPayload,
@@ -96,6 +97,42 @@ Required JSON schema:
       strengths: normalizeStringArray(parsed.strengths),
       weaknesses: normalizeStringArray(parsed.weaknesses),
     };
+  }
+
+  static async evaluateAnswerWithSandbox(params: {
+    userId: string;
+    role: string;
+    interviewType: string;
+    difficulty: string;
+    question: string;
+    answer: string;
+    code?: string;
+    language?: string;
+    testCases?: SandboxTestCase[];
+  }) {
+    const codeValidation = runIsolatedCodeValidation({
+      code: params.code,
+      language: params.language,
+      testCases: params.testCases,
+    });
+    const baseEval = await MockInterviewEvaluationService.evaluateAnswer({
+      ...params,
+      codeExecutionSummary: JSON.stringify(codeValidation),
+    });
+    const avgPct =
+      (baseEval.correctnessScore +
+        baseEval.communicationScore +
+        baseEval.problemSolvingScore +
+        baseEval.completenessScore) /
+      4;
+    let scoreOutOf5 = Math.max(0, Math.min(5, Math.round((avgPct / 20) * 2) / 2));
+    if (codeValidation.executed && !codeValidation.syntaxValid) {
+      scoreOutOf5 = Math.min(scoreOutOf5, 1.5);
+    }
+    if (codeValidation.executed && codeValidation.totalCount > 0 && codeValidation.passedCount === 0) {
+      scoreOutOf5 = Math.min(scoreOutOf5, 2);
+    }
+    return { ...baseEval, scoreOutOf5, codeExecution: codeValidation };
   }
 
   static async generateFinalReport(params: {

@@ -4,7 +4,8 @@ import React from 'react';
 import { Bot, User, Volume2, VolumeX } from 'lucide-react';
 import { CodeBlock } from '@/components/CodeBlock';
 import { useTextToSpeech } from '@/hooks/useTextToSpeech';
-import type { MockInterviewMessage } from './interview.types';
+import { InterviewFeedbackCard } from './InterviewFeedbackCard';
+import type { MockInterviewMessage, StrictQuestionEvaluation } from './interview.types';
 
 function formatInlineTokens(text: string): React.ReactNode[] {
   const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
@@ -71,6 +72,18 @@ export function InterviewMessage({
 }) {
   const isInterviewer = message.role === 'interviewer';
   const tts = useTextToSpeech();
+  const strictEval = message.metadata?.evaluation as StrictQuestionEvaluation | undefined;
+
+  if (strictEval) {
+    return (
+      <div className="flex gap-3 justify-start">
+        <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-[#2563EB] to-[#38BDF8] flex items-center justify-center text-white shrink-0 shadow-md shadow-[#2563EB]/20 mt-0.5">
+          <Bot className="w-4 h-4" />
+        </div>
+        <InterviewFeedbackCard evaluation={strictEval} questionNumber={message.questionNumber} />
+      </div>
+    );
+  }
 
   const renderBody = (content: string) => {
     const blocks = content.split(/(```[\s\S]*?```)/g);

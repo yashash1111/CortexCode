@@ -6,6 +6,7 @@ import prisma from '../../../config/prisma';
 import { verifyPassword } from '../../../shared/utils/password';
 import { revokeUserSessions } from '../../users/services/securityService';
 import { ActivityService } from './activity.service';
+import { EntitlementService } from '../../billing/entitlement.service';
 
 export const AVATAR_UPLOAD_DIR = path.resolve(__dirname, '../../../../uploads/avatars');
 const LOCAL_AVATAR_PREFIX = '/api/profile/avatar/';
@@ -33,10 +34,19 @@ export const updateProfileSchema = z.object({
     .nullable(),
   developerRole: z.string().trim().max(100, 'Developer role must be under 100 characters').optional().nullable(),
   bio: z.string().trim().max(500, 'Bio must be under 500 characters').optional().nullable(),
+  phone: z.string().trim().max(30, 'Phone number must be under 30 characters').optional().nullable(),
   location: z.string().trim().max(100, 'Location must be under 100 characters').optional().nullable(),
+  yearsOfExperience: z.string().trim().max(40).optional().nullable(),
   websiteUrl: optionalUrlSchema,
+  portfolioUrl: optionalUrlSchema,
   githubUrl: optionalUrlSchema,
   linkedinUrl: optionalUrlSchema,
+  careerInterests: z.array(z.string().trim().min(1).max(60)).max(20).optional(),
+});
+
+export const updateEmailSchema = z.object({
+  newEmail: z.string().trim().email('Please provide a valid email address.').max(255),
+  currentPassword: z.string().min(1, 'Current password is required.').optional(),
 });
 
 export const preferencesSchema = z.object({
@@ -44,6 +54,16 @@ export const preferencesSchema = z.object({
   accentColor: z.enum(['purple', 'blue', 'emerald', 'rose', 'amber']).optional(),
   density: z.enum(['comfortable', 'compact']).optional(),
   reducedMotion: z.boolean().optional(),
+  emailNotifications: z.boolean().optional(),
+  securityAlerts: z.boolean().optional(),
+  productUpdates: z.boolean().optional(),
+  profileVisibility: z.enum(['private', 'workspace', 'public']).optional(),
+  defaultWorkspaceTab: z
+    .enum(['chat', 'goals', 'agents', 'security', 'mock-interview', 'resume-analyzer'])
+    .optional(),
+  preferredLanguage: z.string().trim().max(40).optional(),
+  aiTone: z.enum(['concise', 'balanced', 'detailed']).optional(),
+  aiModelPreference: z.string().trim().max(60).optional(),
 });
 
 export const skillItemSchema = z.object({
@@ -68,13 +88,29 @@ export type UserPreferences = {
   accentColor: 'purple' | 'blue' | 'emerald' | 'rose' | 'amber';
   density: 'comfortable' | 'compact';
   reducedMotion: boolean;
+  emailNotifications: boolean;
+  securityAlerts: boolean;
+  productUpdates: boolean;
+  profileVisibility: 'private' | 'workspace' | 'public';
+  defaultWorkspaceTab: 'chat' | 'goals' | 'agents' | 'security' | 'mock-interview' | 'resume-analyzer';
+  preferredLanguage: string;
+  aiTone: 'concise' | 'balanced' | 'detailed';
+  aiModelPreference: string;
 };
 
 const DEFAULT_PREFERENCES: UserPreferences = {
   theme: 'system',
-  accentColor: 'purple',
+  accentColor: 'blue',
   density: 'comfortable',
   reducedMotion: false,
+  emailNotifications: true,
+  securityAlerts: true,
+  productUpdates: false,
+  profileVisibility: 'workspace',
+  defaultWorkspaceTab: 'chat',
+  preferredLanguage: 'TypeScript',
+  aiTone: 'balanced',
+  aiModelPreference: 'gemini-3.5-flash-lite',
 };
 
 function sanitizeNullableString(val?: string | null): string | null {
@@ -107,11 +143,15 @@ function formatSafeUser(user: {
   avatarUrl: string | null;
   developerRole: string | null;
   bio: string | null;
+  phone: string | null;
   location: string | null;
+  yearsOfExperience: string | null;
   websiteUrl: string | null;
+  portfolioUrl: string | null;
   githubUrl: string | null;
   linkedinUrl: string | null;
   skills: Prisma.JsonValue | null;
+  careerInterests: Prisma.JsonValue | null;
   preferences: Prisma.JsonValue | null;
   role: string;
   createdAt: Date;
@@ -138,9 +178,51 @@ function formatSafeUser(user: {
       ? rawPrefs.density
       : DEFAULT_PREFERENCES.density,
     reducedMotion: typeof rawPrefs.reducedMotion === 'boolean' ? rawPrefs.reducedMotion : DEFAULT_PREFERENCES.reducedMotion,
+    emailNotifications:
+      typeof rawPrefs.emailNotifications === 'boolean'
+        ? rawPrefs.emailNotifications
+        : DEFAULT_PREFERENCES.emailNotifications,
+    securityAlerts:
+      typeof rawPrefs.securityAlerts === 'boolean'
+        ? rawPrefs.securityAlerts
+        : DEFAULT_PREFERENCES.securityAlerts,
+    productUpdates:
+      typeof rawPrefs.productUpdates === 'boolean'
+        ? rawPrefs.productUpdates
+        : DEFAULT_PREFERENCES.productUpdates,
+    profileVisibility:
+      rawPrefs.profileVisibility === 'private' ||
+      rawPrefs.profileVisibility === 'workspace' ||
+      rawPrefs.profileVisibility === 'public'
+        ? rawPrefs.profileVisibility
+        : DEFAULT_PREFERENCES.profileVisibility,
+    defaultWorkspaceTab:
+      rawPrefs.defaultWorkspaceTab === 'chat' ||
+      rawPrefs.defaultWorkspaceTab === 'goals' ||
+      rawPrefs.defaultWorkspaceTab === 'agents' ||
+      rawPrefs.defaultWorkspaceTab === 'security' ||
+      rawPrefs.defaultWorkspaceTab === 'mock-interview' ||
+      rawPrefs.defaultWorkspaceTab === 'resume-analyzer'
+        ? rawPrefs.defaultWorkspaceTab
+        : DEFAULT_PREFERENCES.defaultWorkspaceTab,
+    preferredLanguage:
+      typeof rawPrefs.preferredLanguage === 'string' && rawPrefs.preferredLanguage.trim()
+        ? rawPrefs.preferredLanguage
+        : DEFAULT_PREFERENCES.preferredLanguage,
+    aiTone:
+      rawPrefs.aiTone === 'concise' ||
+      rawPrefs.aiTone === 'balanced' ||
+      rawPrefs.aiTone === 'detailed'
+        ? rawPrefs.aiTone
+        : DEFAULT_PREFERENCES.aiTone,
+    aiModelPreference:
+      typeof rawPrefs.aiModelPreference === 'string' && rawPrefs.aiModelPreference.trim()
+        ? rawPrefs.aiModelPreference
+        : DEFAULT_PREFERENCES.aiModelPreference,
   };
 
   const skills = Array.isArray(user.skills) ? user.skills : [];
+  const careerInterests = Array.isArray(user.careerInterests) ? user.careerInterests : [];
 
   return {
     id: user.id,
@@ -152,11 +234,15 @@ function formatSafeUser(user: {
     avatarUrl: user.avatarUrl,
     developerRole: user.developerRole,
     bio: user.bio,
+    phone: user.phone,
     location: user.location,
+    yearsOfExperience: user.yearsOfExperience,
     websiteUrl: user.websiteUrl,
+    portfolioUrl: user.portfolioUrl,
     githubUrl: user.githubUrl,
     linkedinUrl: user.linkedinUrl,
     skills,
+    careerInterests,
     preferences,
     role: user.role,
     createdAt: user.createdAt,
@@ -175,9 +261,12 @@ export class ProfileService {
   }
 
   static async getProfile(userId: string) {
-    const user = await prisma.user.findUnique({ where: { id: userId } });
+    const [user, entitlement] = await Promise.all([
+      prisma.user.findUnique({ where: { id: userId } }),
+      EntitlementService.getUserEntitlement(userId),
+    ]);
     if (!user) return null;
-    return formatSafeUser(user);
+    return { ...formatSafeUser(user), entitlement };
   }
 
   static async getProfileStats(userId: string) {
@@ -226,10 +315,16 @@ export class ProfileService {
         username: normalizedUsername,
         developerRole: sanitizeNullableString(data.developerRole),
         bio: sanitizeNullableString(data.bio),
+        phone: sanitizeNullableString(data.phone),
         location: sanitizeNullableString(data.location),
+        yearsOfExperience: sanitizeNullableString(data.yearsOfExperience),
         websiteUrl: sanitizeNullableString(data.websiteUrl),
+        portfolioUrl: sanitizeNullableString(data.portfolioUrl),
         githubUrl: sanitizeNullableString(data.githubUrl),
         linkedinUrl: sanitizeNullableString(data.linkedinUrl),
+        ...(data.careerInterests !== undefined
+          ? { careerInterests: data.careerInterests as unknown as Prisma.InputJsonValue }
+          : {}),
       },
     });
 
@@ -277,6 +372,46 @@ export class ProfileService {
           : typeof existingPrefs.reducedMotion === 'boolean'
             ? existingPrefs.reducedMotion
             : DEFAULT_PREFERENCES.reducedMotion,
+      emailNotifications:
+        typeof data.emailNotifications === 'boolean'
+          ? data.emailNotifications
+          : typeof existingPrefs.emailNotifications === 'boolean'
+            ? existingPrefs.emailNotifications
+            : DEFAULT_PREFERENCES.emailNotifications,
+      securityAlerts:
+        typeof data.securityAlerts === 'boolean'
+          ? data.securityAlerts
+          : typeof existingPrefs.securityAlerts === 'boolean'
+            ? existingPrefs.securityAlerts
+            : DEFAULT_PREFERENCES.securityAlerts,
+      productUpdates:
+        typeof data.productUpdates === 'boolean'
+          ? data.productUpdates
+          : typeof existingPrefs.productUpdates === 'boolean'
+            ? existingPrefs.productUpdates
+            : DEFAULT_PREFERENCES.productUpdates,
+      profileVisibility:
+        data.profileVisibility ??
+        (existingPrefs.profileVisibility as UserPreferences['profileVisibility']) ??
+        DEFAULT_PREFERENCES.profileVisibility,
+      defaultWorkspaceTab:
+        data.defaultWorkspaceTab ??
+        (existingPrefs.defaultWorkspaceTab as UserPreferences['defaultWorkspaceTab']) ??
+        DEFAULT_PREFERENCES.defaultWorkspaceTab,
+      preferredLanguage:
+        data.preferredLanguage ??
+        (typeof existingPrefs.preferredLanguage === 'string'
+          ? existingPrefs.preferredLanguage
+          : DEFAULT_PREFERENCES.preferredLanguage),
+      aiTone:
+        data.aiTone ??
+        (existingPrefs.aiTone as UserPreferences['aiTone']) ??
+        DEFAULT_PREFERENCES.aiTone,
+      aiModelPreference:
+        data.aiModelPreference ??
+        (typeof existingPrefs.aiModelPreference === 'string'
+          ? existingPrefs.aiModelPreference
+          : DEFAULT_PREFERENCES.aiModelPreference),
     };
 
     const updated = await prisma.user.update({
@@ -338,5 +473,178 @@ export class ProfileService {
     deleteLocalAvatarFile(user.avatarUrl);
     await revokeUserSessions(userId);
     await prisma.user.delete({ where: { id: userId } });
+  }
+
+  static async updateEmail(userId: string, rawInput: unknown) {
+    const { newEmail, currentPassword } = updateEmailSchema.parse(rawInput);
+    const normalizedEmail = newEmail.toLowerCase();
+
+    const user = await prisma.user.findUnique({ where: { id: userId } });
+    if (!user) {
+      const err = new Error('User account not found.');
+      (err as any).status = 404;
+      throw err;
+    }
+
+    if (user.passwordHash) {
+      if (!currentPassword) {
+        const err = new Error('Current password is required to change your email.');
+        (err as any).status = 400;
+        throw err;
+      }
+      const valid = await verifyPassword(currentPassword, user.passwordHash);
+      if (!valid) {
+        const err = new Error('Current password is incorrect.');
+        (err as any).status = 401;
+        throw err;
+      }
+    }
+
+    const existing = await prisma.user.findFirst({
+      where: { email: normalizedEmail, NOT: { id: userId } },
+      select: { id: true },
+    });
+    if (existing) {
+      const err = new Error('An account with this email already exists.');
+      (err as any).status = 409;
+      throw err;
+    }
+
+    const updated = await prisma.user.update({
+      where: { id: userId },
+      data: { email: normalizedEmail, emailVerified: false },
+    });
+
+    return formatSafeUser(updated);
+  }
+
+  static async getSessions(userId: string) {
+    const tokens = await prisma.refreshToken.findMany({
+      where: {
+        userId,
+        revokedAt: null,
+        expiresAt: { gt: new Date() },
+      },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true,
+        createdAt: true,
+        expiresAt: true,
+      },
+    });
+    return tokens;
+  }
+
+  static async revokeSession(userId: string, sessionId: string) {
+    const existing = await prisma.refreshToken.findFirst({
+      where: { id: sessionId, userId },
+      select: { id: true },
+    });
+    if (!existing) {
+      const err = new Error('Session not found.');
+      (err as any).status = 404;
+      throw err;
+    }
+    await prisma.refreshToken.update({
+      where: { id: sessionId },
+      data: { revokedAt: new Date() },
+    });
+  }
+
+  static async getConnectedAccounts(userId: string) {
+    const [user, github] = await Promise.all([
+      prisma.user.findUnique({
+        where: { id: userId },
+        select: { email: true, passwordHash: true },
+      }),
+      prisma.gitHubAccount.findUnique({
+        where: { userId },
+        select: { username: true, avatarUrl: true, createdAt: true },
+      }),
+    ]);
+
+    return {
+      github: github
+        ? { connected: true, username: github.username, avatarUrl: github.avatarUrl, connectedAt: github.createdAt }
+        : { connected: false },
+      emailPassword: {
+        connected: Boolean(user?.passwordHash),
+        email: user?.email || null,
+      },
+    };
+  }
+
+  static async getComprehensiveActivity(userId: string) {
+    const [
+      repositories,
+      documents,
+      conversations,
+      assessments,
+      mockInterviews,
+      resumeAnalyses,
+      usageAgg,
+    ] = await Promise.all([
+      prisma.repository.findMany({
+        where: { userId },
+        orderBy: { updatedAt: 'desc' },
+        take: 5,
+        select: { id: true, name: true, fullName: true, language: true, updatedAt: true },
+      }),
+      prisma.document.findMany({
+        where: { userId },
+        orderBy: { createdAt: 'desc' },
+        take: 5,
+        select: { id: true, title: true, status: true, createdAt: true },
+      }),
+      prisma.conversation.findMany({
+        where: { userId },
+        orderBy: { updatedAt: 'desc' },
+        take: 5,
+        select: { id: true, title: true, updatedAt: true },
+      }),
+      prisma.assessmentSession.findMany({
+        where: { userId },
+        orderBy: { startedAt: 'desc' },
+        take: 5,
+        select: {
+          id: true,
+          status: true,
+          startedAt: true,
+          submittedAt: true,
+          assessment: { select: { title: true, difficulty: true } },
+          result: { select: { overallScore: true, obtainedMarks: true, totalMarks: true } },
+        },
+      }),
+      prisma.mockInterviewSession.findMany({
+        where: { userId },
+        orderBy: { updatedAt: 'desc' },
+        take: 5,
+        select: { id: true, role: true, interviewType: true, status: true, updatedAt: true },
+      }),
+      prisma.resumeAnalysis.findMany({
+        where: { userId },
+        orderBy: { createdAt: 'desc' },
+        take: 5,
+        select: { id: true, fileName: true, overallScore: true, atsScore: true, status: true, createdAt: true },
+      }),
+      prisma.usageLog.aggregate({
+        where: { userId },
+        _sum: { totalTokens: true },
+        _count: { id: true },
+      }),
+    ]);
+
+    return {
+      repositories,
+      documents,
+      conversations,
+      assessments,
+      mockInterviews,
+      resumeAnalyses,
+      usage: {
+        totalRequests: usageAgg._count.id || 0,
+        totalTokens: usageAgg._sum.totalTokens || 0,
+      },
+    };
   }
 }

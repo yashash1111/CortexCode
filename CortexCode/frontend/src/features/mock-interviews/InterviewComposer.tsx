@@ -10,6 +10,7 @@ interface InterviewComposerProps {
   onStopStreaming: () => void;
   isStreaming: boolean;
   isCompleted: boolean;
+  awaitingNext?: boolean;
   defaultLanguage?: string | null;
   voiceEnabled: boolean;
 }
@@ -20,6 +21,7 @@ export function InterviewComposer({
   onStopStreaming,
   isStreaming,
   isCompleted,
+  awaitingNext = false,
   defaultLanguage,
   voiceEnabled,
 }: InterviewComposerProps) {
@@ -80,12 +82,14 @@ export function InterviewComposer({
               handleSend('answer');
             }
           }}
-          disabled={isCompleted}
+          disabled={isCompleted || awaitingNext}
           rows={2}
           placeholder={
             isCompleted
               ? 'This interview has ended. View your final evaluation report.'
-              : 'Type your answer... (Enter to submit, Shift+Enter for new line)'
+              : awaitingNext
+                ? 'Evaluation complete. Click Next Question above to continue.'
+                : 'Type your answer... (Enter to submit, Shift+Enter for new line)'
           }
           className="w-full px-2 py-1.5 bg-transparent text-sm text-[var(--text-primary)] placeholder-[var(--input-placeholder)] outline-none resize-none"
         />

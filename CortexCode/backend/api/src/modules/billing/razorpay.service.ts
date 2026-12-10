@@ -1,0 +1,346 @@
+import crypto from 'crypto';
+import Razorpay from 'razorpay';
+import { Prisma } from '@prisma/client';
+import prisma from '../../config/prisma';
+import { EntitlementService } from './entitlement.service';
+import { SUBSCRIPTION_PLANS } from './plans';
+
+export function getRazorpayConfig() {
+  const keyId = process.env.RAZORPAY_KEY_ID?.trim() || '';
+  const keySecret = process.env.RAZORPAY_KEY_SECRET?.trim() || '';
+  const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET?.trim() || '';
+  const isConfigured = Boolean(keyId && keySecret);
+  const mode = keyId.startsWith('rzp_live_') ? 'live' : 'test';
+  return { keyId, keySecret, webhookSecret, isConfigured, mode };
+}
+
+function getRazorpayClient() {
+  const cfg = getRazorpayConfig();
+  if (!cfg.isConfigured) {
+    const err = new Error(
+      'Razorpay merchant keys (RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET) are not configured on the server.'
+    );
+    (err as any).status = 503;
+    throw err;
+  }
+  return new Razorpay({ key_id: cfg.keyId, key_secret: cfg.keySecret });
+}
+
+export function verifyRazorpayPaymentSignature(params: {
+  orderId: string;
+  paymentId: string;
+  signature: string;
+  keySecret: string;
+}): boolean {
+  const expected = crypto
+    .createHmac('sha256', params.keySecret)
+    .update(`${params.orderId}|${params.paymentId}`)
+    .digest('hex');
+  const a = Buffer.from(expected, 'utf8');
+  const b = Buffer.from(params.signature, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+export function verifyRazorpayWebhookSignature(
+  rawBody: Buffer | string,
+  signature: string,
+  webhookSecret: string
+): boolean {
+  if (!signature || !webhookSecret) return false;
+  const expected = crypto.createHmac('sha256', webhookSecret).update(rawBody).digest('hex');
+  const a = Buffer.from(expected, 'utf8');
+  const b = Buffer.from(signature, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+export class RazorpayBillingService {
+  static async createOrder(userId: string, planCode: 'pro_monthly' | 'pro_yearly') {
+    await EntitlementService.ensurePlansSeeded();
+    const planDef = SUBSCRIPTION_PLANS[planCode];
+    if (!planDef || planDef.priceInrPaise <= 0) {
+      const err = new Error('Invalid paid subscription plan selected.');
+      (err as any).status = 400;
+      throw err;
+    }
+
+    const dbPlan = await prisma.subscriptionPlan.findUnique({ where: { code: planCode } });
+    if (!dbPlan || !dbPlan.isActive) {
+      const err = new Error('Selected subscription plan is unavailable.');
+      (err as any).status = 404;
+      throw err;
+    }
+
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { id: true, name: true, email: true, phone: true },
+    });
+    if (!user) {
+      const err = new Error('Authenticated user not found.');
+      (err as any).status = 404;
+      throw err;
+    }
+
+    const rzp = getRazorpayClient();
+    const cfg = getRazorpayConfig();
+
+    // Server-controlled price & currency — never trust client amounts
+    const order = await rzp.orders.create({
+      amount: dbPlan.priceInrPaise,
+      currency: dbPlan.currency,
+      receipt: `cc_${userId.slice(0, 8)}_${Date.now()}`,
+      notes: {
+        userId,
+        planCode: dbPlan.code,
+        planId: dbPlan.id,
+      },
+    });
+
+    const payment = await prisma.payment.create({
+      data: {
+        userId,
+        planId: dbPlan.id,
+        razorpayOrderId: order.id,
+        amount: dbPlan.priceInrPaise,
+        currency: dbPlan.currency,
+        status: 'created',
+        metadata: { receipt: order.receipt, mode: cfg.mode } as Prisma.InputJsonValue,
+      },
+    });
+
+    return {
+      orderId: order.id,
+      amount: dbPlan.priceInrPaise,
+      currency: dbPlan.currency,
+      keyId: cfg.keyId,
+      mode: cfg.mode,
+      paymentRecordId: payment.id,
+      plan: {
+        code: dbPlan.code,
+        name: dbPlan.name,
+        billingPeriodDays: dbPlan.billingPeriodDays,
+      },
+      prefill: {
+        name: user.name,
+        email: user.email,
+        contact: user.phone || undefined,
+      },
+    };
+  }
+
+  static async verifyPayment(
+    userId: string,
+    payload: {
+      razorpay_order_id: string;
+      razorpay_payment_id: string;
+      razorpay_signature: string;
+    }
+  ) {
+    const cfg = getRazorpayConfig();
+    if (!cfg.isConfigured) {
+      const err = new Error('Razorpay server configuration is missing.');
+      (err as any).status = 503;
+      throw err;
+    }
+
+    const sigOk = verifyRazorpayPaymentSignature({
+      orderId: payload.razorpay_order_id,
+      paymentId: payload.razorpay_payment_id,
+      signature: payload.razorpay_signature,
+      keySecret: cfg.keySecret,
+    });
+
+    if (!sigOk) {
+      const err = new Error('Invalid Razorpay payment signature. Pro access was not activated.');
+      (err as any).status = 400;
+      throw err;
+    }
+
+    const paymentRecord = await prisma.payment.findUnique({
+      where: { razorpayOrderId: payload.razorpay_order_id },
+      include: { plan: true },
+    });
+
+    if (!paymentRecord || paymentRecord.userId !== userId) {
+      const err = new Error('Payment order not found for this account.');
+      (err as any).status = 404;
+      throw err;
+    }
+
+    if (paymentRecord.status === 'captured') {
+      const ent = await EntitlementService.getUserEntitlement(userId);
+      return { alreadyProcessed: true, entitlement: ent, payment: paymentRecord };
+    }
+
+    // Authoritative check against Razorpay Payments API
+    const rzp = getRazorpayClient();
+    const gatewayPayment = await rzp.payments.fetch(payload.razorpay_payment_id);
+
+    if (gatewayPayment.order_id !== payload.razorpay_order_id) {
+      const err = new Error('Payment order ID mismatch with Razorpay gateway.');
+      (err as any).status = 400;
+      throw err;
+    }
+
+    if (
+      Number(gatewayPayment.amount) !== paymentRecord.amount ||
+      gatewayPayment.currency !== paymentRecord.currency
+    ) {
+      const err = new Error('Payment amount or currency mismatch.');
+      (err as any).status = 400;
+      throw err;
+    }
+
+    if (gatewayPayment.status !== 'captured') {
+      await prisma.payment.update({
+        where: { id: paymentRecord.id },
+        data: {
+          razorpayPaymentId: payload.razorpay_payment_id,
+          status: gatewayPayment.status === 'failed' ? 'failed' : 'pending',
+          method: gatewayPayment.method || null,
+          failureReason: gatewayPayment.error_description || null,
+        },
+      });
+      const err = new Error(
+        `Payment is currently "${gatewayPayment.status}" and not yet captured. Pro remains inactive until capture.`
+      );
+      (err as any).status = 402;
+      throw err;
+    }
+
+    const result = await prisma.$transaction(async (tx) => {
+      const updatedPayment = await tx.payment.update({
+        where: { id: paymentRecord.id },
+        data: {
+          razorpayPaymentId: payload.razorpay_payment_id,
+          razorpaySignature: payload.razorpay_signature,
+          status: 'captured',
+          method: gatewayPayment.method || null,
+          capturedAt: new Date(),
+        },
+      });
+
+      const expiresAt = await EntitlementService.activateProSubscription(tx, {
+        userId,
+        planId: paymentRecord.plan.id,
+        planCode: paymentRecord.plan.code,
+        billingPeriodDays: paymentRecord.plan.billingPeriodDays,
+        paymentId: updatedPayment.id,
+      });
+
+      return { updatedPayment, expiresAt };
+    });
+
+    const entitlement = await EntitlementService.getUserEntitlement(userId);
+    return {
+      alreadyProcessed: false,
+      entitlement,
+      payment: result.updatedPayment,
+      expiresAt: result.expiresAt,
+    };
+  }
+
+  static async processWebhook(rawBody: Buffer, signature: string, eventIdHeader?: string) {
+    const cfg = getRazorpayConfig();
+    if (!cfg.webhookSecret) {
+      const err = new Error('RAZORPAY_WEBHOOK_SECRET is not configured.');
+      (err as any).status = 503;
+      throw err;
+    }
+
+    if (!verifyRazorpayWebhookSignature(rawBody, signature, cfg.webhookSecret)) {
+      const err = new Error('Invalid Razorpay webhook signature.');
+      (err as any).status = 401;
+      throw err;
+    }
+
+    const payload = JSON.parse(rawBody.toString('utf8')) as {
+      event?: string;
+      payload?: {
+        payment?: { entity?: Record<string, unknown> };
+        refund?: { entity?: Record<string, unknown> };
+      };
+    };
+
+    const eventType = payload.event || 'unknown';
+    const paymentEntity = payload.payload?.payment?.entity;
+    const refundEntity = payload.payload?.refund?.entity;
+    const fallbackId = `${eventType}:${String(paymentEntity?.id || refundEntity?.id || Date.now())}`;
+    const eventId = eventIdHeader || fallbackId;
+
+    // Idempotency check
+    const existingEvent = await prisma.paymentWebhookEvent.findUnique({ where: { eventId } });
+    if (existingEvent) {
+      return { duplicate: true, eventId, eventType };
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await tx.paymentWebhookEvent.create({
+        data: {
+          eventId,
+          eventType,
+          payload: payload as unknown as Prisma.InputJsonValue,
+        },
+      });
+
+      if (eventType === 'payment.captured' && paymentEntity) {
+        const orderId = String(paymentEntity.order_id || '');
+        const paymentId = String(paymentEntity.id || '');
+        const paymentRecord = await tx.payment.findUnique({
+          where: { razorpayOrderId: orderId },
+          include: { plan: true },
+        });
+        if (paymentRecord && paymentRecord.status !== 'captured') {
+          if (
+            Number(paymentEntity.amount) === paymentRecord.amount &&
+            String(paymentEntity.currency || '') === paymentRecord.currency
+          ) {
+            const updated = await tx.payment.update({
+              where: { id: paymentRecord.id },
+              data: {
+                razorpayPaymentId: paymentId,
+                status: 'captured',
+                method: paymentEntity.method ? String(paymentEntity.method) : null,
+                capturedAt: new Date(),
+              },
+            });
+            await EntitlementService.activateProSubscription(tx, {
+              userId: paymentRecord.userId,
+              planId: paymentRecord.plan.id,
+              planCode: paymentRecord.plan.code,
+              billingPeriodDays: paymentRecord.plan.billingPeriodDays,
+              paymentId: updated.id,
+            });
+          }
+        }
+      } else if (eventType === 'payment.failed' && paymentEntity) {
+        const orderId = String(paymentEntity.order_id || '');
+        await tx.payment.updateMany({
+          where: { razorpayOrderId: orderId, status: { not: 'captured' } },
+          data: {
+            razorpayPaymentId: paymentEntity.id ? String(paymentEntity.id) : undefined,
+            status: 'failed',
+            failureReason: paymentEntity.error_description
+              ? String(paymentEntity.error_description)
+              : 'Payment failed at gateway.',
+          },
+        });
+      } else if ((eventType === 'refund.created' || eventType === 'refund.processed') && refundEntity) {
+        const paymentId = String(refundEntity.payment_id || '');
+        const paymentRecord = await tx.payment.findUnique({
+          where: { razorpayPaymentId: paymentId },
+        });
+        if (paymentRecord) {
+          await tx.payment.update({
+            where: { id: paymentRecord.id },
+            data: { status: 'refunded' },
+          });
+          await EntitlementService.revokeProEntitlement(tx, paymentRecord.userId, 'refunded');
+        }
+      }
+    });
+
+    return { duplicate: false, eventId, eventType };
+  }
+}

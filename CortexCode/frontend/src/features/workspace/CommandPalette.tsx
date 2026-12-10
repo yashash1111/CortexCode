@@ -10,6 +10,7 @@ import {
   X,
   ArrowRight,
   Briefcase,
+  FileText,
 } from 'lucide-react';
 import { useTheme } from '@/providers/ThemeProvider';
 
@@ -18,7 +19,8 @@ export type WorkspaceTab =
   | 'goals'
   | 'agents'
   | 'security'
-  | 'mock-interview';
+  | 'mock-interview'
+  | 'resume-analyzer';
 
 interface SearchConversation {
   id: string;
@@ -47,6 +49,7 @@ const COMMANDS: {
   { id: 'agents', title: 'Multi-Agent Builder', desc: 'Specialized agents & custom agent builder', icon: Bot, category: 'Module' },
   { id: 'security', title: 'Security & Active Sessions', desc: 'Change password & review security activity', icon: Cpu, category: 'Module' },
   { id: 'mock-interview', title: 'AI Mock Interview', desc: 'Technical, DSA, system design & HR interviews', icon: Briefcase, category: 'Module' },
+  { id: 'resume-analyzer', title: 'AI Resume Analyzer', desc: 'PDF & OCR analysis, ATS score & live job matches', icon: FileText, category: 'Module' },
 ];
 
 export default function CommandPalette({

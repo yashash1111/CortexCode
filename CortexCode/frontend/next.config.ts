@@ -2,6 +2,7 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   devIndicators: false,
+  serverExternalPackages: ['pdf-parse'],
   async rewrites() {
     const backendUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
     return [
@@ -68,6 +69,10 @@ const nextConfig: NextConfig = {
       {
         source: '/api/images/:path*',
         destination: `${backendUrl}/api/images/:path*`,
+      },
+      {
+        source: '/api/billing/:path*',
+        destination: `${backendUrl}/api/billing/:path*`,
       },
       {
         source: '/api/backend-health',

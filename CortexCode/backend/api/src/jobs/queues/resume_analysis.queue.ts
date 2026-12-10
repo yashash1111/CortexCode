@@ -1,0 +1,46 @@
+import { Queue } from 'bullmq';
+import { connection } from '../../config/redis';
+import { processResumeAnalysisPipeline } from '../../modules/resume-analyzer/services/resumePipeline';
+
+export const resumeAnalysisQueue = new Queue('resume-analysis', { connection });
+
+resumeAnalysisQueue.on('error', (err) => {
+  console.error('[ResumeAnalysisQueue] Redis error:', err.message);
+});
+
+export async function enqueueResumeAnalysisJob(params: {
+  analysisId: string;
+  userId: string;
+  storagePath: string;
+  buffer: Buffer;
+}) {
+  const { analysisId, userId, storagePath, buffer } = params;
+
+  try {
+    await resumeAnalysisQueue.add(
+      'analyze-resume',
+      {
+        analysisId,
+        userId,
+        storagePath,
+      },
+      {
+        jobId: `resume:${analysisId}`,
+        attempts: 2,
+        backoff: { type: 'exponential', delay: 2000 },
+        removeOnComplete: 50,
+        removeOnFail: 50,
+      }
+    );
+    return { mode: 'queued' as const };
+  } catch {
+    // Graceful async in-process fallback when Redis/BullMQ is unavailable
+    void processResumeAnalysisPipeline({
+      analysisId,
+      userId,
+      buffer,
+      storagePath,
+    });
+    return { mode: 'inline_async' as const };
+  }
+}

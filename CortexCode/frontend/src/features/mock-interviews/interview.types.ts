@@ -11,11 +11,55 @@ export interface MockInterviewMessage {
   createdAt: string;
 }
 
+export interface CodeExecutionResult {
+  executed: boolean;
+  mode: 'sandbox_executed' | 'static_analysis_only' | 'not_applicable';
+  language: string;
+  syntaxValid: boolean;
+  syntaxError?: string;
+  passedCount: number;
+  totalCount: number;
+  testResults: Array<{
+    name: string;
+    input: string;
+    expected: string;
+    actual: string;
+    passed: boolean;
+    error?: string;
+  }>;
+  summary: string;
+}
+
+export interface StrictQuestionEvaluation {
+  scoreOutOf5: number;
+  breakdown: {
+    technicalCorrectness: number;
+    implementation: number;
+    reasoning: number;
+    explanation: number;
+    efficiency: number;
+  };
+  whatGotRight: string[];
+  whatIsWrong: string[];
+  whatIsMissing: string[];
+  whyMistakesAreIncorrect: string;
+  correctExplanation: string;
+  improvedImplementation: {
+    language?: string;
+    code?: string;
+    idealAnswer: string;
+  };
+  suggestionsToImprove: string[];
+  complexityAssessment?: string;
+  codeExecution: CodeExecutionResult;
+}
+
 export interface MockInterviewEvaluation {
   id: string;
   sessionId: string;
   messageId?: string | null;
   questionNumber?: number | null;
+  scoreOutOf5?: number;
   correctnessScore: number;
   communicationScore: number;
   problemSolvingScore: number;
@@ -23,6 +67,7 @@ export interface MockInterviewEvaluation {
   feedback: string;
   strengths?: string[];
   weaknesses?: string[];
+  strictEvaluation?: StrictQuestionEvaluation;
   createdAt: string;
 }
 

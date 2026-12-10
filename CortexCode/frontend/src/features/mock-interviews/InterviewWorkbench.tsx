@@ -10,15 +10,17 @@ import {
   Loader2,
   AlertCircle,
   Sparkles,
+  ArrowRight,
 } from 'lucide-react';
 import { InterviewTimer } from './InterviewTimer';
 import { InterviewProgress } from './InterviewProgress';
 import { InterviewMessage } from './InterviewMessage';
 import { InterviewComposer } from './InterviewComposer';
 import {
+  advanceToNextQuestion,
   finishInterviewSession,
   skipInterviewQuestion,
-  streamInterviewAnswer,
+  submitAndEvaluateAnswer,
 } from './interview.api';
 import type {
   MockInterviewMessage,
@@ -37,19 +39,25 @@ export function InterviewWorkbench({
 }) {
   const [session, setSession] = useState<MockInterviewSession>(initialSession);
   const [messages, setMessages] = useState<MockInterviewMessage[]>(initialSession.messages || []);
-  const [isStreaming, setIsStreaming] = useState(false);
+  const [isEvaluating, setIsEvaluating] = useState(false);
+  const [isAdvancing, setIsAdvancing] = useState(false);
   const [activityText, setActivityText] = useState<string>('');
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [isFinishing, setIsFinishing] = useState(false);
   const [confirmFinish, setConfirmFinish] = useState(false);
   const [voiceEnabled, setVoiceEnabled] = useState(false);
   const [showDrawer, setShowDrawer] = useState(false);
-  const abortRef = useRef<AbortController | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, activityText]);
+
+  const currentQuestionEvaluated = (session.evaluations || []).some(
+    (e) => e.questionNumber === (session.questionsAsked || 1)
+  );
+  const hasMoreQuestions = (session.questionsAsked || 1) < session.questionLimit;
+  const isCompleted = session.status === 'completed';
 
   const handleSubmit = async (payload: {
     answer: string;
@@ -57,105 +65,58 @@ export function InterviewWorkbench({
     language?: string;
     action: 'answer' | 'clarification';
   }) => {
-    if (isStreaming) return;
+    if (isEvaluating || isAdvancing || isCompleted) return;
+    if (payload.action === 'answer' && currentQuestionEvaluated) return;
     setErrorBanner(null);
-
-    const tempCandidateId = `cand-${Date.now()}`;
-    const tempAiId = `ai-${Date.now() + 1}`;
-    const displayContent = payload.code
-      ? `${payload.answer}\n\n\`\`\`${payload.language || 'code'}\n${payload.code}\n\`\`\``
-      : payload.answer;
-
-    setMessages((prev) => [
-      ...prev,
-      {
-        id: tempCandidateId,
-        sessionId: session.id,
-        role: 'candidate',
-        content: displayContent,
-        questionNumber: session.questionsAsked,
-        topic: session.currentTopic,
-        createdAt: new Date().toISOString(),
-      },
-      {
-        id: tempAiId,
-        sessionId: session.id,
-        role: 'interviewer',
-        content: '',
-        questionNumber: session.questionsAsked,
-        topic: session.currentTopic,
-        createdAt: new Date().toISOString(),
-      },
-    ]);
-
-    setIsStreaming(true);
-    setActivityText('Evaluating response...');
-    const controller = new AbortController();
-    abortRef.current = controller;
+    setIsEvaluating(true);
+    setActivityText(
+      payload.action === 'clarification'
+        ? 'Preparing clarification...'
+        : 'Running sandbox code validation & strict rubric evaluation...'
+    );
 
     try {
-      await streamInterviewAnswer(
-        session.id,
-        payload,
-        {
-          onActivity: (a) => setActivityText(a.detail),
-          onStart: (s) => {
-            if (s.currentDifficulty) {
-              setSession((prev) => ({ ...prev, currentDifficulty: s.currentDifficulty }));
-            }
-          },
-          onToken: (token) => {
-            setActivityText('');
-            setMessages((prev) =>
-              prev.map((m) => (m.id === tempAiId ? { ...m, content: m.content + token } : m))
-            );
-          },
-          onComplete: (data) => {
-            setSession((prev) => ({ ...prev, ...data.session }));
-            setMessages((prev) =>
-              prev.map((m) => {
-                if (m.id === tempCandidateId && data.candidateMessage) return data.candidateMessage;
-                if (m.id === tempAiId && data.message) return data.message;
-                return m;
-              })
-            );
-          },
-          onError: (msg) => {
-            setErrorBanner(msg);
-            setMessages((prev) =>
-              prev.map((m) => (m.id === tempAiId && !m.content ? { ...m, content: msg } : m))
-            );
-          },
-        },
-        controller.signal
-      );
+      const res = await submitAndEvaluateAnswer(session.id, payload);
+      setSession(res.session);
+      setMessages(res.session.messages || []);
     } catch (err: unknown) {
-      if ((err as { name?: string })?.name !== 'AbortError') {
-        const msg = err instanceof Error ? err.message : 'Unable to stream interviewer response.';
-        setErrorBanner(msg);
-      }
+      setErrorBanner(err instanceof Error ? err.message : 'Unable to evaluate answer.');
     } finally {
-      setIsStreaming(false);
+      setIsEvaluating(false);
       setActivityText('');
-      abortRef.current = null;
+    }
+  };
+
+  const handleNextQuestion = async () => {
+    if (isAdvancing || isEvaluating || !hasMoreQuestions || isCompleted) return;
+    setErrorBanner(null);
+    setIsAdvancing(true);
+    setActivityText(`Generating Question ${(session.questionsAsked || 1) + 1}...`);
+    try {
+      const res = await advanceToNextQuestion(session.id);
+      setSession(res.session);
+      setMessages(res.session.messages || []);
+    } catch (err: unknown) {
+      setErrorBanner(err instanceof Error ? err.message : 'Could not generate next question.');
+    } finally {
+      setIsAdvancing(false);
+      setActivityText('');
     }
   };
 
   const handleSkip = async () => {
-    if (isStreaming || session.status === 'completed') return;
+    if (isEvaluating || isAdvancing || isCompleted || !hasMoreQuestions) return;
     setErrorBanner(null);
-    setIsStreaming(true);
-    setActivityText('Preparing next question...');
+    setIsAdvancing(true);
+    setActivityText('Skipping to next question...');
     try {
       const res = await skipInterviewQuestion(session.id);
-      setSession((prev) => ({ ...prev, ...res.session }));
-      if (res.message) {
-        setMessages((prev) => [...prev, res.message]);
-      }
+      setSession(res.session);
+      setMessages(res.session.messages || []);
     } catch (err: unknown) {
       setErrorBanner(err instanceof Error ? err.message : 'Could not skip question.');
     } finally {
-      setIsStreaming(false);
+      setIsAdvancing(false);
       setActivityText('');
     }
   };
@@ -174,8 +135,6 @@ export function InterviewWorkbench({
       setIsFinishing(false);
     }
   };
-
-  const isCompleted = session.status === 'completed';
 
   return (
     <div className="flex-1 flex flex-col min-h-0 overflow-hidden animate-auth-card">
@@ -197,7 +156,7 @@ export function InterviewWorkbench({
               </h2>
               <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-emerald-500 text-[10px] font-semibold">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                Live AI
+                Strict Rubric 0–5
               </span>
             </div>
             <p className="text-[11px] text-[var(--text-muted)] truncate">
@@ -236,8 +195,8 @@ export function InterviewWorkbench({
             <PanelRight className="w-4 h-4" />
           </button>
 
-          {!isCompleted && (
-            confirmFinish ? (
+          {!isCompleted &&
+            (confirmFinish ? (
               <div className="inline-flex items-center gap-1.5">
                 <button
                   type="button"
@@ -259,20 +218,19 @@ export function InterviewWorkbench({
               <button
                 type="button"
                 onClick={() => {
-                  if ((session.questionsAsked || 0) >= session.questionLimit) {
+                  if (!hasMoreQuestions && currentQuestionEvaluated) {
                     handleFinish();
                   } else {
                     setConfirmFinish(true);
                   }
                 }}
-                disabled={isFinishing || isStreaming}
+                disabled={isFinishing || isEvaluating || isAdvancing}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#0EA5E9] hover:from-[#1D4ED8] hover:to-[#0284C7] text-white text-xs font-semibold shadow-sm transition-all disabled:opacity-50 cursor-pointer"
               >
                 {isFinishing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Flag className="w-3.5 h-3.5" />}
                 <span>{isFinishing ? 'Generating Report...' : 'Finish & Evaluate'}</span>
               </button>
-            )
-          )}
+            ))}
         </div>
       </div>
 
@@ -287,13 +245,8 @@ export function InterviewWorkbench({
       <div className="flex-1 flex min-h-0 overflow-hidden relative">
         <div className="flex-1 flex flex-col min-w-0 min-h-0">
           <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5 custom-scrollbar">
-            {messages.map((msg, idx) => (
-              <InterviewMessage
-                key={msg.id}
-                message={msg}
-                voiceEnabled={voiceEnabled}
-                isStreaming={isStreaming && idx === messages.length - 1 && msg.role === 'interviewer'}
-              />
+            {messages.map((msg) => (
+              <InterviewMessage key={msg.id} message={msg} voiceEnabled={voiceEnabled} />
             ))}
 
             {activityText && (
@@ -303,26 +256,53 @@ export function InterviewWorkbench({
               </div>
             )}
 
+            {/* Explicit Next Question / Finish Bar after Mandatory Evaluation */}
+            {!isCompleted && currentQuestionEvaluated && !isEvaluating && !isAdvancing && (
+              <div className="pl-11 flex items-center gap-3 flex-wrap animate-auth-card">
+                {hasMoreQuestions ? (
+                  <button
+                    type="button"
+                    onClick={handleNextQuestion}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#0EA5E9] hover:from-[#1D4ED8] hover:to-[#0284C7] text-white text-xs font-bold shadow-md cursor-pointer"
+                  >
+                    <span>
+                      Next Question (Q{(session.questionsAsked || 1) + 1} of {session.questionLimit})
+                    </span>
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleFinish}
+                    disabled={isFinishing}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-md cursor-pointer"
+                  >
+                    <Flag className="w-4 h-4" />
+                    <span>Finish &amp; View Final Report</span>
+                  </button>
+                )}
+              </div>
+            )}
+
             <div ref={bottomRef} />
           </div>
 
           <InterviewComposer
             onSubmit={handleSubmit}
             onSkip={handleSkip}
-            onStopStreaming={() => abortRef.current?.abort()}
-            isStreaming={isStreaming}
+            onStopStreaming={() => {}}
+            isStreaming={isEvaluating || isAdvancing}
             isCompleted={isCompleted}
+            awaitingNext={currentQuestionEvaluated}
             defaultLanguage={session.preferredLanguage}
             voiceEnabled={voiceEnabled}
           />
         </div>
 
-        {/* Desktop Right Progress Panel */}
         <aside className="hidden lg:block w-80 border-l border-[var(--border-default)] bg-[var(--bg-secondary)]/50 p-4 overflow-y-auto custom-scrollbar shrink-0">
           <InterviewProgress session={{ ...session, messages }} />
         </aside>
 
-        {/* Mobile Drawer */}
         {showDrawer && (
           <div className="lg:hidden absolute inset-y-0 right-0 w-80 max-w-full bg-[var(--bg-secondary)] border-l border-[var(--border-default)] p-4 overflow-y-auto z-30 shadow-2xl">
             <InterviewProgress session={{ ...session, messages }} />

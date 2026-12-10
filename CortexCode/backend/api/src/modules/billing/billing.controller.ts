@@ -1,0 +1,167 @@
+import { Request, Response } from 'express';
+import { z } from 'zod';
+import prisma from '../../config/prisma';
+import { EntitlementService } from './entitlement.service';
+import { SUBSCRIPTION_PLANS } from './plans';
+import { getRazorpayConfig, RazorpayBillingService } from './razorpay.service';
+
+const createOrderSchema = z.object({
+  planCode: z.enum(['pro_monthly', 'pro_yearly']),
+});
+
+const verifyPaymentSchema = z.object({
+  razorpay_order_id: z.string().min(1),
+  razorpay_payment_id: z.string().min(1),
+  razorpay_signature: z.string().min(1),
+});
+
+export class BillingController {
+  static async getPlans(_req: Request, res: Response) {
+    const cfg = getRazorpayConfig();
+    return res.json({
+      success: true,
+      data: {
+        plans: Object.values(SUBSCRIPTION_PLANS),
+        gateway: {
+          provider: 'razorpay',
+          configured: cfg.isConfigured,
+          mode: cfg.mode,
+          supportedMethods: ['card', 'upi', 'netbanking', 'wallet'],
+        },
+      },
+    });
+  }
+
+  static async getStatus(req: Request, res: Response) {
+    try {
+      const userId = req.user!.userId;
+      const [entitlement, subscription, payments] = await Promise.all([
+        EntitlementService.getUserEntitlement(userId),
+        prisma.subscription.findFirst({
+          where: { userId },
+          orderBy: { createdAt: 'desc' },
+          include: { plan: { select: { code: true, name: true, priceInrPaise: true, billingPeriodDays: true } } },
+        }),
+        prisma.payment.findMany({
+          where: { userId },
+          orderBy: { createdAt: 'desc' },
+          take: 20,
+          select: {
+            id: true,
+            razorpayOrderId: true,
+            razorpayPaymentId: true,
+            amount: true,
+            currency: true,
+            method: true,
+            status: true,
+            failureReason: true,
+            capturedAt: true,
+            createdAt: true,
+            plan: { select: { code: true, name: true } },
+          },
+        }),
+      ]);
+
+      return res.json({
+        success: true,
+        data: {
+          entitlement,
+          subscription,
+          payments,
+        },
+      });
+    } catch {
+      return res.status(500).json({ success: false, error: { message: 'Failed to load billing status.' } });
+    }
+  }
+
+  static async createOrder(req: Request, res: Response) {
+    try {
+      const userId = req.user!.userId;
+      const parsed = createOrderSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ success: false, error: { message: parsed.error.errors[0].message } });
+      }
+
+      const orderData = await RazorpayBillingService.createOrder(userId, parsed.data.planCode);
+      return res.status(201).json({ success: true, data: orderData });
+    } catch (err: any) {
+      const status = typeof err?.status === 'number' ? err.status : 500;
+      return res.status(status).json({
+        success: false,
+        error: { message: err?.message || 'Failed to create Razorpay payment order.' },
+      });
+    }
+  }
+
+  static async verifyPayment(req: Request, res: Response) {
+    try {
+      const userId = req.user!.userId;
+      const parsed = verifyPaymentSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({
+          success: false,
+          error: { message: 'Missing required Razorpay verification fields.' },
+        });
+      }
+
+      const result = await RazorpayBillingService.verifyPayment(userId, parsed.data);
+      return res.json({ success: true, data: result });
+    } catch (err: any) {
+      const status = typeof err?.status === 'number' ? err.status : 500;
+      return res.status(status).json({
+        success: false,
+        error: { message: err?.message || 'Payment verification failed.' },
+      });
+    }
+  }
+
+  static async cancelSubscription(req: Request, res: Response) {
+    try {
+      const userId = req.user!.userId;
+      const activeSub = await prisma.subscription.findFirst({
+        where: { userId, status: 'active' },
+        orderBy: { expiresAt: 'desc' },
+      });
+
+      if (!activeSub) {
+        return res.status(404).json({
+          success: false,
+          error: { message: 'No active Pro subscription found.' },
+        });
+      }
+
+      const updated = await prisma.subscription.update({
+        where: { id: activeSub.id },
+        data: { autoRenew: false, cancelledAt: new Date(), status: 'cancelled' },
+      });
+
+      return res.json({
+        success: true,
+        message: 'Subscription renewal cancelled. Access remains active until the current expiry date.',
+        data: { subscription: updated },
+      });
+    } catch {
+      return res.status(500).json({ success: false, error: { message: 'Failed to cancel subscription.' } });
+    }
+  }
+
+  static async handleWebhook(req: Request, res: Response) {
+    try {
+      const signature = String(req.headers['x-razorpay-signature'] || '');
+      const eventId = req.headers['x-razorpay-event-id']
+        ? String(req.headers['x-razorpay-event-id'])
+        : undefined;
+      const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.from(JSON.stringify(req.body || {}));
+
+      const result = await RazorpayBillingService.processWebhook(rawBody, signature, eventId);
+      return res.json({ success: true, data: result });
+    } catch (err: any) {
+      const status = typeof err?.status === 'number' ? err.status : 400;
+      return res.status(status).json({
+        success: false,
+        error: { message: err?.message || 'Webhook processing failed.' },
+      });
+    }
+  }
+}

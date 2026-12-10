@@ -8,6 +8,7 @@ import {
   Search, Target, Bot, ShieldCheck, Briefcase
 } from 'lucide-react';
 import NotificationBell, { type AppNotification, type AppNotificationType } from '@/components/NotificationBell';
+import UserAvatarDropdown from '@/components/UserAvatarDropdown';
 import Sidebar from '@/features/chat/Sidebar';
 import EmptyState from '@/features/chat/EmptyState';
 import MessageItem from '@/features/chat/MessageItem';
@@ -29,6 +30,7 @@ import GoalTracker from '@/features/workspace/GoalTracker';
 import MultiAgentView from '@/features/workspace/MultiAgentView';
 import SecuritySettingsView from '@/features/workspace/SecuritySettingsView';
 import MockInterviewHub from '@/features/mock-interviews/MockInterviewHub';
+import ResumeAnalyzerView from '@/features/resume-analyzer/ResumeAnalyzerView';
 
 const createId = (prefix: string) => `${prefix}-${Date.now()}`;
 
@@ -44,6 +46,18 @@ function WorkspaceContent() {
 
   // Workspace Tab & Command Palette State
   const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<WorkspaceTab>('chat');
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const tab = new URLSearchParams(window.location.search).get('tab') as WorkspaceTab | null;
+      if (
+        tab &&
+        ['chat', 'goals', 'agents', 'security', 'mock-interview', 'resume-analyzer'].includes(tab)
+      ) {
+        setActiveWorkspaceTab(tab);
+      }
+    }
+  }, []);
   const [showCmdPalette, setShowCmdPalette] = useState(false);
 
   // Mode State
@@ -304,7 +318,7 @@ function WorkspaceContent() {
     name: 'Developer',
     email: 'developer@cortex.ai',
     role: 'Software Engineer',
-    plan: 'Pro Developer',
+    plan: 'Free Plan',
   });
 
   useEffect(() => {
@@ -314,7 +328,8 @@ function WorkspaceContent() {
           ...prev,
           name: user.name || prev.name,
           email: user.email || prev.email,
-          role: user.role || prev.role
+          role: user.role || prev.role,
+          plan: user.entitlement?.isPro ? 'Pro Member' : 'Free Plan',
         }));
       } else {
         try {
@@ -1066,17 +1081,7 @@ function WorkspaceContent() {
               }}
             />
 
-            <button
-              type="button"
-              onClick={() => setShowSettingsModal(true)}
-              className="hidden sm:flex items-center gap-1.5 pl-1.5 pr-2 py-1 rounded-full bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] transition-colors cursor-pointer"
-              title="Profile & Settings"
-            >
-              <div className="w-6 h-6 rounded-full bg-gradient-to-tr from-violet-600 to-indigo-600 flex items-center justify-center text-[11px] font-bold text-white">
-                {userProfile.name.charAt(0).toUpperCase()}
-              </div>
-              <ChevronDown size={13} className="text-[var(--text-muted)]" />
-            </button>
+            <UserAvatarDropdown variant="workspace" />
           </div>
         </header>
 
@@ -1088,6 +1093,7 @@ function WorkspaceContent() {
             { id: 'agents' as WorkspaceTab, label: 'Multi-Agent', icon: Bot },
             { id: 'security' as WorkspaceTab, label: 'Security', icon: ShieldCheck },
             { id: 'mock-interview' as WorkspaceTab, label: 'AI Mock Interview', icon: Briefcase },
+            { id: 'resume-analyzer' as WorkspaceTab, label: 'AI Resume Analyzer', icon: FileText },
           ].map(tab => {
             const Icon = tab.icon;
             const isActive = activeWorkspaceTab === tab.id;
@@ -1116,6 +1122,8 @@ function WorkspaceContent() {
         {activeWorkspaceTab === 'security' && <SecuritySettingsView />}
 
         {activeWorkspaceTab === 'mock-interview' && <MockInterviewHub />}
+
+        {activeWorkspaceTab === 'resume-analyzer' && <ResumeAnalyzerView />}
 
         {activeWorkspaceTab === 'chat' && (
           <div className="flex-1 flex flex-col min-h-0 relative overflow-hidden">

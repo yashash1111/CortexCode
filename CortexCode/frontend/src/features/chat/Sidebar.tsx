@@ -6,9 +6,10 @@ import { usePathname } from 'next/navigation';
 import {
   Plus, Search, MessageSquare, MoreVertical, Edit2, Trash2, Archive,
   Settings, LogOut, ChevronLeft, ChevronRight, X, Home,
-  Target, Bot, ShieldCheck, Briefcase, Shield, User
+  Target, Bot, ShieldCheck, Briefcase, Shield, User, FileText
 } from 'lucide-react';
 import { useToast } from '@/providers/ToastProvider';
+import { useAuth } from '@/providers/AuthProvider';
 import type { WorkspaceTab } from '@/features/workspace/CommandPalette';
 
 function autoCapitalizeSentences(text: string): string {
@@ -73,6 +74,7 @@ export default function Sidebar({
 }: SidebarProps) {
   const pathname = usePathname();
   const toast = useToast();
+  const { user } = useAuth();
   const [activeMenuId, setActiveMenuId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
@@ -130,9 +132,15 @@ export default function Sidebar({
                   <span className="text-sm font-bold text-[var(--text-primary)] tracking-tight truncate">
                     CortexCode
                   </span>
-                  <span className="text-[10px] font-semibold text-[var(--accent-primary)] px-1.5 py-0.5 bg-[var(--accent-soft)] border border-[var(--accent-border)] rounded-full">
-                    Pro
-                  </span>
+                  {user?.entitlement?.isPro ? (
+                    <span className="text-[10px] font-bold text-emerald-400 px-1.5 py-0.5 bg-emerald-500/15 border border-emerald-500/30 rounded-full">
+                      PRO
+                    </span>
+                  ) : (
+                    <span className="text-[10px] font-semibold text-[var(--text-muted)] px-1.5 py-0.5 bg-[var(--bg-secondary)] border border-[var(--border-default)] rounded-full">
+                      Free
+                    </span>
+                  )}
                 </div>
               )}
             </Link>
@@ -217,6 +225,7 @@ export default function Sidebar({
                     { id: 'agents' as WorkspaceTab, label: 'Multi-Agent', icon: Bot },
                     { id: 'security' as WorkspaceTab, label: 'Security', icon: ShieldCheck },
                     { id: 'mock-interview' as WorkspaceTab, label: 'AI Mock Interview', icon: Briefcase },
+                    { id: 'resume-analyzer' as WorkspaceTab, label: 'AI Resume Analyzer', icon: FileText },
                   ].map((item) => {
                     const Icon = item.icon;
                     const active = activeWorkspaceTab === item.id;

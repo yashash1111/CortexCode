@@ -1,0 +1,248 @@
+import { Request, Response } from 'express';
+import { z } from 'zod';
+import { AdminDashboardService } from '../services/adminDashboard.service';
+import { AdminManagementService } from '../services/adminManagement.service';
+import { AdminOtpService } from '../services/adminOtp.service';
+import { GRANULAR_ADMIN_PERMISSIONS } from '../services/adminHierarchy';
+
+const inviteSchema = z.object({
+  email: z.string().email(),
+  name: z.string().min(2).max(100),
+  title: z.string().max(100).optional(),
+  permissions: z.array(z.string()).min(1),
+  currentPassword: z.string().min(1),
+  otpCode: z.string().regex(/^\d{6}$/, '6-digit OTP is required.'),
+});
+
+const activateSchema = z.object({
+  token: z.string().min(16),
+  password: z.string().min(10, 'Password must be at least 10 characters.'),
+});
+
+export class AdminControlController {
+  static async getMe(req: Request, res: Response) {
+    const ctx = req.adminContext!;
+    return res.json({
+      success: true,
+      data: {
+        userId: ctx.userId,
+        email: ctx.email,
+        name: ctx.name,
+        level: ctx.level,
+        isMainSuperAdmin: ctx.isMainSuperAdmin,
+        permissions: Array.from(ctx.permissions),
+        availablePermissions: GRANULAR_ADMIN_PERMISSIONS,
+      },
+    });
+  }
+
+  static async requestOtp(req: Request, res: Response) {
+    try {
+      const ctx = req.adminContext!;
+      const purpose = String(req.body?.purpose || 'create_secondary_admin');
+      const result = await AdminOtpService.requestOtp({
+        userId: ctx.userId,
+        email: ctx.email,
+        purpose,
+      });
+      return res.json({ success: true, data: result });
+    } catch (err: any) {
+      const status = typeof err?.status === 'number' ? err.status : 500;
+      return res.status(status).json({ success: false, error: { message: err?.message || 'OTP request failed.' } });
+    }
+  }
+
+  static async getOverview(_req: Request, res: Response) {
+    try {
+      const data = await AdminDashboardService.getOverviewMetrics();
+      return res.json({ success: true, data });
+    } catch {
+      return res.status(500).json({ success: false, error: { message: 'Failed to load admin overview.' } });
+    }
+  }
+
+  static async listUsers(req: Request, res: Response) {
+    try {
+      const data = await AdminDashboardService.listUsers({
+        search: req.query.search ? String(req.query.search) : undefined,
+        tier: (req.query.tier as 'all' | 'free' | 'pro') || 'all',
+        status: (req.query.status as 'all' | 'active' | 'suspended') || 'all',
+        page: req.query.page ? Number(req.query.page) : 1,
+        limit: req.query.limit ? Number(req.query.limit) : 20,
+      });
+      return res.json({ success: true, data });
+    } catch {
+      return res.status(500).json({ success: false, error: { message: 'Failed to list users.' } });
+    }
+  }
+
+  static async getUserDetail(req: Request, res: Response) {
+    try {
+      const user = await AdminDashboardService.getUserDetail(req.params.userId);
+      if (!user) {
+        return res.status(404).json({ success: false, error: { message: 'User not found.' } });
+      }
+      return res.json({ success: true, data: user });
+    } catch {
+      return res.status(500).json({ success: false, error: { message: 'Failed to load user detail.' } });
+    }
+  }
+
+  static async setUserStatus(req: Request, res: Response) {
+    try {
+      const status = req.body?.status === 'suspended' ? 'suspended' : 'active';
+      await AdminDashboardService.setUserStatus(
+        req.adminContext!,
+        req.params.userId,
+        status,
+        req.body?.reason,
+        req.ip
+      );
+      return res.json({ success: true });
+    } catch (err: any) {
+      const status = typeof err?.status === 'number' ? err.status : 500;
+      return res.status(status).json({ success: false, error: { message: err?.message || 'Failed to update user.' } });
+    }
+  }
+
+  static async revokeUserSessions(req: Request, res: Response) {
+    try {
+      await AdminDashboardService.revokeTargetUserSessions(req.adminContext!, req.params.userId, req.ip);
+      return res.json({ success: true });
+    } catch (err: any) {
+      const status = typeof err?.status === 'number' ? err.status : 500;
+      return res.status(status).json({ success: false, error: { message: err?.message || 'Failed to revoke sessions.' } });
+    }
+  }
+
+  static async getLiveSessions(_req: Request, res: Response) {
+    try {
+      const data = await AdminDashboardService.getLivePresenceAndSessions();
+      return res.json({ success: true, data });
+    } catch {
+      return res.status(500).json({ success: false, error: { message: 'Failed to load live sessions.' } });
+    }
+  }
+
+  static async getSubscriptions(_req: Request, res: Response) {
+    try {
+      const data = await AdminDashboardService.getSubscriptionsAndPayments();
+      return res.json({ success: true, data });
+    } catch {
+      return res.status(500).json({ success: false, error: { message: 'Failed to load subscriptions.' } });
+    }
+  }
+
+  static async getMonitoring(_req: Request, res: Response) {
+    try {
+      const data = await AdminDashboardService.getPlatformMonitoring();
+      return res.json({ success: true, data });
+    } catch {
+      return res.status(500).json({ success: false, error: { message: 'Failed to load monitoring data.' } });
+    }
+  }
+
+  static async listAuditLogs(req: Request, res: Response) {
+    try {
+      const page = req.query.page ? Number(req.query.page) : 1;
+      const limit = req.query.limit ? Number(req.query.limit) : 30;
+      const data = await AdminDashboardService.listAuditLogs(page, limit);
+      return res.json({ success: true, data });
+    } catch {
+      return res.status(500).json({ success: false, error: { message: 'Failed to load audit logs.' } });
+    }
+  }
+
+  static async listAdmins(_req: Request, res: Response) {
+    try {
+      const data = await AdminManagementService.listAdmins();
+      return res.json({ success: true, data });
+    } catch {
+      return res.status(500).json({ success: false, error: { message: 'Failed to list administrators.' } });
+    }
+  }
+
+  static async inviteSecondaryAdmin(req: Request, res: Response) {
+    try {
+      const parsed = inviteSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ success: false, error: { message: parsed.error.errors[0].message } });
+      }
+      const result = await AdminManagementService.inviteSecondaryAdmin(req.adminContext!, {
+        ...parsed.data,
+        ipAddress: req.ip,
+      });
+      return res.status(201).json({ success: true, data: result });
+    } catch (err: any) {
+      const status = typeof err?.status === 'number' ? err.status : 500;
+      return res.status(status).json({ success: false, error: { message: err?.message || 'Invitation failed.' } });
+    }
+  }
+
+  static async activateInvitation(req: Request, res: Response) {
+    try {
+      const parsed = activateSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ success: false, error: { message: parsed.error.errors[0].message } });
+      }
+      const user = await AdminManagementService.activateInvitation(parsed.data);
+      return res.json({ success: true, data: { user } });
+    } catch (err: any) {
+      const status = typeof err?.status === 'number' ? err.status : 500;
+      return res.status(status).json({ success: false, error: { message: err?.message || 'Activation failed.' } });
+    }
+  }
+
+  static async updateAdminPermissions(req: Request, res: Response) {
+    try {
+      const permissions = Array.isArray(req.body?.permissions) ? req.body.permissions.map(String) : [];
+      await AdminManagementService.updateAdminPermissions(
+        req.adminContext!,
+        req.params.userId,
+        permissions,
+        req.ip
+      );
+      return res.json({ success: true });
+    } catch (err: any) {
+      const status = typeof err?.status === 'number' ? err.status : 500;
+      return res.status(status).json({ success: false, error: { message: err?.message || 'Update failed.' } });
+    }
+  }
+
+  static async setAdminStatus(req: Request, res: Response) {
+    try {
+      const status = req.body?.status;
+      if (status !== 'active' && status !== 'suspended' && status !== 'revoked') {
+        return res.status(400).json({ success: false, error: { message: 'Invalid admin status.' } });
+      }
+      await AdminManagementService.setAdminStatus(req.adminContext!, req.params.userId, status, req.ip);
+      return res.json({ success: true });
+    } catch (err: any) {
+      const status = typeof err?.status === 'number' ? err.status : 500;
+      return res.status(status).json({ success: false, error: { message: err?.message || 'Status update failed.' } });
+    }
+  }
+
+  static async revokeAllSecondarySessions(req: Request, res: Response) {
+    try {
+      await AdminManagementService.revokeAllSecondaryAdminSessions(req.adminContext!, req.ip);
+      return res.json({ success: true });
+    } catch {
+      return res.status(500).json({ success: false, error: { message: 'Failed to revoke secondary sessions.' } });
+    }
+  }
+
+  static async heartbeat(req: Request, res: Response) {
+    try {
+      const userId = req.user!.userId;
+      await AdminDashboardService.recordHeartbeat(
+        userId,
+        req.body?.currentPath ? String(req.body.currentPath) : undefined,
+        req.headers['user-agent']
+      );
+      return res.json({ success: true });
+    } catch {
+      return res.status(500).json({ success: false });
+    }
+  }
+}

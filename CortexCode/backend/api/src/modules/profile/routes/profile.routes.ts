@@ -36,6 +36,11 @@ router.use(authenticate);
 
 router.get('/', ProfileController.getProfile);
 router.patch('/', ProfileController.updateProfile);
+router.patch('/email', ProfileController.updateEmail);
+router.get('/sessions', ProfileController.getSessions);
+router.delete('/sessions/:sessionId', ProfileController.revokeSession);
+router.get('/connected-accounts', ProfileController.getConnectedAccounts);
+router.get('/overview-activity', ProfileController.getComprehensiveActivity);
 
 router.post('/avatar', (req: Request, res: Response, next: NextFunction) => {
   (avatarUpload.single('avatar') as any)(req, res, (err: any) => {

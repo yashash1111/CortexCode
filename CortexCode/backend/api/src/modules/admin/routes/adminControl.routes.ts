@@ -1,0 +1,43 @@
+import { Router } from 'express';
+import { authenticate } from '../../../middleware/auth.middleware';
+import { passwordResetRateLimiter } from '../../../middleware/rateLimit.middleware';
+import {
+  requireAdminContext,
+  requireAdminPermission,
+  requireMainSuperAdmin,
+} from '../services/adminHierarchy';
+import { AdminControlController } from '../controllers/adminControl.controller';
+
+const router = Router();
+
+// Single-use secondary admin activation (token-authenticated)
+router.post('/activate', passwordResetRateLimiter, AdminControlController.activateInvitation);
+
+// Authenticated presence heartbeat for live users tracking
+router.post('/heartbeat', authenticate, AdminControlController.heartbeat);
+
+// All administrative routes below require valid JWT + active AdminContext
+router.use(authenticate, requireAdminContext);
+
+router.get('/me', AdminControlController.getMe);
+router.post('/otp/request', passwordResetRateLimiter, requireMainSuperAdmin, AdminControlController.requestOtp);
+
+router.get('/overview', requireAdminPermission('overview.read'), AdminControlController.getOverview);
+router.get('/users', requireAdminPermission('users.read'), AdminControlController.listUsers);
+router.get('/users/:userId', requireAdminPermission('users.read'), AdminControlController.getUserDetail);
+router.patch('/users/:userId/status', requireAdminPermission('users.manage'), AdminControlController.setUserStatus);
+router.post('/users/:userId/revoke-sessions', requireAdminPermission('sessions.manage'), AdminControlController.revokeUserSessions);
+
+router.get('/live-sessions', requireAdminPermission('sessions.manage'), AdminControlController.getLiveSessions);
+router.get('/subscriptions', requireAdminPermission('subscriptions.read'), AdminControlController.getSubscriptions);
+router.get('/monitoring', requireAdminPermission('monitoring.read'), AdminControlController.getMonitoring);
+router.get('/audit-logs', requireAdminPermission('audit.read'), AdminControlController.listAuditLogs);
+
+// Exclusive Main Super Admin Controls (Secondary Admins strictly blocked)
+router.get('/admins', requireMainSuperAdmin, AdminControlController.listAdmins);
+router.post('/admins/invite', requireMainSuperAdmin, AdminControlController.inviteSecondaryAdmin);
+router.put('/admins/:userId/permissions', requireMainSuperAdmin, AdminControlController.updateAdminPermissions);
+router.patch('/admins/:userId/status', requireMainSuperAdmin, AdminControlController.setAdminStatus);
+router.post('/admins/revoke-all-sessions', requireMainSuperAdmin, AdminControlController.revokeAllSecondarySessions);
+
+export default router;

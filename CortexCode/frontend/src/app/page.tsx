@@ -1,10 +1,13 @@
 'use client';
 
 import BackgroundVideo from "../components/BackgroundVideo";
+import UserAvatarDropdown from "../components/UserAvatarDropdown";
+import { useAuth } from "@/providers/AuthProvider";
 import Link from "next/link";
 import { Sparkles, ArrowRight } from "lucide-react";
 
 export default function Home() {
+  const { user, loading } = useAuth();
 
   return (
     <div className="min-h-screen flex flex-col items-center justify-between relative overflow-hidden text-[#F8FAFC] font-sans px-4 sm:px-6 py-6 sm:py-8">
@@ -24,18 +27,32 @@ export default function Home() {
         </Link>
 
         <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-          <Link
-            href="/login"
-            className="text-xs sm:text-sm font-semibold text-[#F8FAFC] transition-all px-3.5 sm:px-4 py-1.5 sm:py-2 rounded-full bg-[#0F172A]/65 hover:bg-[#1E293B]/85 border border-white/15 backdrop-blur-md whitespace-nowrap"
-          >
-            Sign In
-          </Link>
-          <Link
-            href="/register"
-            className="px-4 sm:px-5 py-1.5 sm:py-2 bg-[#2563EB] hover:bg-[#1D4ED8] text-[#F8FAFC] rounded-full text-xs sm:text-sm font-bold transition-all duration-200 shadow-[0_0_20px_rgba(37,99,235,0.35)] hover:shadow-[0_0_24px_rgba(37,99,235,0.55)] border border-[#38BDF8]/25 whitespace-nowrap"
-          >
-            Get Started
-          </Link>
+          {!loading && user ? (
+            <>
+              <Link
+                href="/workspace"
+                className="text-xs sm:text-sm font-semibold text-[#F8FAFC] transition-all px-3.5 sm:px-4 py-1.5 sm:py-2 rounded-full bg-[#2563EB] hover:bg-[#1D4ED8] border border-[#38BDF8]/25 shadow-sm whitespace-nowrap"
+              >
+                Open Workspace
+              </Link>
+              <UserAvatarDropdown variant="home" />
+            </>
+          ) : (
+            <>
+              <Link
+                href="/login"
+                className="text-xs sm:text-sm font-semibold text-[#F8FAFC] transition-all px-3.5 sm:px-4 py-1.5 sm:py-2 rounded-full bg-[#0F172A]/65 hover:bg-[#1E293B]/85 border border-white/15 backdrop-blur-md whitespace-nowrap"
+              >
+                Sign In
+              </Link>
+              <Link
+                href="/register"
+                className="px-4 sm:px-5 py-1.5 sm:py-2 bg-[#2563EB] hover:bg-[#1D4ED8] text-[#F8FAFC] rounded-full text-xs sm:text-sm font-bold transition-all duration-200 shadow-[0_0_20px_rgba(37,99,235,0.35)] hover:shadow-[0_0_24px_rgba(37,99,235,0.55)] border border-[#38BDF8]/25 whitespace-nowrap"
+              >
+                Get Started
+              </Link>
+            </>
+          )}
         </div>
       </header>
 

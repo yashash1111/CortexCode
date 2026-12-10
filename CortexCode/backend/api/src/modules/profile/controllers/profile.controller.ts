@@ -353,6 +353,63 @@ export class ProfileController {
     }
   }
 
+  static async updateEmail(req: Request, res: Response) {
+    try {
+      const userId = req.user!.userId;
+      const profile = await ProfileService.updateEmail(userId, req.body);
+      return res.json({
+        success: true,
+        message: 'Email updated successfully.',
+        data: { user: profile },
+      });
+    } catch (err: any) {
+      const { status, message } = parseError(err);
+      return res.status(status).json({ success: false, error: { message } });
+    }
+  }
+
+  static async getSessions(req: Request, res: Response) {
+    try {
+      const userId = req.user!.userId;
+      const sessions = await ProfileService.getSessions(userId);
+      return res.json({ success: true, data: { sessions } });
+    } catch {
+      return res.status(500).json({ success: false, error: { message: 'Failed to load sessions.' } });
+    }
+  }
+
+  static async revokeSession(req: Request, res: Response) {
+    try {
+      const userId = req.user!.userId;
+      const sessionId = String(req.params.sessionId || '');
+      await ProfileService.revokeSession(userId, sessionId);
+      return res.json({ success: true, message: 'Session revoked.' });
+    } catch (err: any) {
+      const { status, message } = parseError(err);
+      return res.status(status).json({ success: false, error: { message } });
+    }
+  }
+
+  static async getConnectedAccounts(req: Request, res: Response) {
+    try {
+      const userId = req.user!.userId;
+      const accounts = await ProfileService.getConnectedAccounts(userId);
+      return res.json({ success: true, data: accounts });
+    } catch {
+      return res.status(500).json({ success: false, error: { message: 'Failed to load connected accounts.' } });
+    }
+  }
+
+  static async getComprehensiveActivity(req: Request, res: Response) {
+    try {
+      const userId = req.user!.userId;
+      const activity = await ProfileService.getComprehensiveActivity(userId);
+      return res.json({ success: true, data: activity });
+    } catch {
+      return res.status(500).json({ success: false, error: { message: 'Failed to load module activity.' } });
+    }
+  }
+
   static async deleteAccount(req: Request, res: Response) {
     try {
       const userId = req.user!.userId;

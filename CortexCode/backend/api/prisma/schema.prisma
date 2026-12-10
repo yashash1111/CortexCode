@@ -18,16 +18,24 @@ model User {
   emailVerified Boolean  @default(true)
   passwordHash  String?
   avatarUrl     String?
-  developerRole String?
-  bio           String?  @db.Text
-  location      String?
-  websiteUrl    String?
-  githubUrl     String?
-  linkedinUrl   String?
-  skills        Json?
-  preferences   Json?
-  role          String   @default("USER") // USER | ADMIN
-  createdAt     DateTime @default(now())
+  developerRole     String?
+  bio               String?  @db.Text
+  phone             String?
+  location          String?
+  yearsOfExperience String?
+  websiteUrl        String?
+  portfolioUrl      String?
+  githubUrl         String?
+  linkedinUrl       String?
+  skills            Json?
+  careerInterests   Json?
+  preferences       Json?
+  role               String   @default("USER") // USER | ADMIN | SUPER_ADMIN
+  accountStatus      String   @default("active") // active | suspended
+  suspendedReason    String?
+  mustChangePassword Boolean  @default(false)
+  lastLoginAt        DateTime?
+  createdAt          DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
   githubAccount  GitHubAccount?
@@ -50,6 +58,14 @@ model User {
   usageLogs              UsageLog[]
   evalRuns               EvalRun[]
   mockInterviewSessions  MockInterviewSession[]
+  resumeAnalyses         ResumeAnalysis[]
+  payments               Payment[]
+  subscriptions          Subscription[]
+  entitlement            UserEntitlement?
+  adminRole              AdminRole?
+  adminSessions          AdminSession[]
+  adminInvitationsSent   AdminInvitation[]
+  userPresence           UserPresence?
 }
 
 model RefreshToken {
@@ -987,4 +1003,257 @@ model MockInterviewReport {
   createdAt            DateTime @default(now())
 
   session MockInterviewSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+}
+
+model ResumeAnalysis {
+  id               String    @id @default(uuid())
+  userId           String
+  fileName         String
+  fileSize         Int
+  fileMimeType     String    @default("application/pdf")
+  fileHash         String
+  storagePath      String?
+  status           String    @default("queued") // queued | extracting | ocr_fallback | analyzing | matching_jobs | completed | failed
+  progress         Int       @default(0)
+  stageDetail      String?
+  extractionMethod String?   // pdf_text | ocr_gemini_vision | ocr_pymupdf | failed
+  isScannedPdf     Boolean   @default(false)
+  pageCount        Int       @default(0)
+  extractedText    String?   @db.Text
+  overallScore     Float?
+  atsScore         Float?
+  sectionScores    Json?
+  parsedProfile    Json?
+  analysisResult   Json?
+  error            String?   @db.Text
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+  completedAt      DateTime?
+
+  user       User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  jobMatches ResumeJobMatch[]
+
+  @@index([userId, createdAt])
+  @@index([status])
+  @@index([fileHash])
+}
+
+model ResumeJobMatch {
+  id                 String   @id @default(uuid())
+  resumeAnalysisId   String
+  userId             String
+  title              String
+  company            String
+  companyWebsite     String?
+  location           String?
+  employmentType     String?
+  remote             Boolean  @default(false)
+  salaryRange        String?
+  matchPercentage    Float
+  matchedSkills      Json
+  missingSkills      Json
+  matchReasoning     String   @db.Text
+  descriptionSnippet String   @db.Text
+  applyUrl           String
+  sourceUrl          String
+  sourceName         String
+  postedAt           String?
+  verifiedAt         DateTime @default(now())
+  createdAt          DateTime @default(now())
+
+  resumeAnalysis ResumeAnalysis @relation(fields: [resumeAnalysisId], references: [id], onDelete: Cascade)
+
+  @@index([resumeAnalysisId, matchPercentage])
+  @@index([userId])
+}
+
+model SubscriptionPlan {
+  id                String   @id @default(uuid())
+  code              String   @unique // free | pro_monthly | pro_yearly
+  name              String
+  description       String
+  priceInrPaise     Int
+  currency          String   @default("INR")
+  billingPeriodDays Int      @default(30)
+  features          Json
+  isActive          Boolean  @default(true)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  payments      Payment[]
+  subscriptions Subscription[]
+}
+
+model Payment {
+  id                String    @id @default(uuid())
+  userId            String
+  planId            String
+  razorpayOrderId   String    @unique
+  razorpayPaymentId String?   @unique
+  razorpaySignature String?
+  amount            Int       // in paise
+  currency          String    @default("INR")
+  method            String?   // card | upi | netbanking | wallet
+  status            String    @default("created") // created | pending | authorized | captured | failed | refunded
+  failureReason     String?   @db.Text
+  metadata          Json?
+  capturedAt        DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  user User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  plan SubscriptionPlan @relation(fields: [planId], references: [id])
+
+  @@index([userId, createdAt])
+  @@index([status])
+}
+
+model Subscription {
+  id            String    @id @default(uuid())
+  userId        String
+  planId        String
+  status        String    @default("active") // active | cancelled | expired | pending | refunded
+  startsAt      DateTime  @default(now())
+  expiresAt     DateTime
+  cancelledAt   DateTime?
+  autoRenew     Boolean   @default(false)
+  lastPaymentId String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  user User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  plan SubscriptionPlan @relation(fields: [planId], references: [id])
+
+  @@index([userId, status])
+  @@index([expiresAt])
+}
+
+model UserEntitlement {
+  id          String    @id @default(uuid())
+  userId      String    @unique
+  tier        String    @default("free") // free | pro
+  isPro       Boolean   @default(false)
+  planCode    String    @default("free")
+  activeUntil DateTime?
+  features    Json
+  updatedAt   DateTime  @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model PaymentWebhookEvent {
+  id          String   @id @default(uuid())
+  eventId     String   @unique
+  eventType   String
+  payload     Json
+  processedAt DateTime @default(now())
+
+  @@index([eventType])
+}
+
+model AdminRole {
+  id          String   @id @default(uuid())
+  userId      String   @unique
+  level       String   @default("SECONDARY_ADMIN") // MAIN_SUPER_ADMIN | SECONDARY_ADMIN
+  title       String   @default("Administrator")
+  status      String   @default("active") // active | suspended | revoked
+  createdById String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user        User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  permissions AdminPermission[]
+
+  @@index([level, status])
+}
+
+model AdminPermission {
+  id          String   @id @default(uuid())
+  adminRoleId String
+  permission  String
+  grantedById String?
+  createdAt   DateTime @default(now())
+
+  adminRole AdminRole @relation(fields: [adminRoleId], references: [id], onDelete: Cascade)
+
+  @@unique([adminRoleId, permission])
+}
+
+model AdminInvitation {
+  id          String    @id @default(uuid())
+  email       String
+  name        String
+  title       String    @default("Secondary Admin")
+  permissions Json
+  tokenHash   String    @unique
+  expiresAt   DateTime
+  usedAt      DateTime?
+  invitedById String
+  createdAt   DateTime  @default(now())
+
+  invitedBy User @relation(fields: [invitedById], references: [id], onDelete: Cascade)
+
+  @@index([email])
+  @@index([expiresAt])
+}
+
+model AdminSession {
+  id           String    @id @default(uuid())
+  userId       String
+  tokenHash    String    @unique
+  deviceInfo   String?
+  ipAddress    String?
+  lastActiveAt DateTime  @default(now())
+  expiresAt    DateTime
+  revokedAt    DateTime?
+  createdAt    DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
+}
+
+model AdminOTPVerification {
+  id          String    @id @default(uuid())
+  userId      String
+  purpose     String
+  codeHash    String
+  attempts    Int       @default(0)
+  maxAttempts Int       @default(5)
+  expiresAt   DateTime
+  usedAt      DateTime?
+  createdAt   DateTime  @default(now())
+
+  @@index([userId, purpose, createdAt])
+}
+
+model AdminAuditLog {
+  id         String   @id @default(uuid())
+  actorId    String
+  actorEmail String
+  actorLevel String
+  action     String
+  targetType String
+  targetId   String?
+  outcome    String   @default("success") // success | failure
+  ipAddress  String?
+  metadata   Json?
+  createdAt  DateTime @default(now())
+
+  @@index([actorId, createdAt])
+  @@index([action, createdAt])
+}
+
+model UserPresence {
+  id              String   @id @default(uuid())
+  userId          String   @unique
+  status          String   @default("online") // online | offline
+  lastHeartbeatAt DateTime @default(now())
+  currentPath     String?
+  deviceInfo      String?
+  updatedAt       DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([status, lastHeartbeatAt])
 }

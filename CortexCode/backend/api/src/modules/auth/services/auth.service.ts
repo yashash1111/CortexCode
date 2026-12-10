@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import prisma from '../../../config/prisma';
 import { hashPassword, verifyPassword } from '../../../shared/utils/password';
 import { generateAccessToken, generateRefreshToken, verifyRefreshToken } from '../../../shared/utils/jwt';
+import { isMainSuperAdminEmail } from '../../admin/services/adminHierarchy';
 
 function hashRefreshToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
@@ -12,6 +13,10 @@ export class AuthService {
 
   static async register(data: { name: string; email: string; password: string }) {
     const normalizedEmail = data.email.trim().toLowerCase();
+
+    if (isMainSuperAdminEmail(normalizedEmail)) {
+      throw new Error('This email is reserved for system administration and must be bootstrapped on the server.');
+    }
 
     const existingUser = await prisma.user.findUnique({ where: { email: normalizedEmail } });
     if (existingUser) {
@@ -52,10 +57,19 @@ export class AuthService {
       throw new Error('Invalid email or password.');
     }
 
+    if (user.accountStatus === 'suspended') {
+      throw new Error('Your account has been suspended. Contact support for assistance.');
+    }
+
     const isValidPassword = await verifyPassword(data.password, user.passwordHash);
     if (!isValidPassword) {
       throw new Error('Invalid email or password.');
     }
+
+    await prisma.user.update({
+      where: { id: user.id },
+      data: { lastLoginAt: new Date() },
+    }).catch(() => {});
 
     const accessToken = generateAccessToken(user.id);
     const refreshToken = generateRefreshToken(user.id);

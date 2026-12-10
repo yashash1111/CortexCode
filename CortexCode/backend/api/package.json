@@ -26,6 +26,8 @@
     "mime-types": "^2.1.35",
     "multer": "^2.2.0",
     "nodemailer": "^9.0.5",
+    "pdf-parse": "^1.1.1",
+    "razorpay": "^2.9.8",
     "uuid": "^14.0.1",
     "zod": "^3.22.4"
   },
@@ -39,6 +41,7 @@
     "@types/multer": "^2.2.0",
     "@types/node": "^20.11.20",
     "@types/nodemailer": "^8.0.1",
+    "@types/pdf-parse": "^1.1.5",
     "@types/uuid": "^10.0.0",
     "prisma": "^5.10.0",
     "ts-node-dev": "^2.0.0",

@@ -4,6 +4,7 @@ import type {
   MockInterviewMessage,
   MockInterviewReportData,
   MockInterviewSession,
+  StrictQuestionEvaluation,
 } from './interview.types';
 
 const STORAGE_KEY = 'cortexcode_mock_interviews_v1';
@@ -33,11 +34,8 @@ function upsertSession(session: MockInterviewSession): MockInterviewSession {
   const sessions = readSessions();
   const idx = sessions.findIndex((s) => s.id === session.id);
   const updated = { ...session, updatedAt: new Date().toISOString() };
-  if (idx >= 0) {
-    sessions[idx] = updated;
-  } else {
-    sessions.unshift(updated);
-  }
+  if (idx >= 0) sessions[idx] = updated;
+  else sessions.unshift(updated);
   writeSessions(sessions);
   return updated;
 }
@@ -89,81 +87,74 @@ export async function createInterviewSession(payload: CreateInterviewPayload): P
   return upsertSession(session);
 }
 
-async function callGeminiPrompt(
-  prompt: string,
-  history: Array<{ role: 'user' | 'assistant'; content: string }> = []
-): Promise<string> {
-  const resp = await fetch('/api/chat', {
+async function generateSingleQuestion(session: MockInterviewSession, questionNumber: number) {
+  const previousQuestions = (session.messages || [])
+    .filter((m) => m.role === 'interviewer' && !m.metadata?.evaluation && !m.metadata?.clarification)
+    .map((m) => m.content.slice(0, 200));
+
+  const resp = await fetch('/api/mock-interviews/question', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      message: prompt,
-      history,
-      mode: 'chat',
-      stream: false,
+      role: session.role,
+      experienceLevel: session.experienceLevel,
+      difficulty: session.currentDifficulty || session.difficulty,
+      interviewType: session.interviewType,
+      preferredLanguage: session.preferredLanguage,
+      questionNumber,
+      questionLimit: session.questionLimit,
+      skills: session.skills || [],
+      topics: session.topics || [],
+      previousQuestions,
     }),
   });
-  const json = await resp.json().catch(() => ({}));
-  if (!resp.ok || !json?.success || !json?.data?.content) {
-    throw new Error(json?.error?.message || `AI service error (HTTP ${resp.status})`);
-  }
-  return String(json.data.content);
-}
 
-function buildInterviewerSystemContext(session: MockInterviewSession): string {
-  const skills = session.skills?.length ? session.skills.join(', ') : 'General Software Engineering';
-  const topics = session.topics?.length ? session.topics.join(', ') : session.interviewType;
-  return [
-    `You are an expert, supportive, and sharp senior technical interviewer conducting a real-time ${session.interviewType} mock interview.`,
-    `Target Role: ${session.role}`,
-    `Experience Level: ${session.experienceLevel}`,
-    `Difficulty: ${session.currentDifficulty || session.difficulty}`,
-    `Preferred Language: ${session.preferredLanguage || 'Any'}`,
-    `Key Skills: ${skills}`,
-    `Focus Topics: ${topics}`,
-    session.jobDescription ? `Job Description Context: ${session.jobDescription}` : '',
-    session.projectInfo ? `Candidate Project Context: ${session.projectInfo}` : '',
-    `Question Budget: ${session.questionLimit} questions total.`,
-    `Keep your responses well-structured, concise, and realistic like a live top-tech interview.`,
-  ]
-    .filter(Boolean)
-    .join('\n');
+  const json = await resp.json().catch(() => ({}));
+  if (!resp.ok || !json?.success || !json?.data?.questionText) {
+    throw new Error(json?.error?.message || `Question generation failed (HTTP ${resp.status})`);
+  }
+
+  return json.data as {
+    questionText: string;
+    topic: string;
+    isCodingQuestion: boolean;
+    expectedLanguage: string;
+    rubric: Record<string, unknown>;
+    referenceAnswer: string;
+    testCases: Array<{ name: string; inputExpr: string; expectedOutput: string }>;
+  };
 }
 
 export async function startInterviewSession(id: string): Promise<MockInterviewSession> {
   const session = await getInterviewSession(id);
-  const systemCtx = buildInterviewerSystemContext(session);
-  const firstTopic = session.topics?.[0] || session.skills?.[0] || session.interviewType;
-
-  let openingContent = '';
-  try {
-    openingContent = await callGeminiPrompt(
-      `${systemCtx}\n\nStart the interview now. Greet the candidate briefly by acknowledging their target role (${session.role}, ${session.experienceLevel}), set a welcoming tone in 1-2 sentences, and immediately ask Question 1 of ${session.questionLimit} focused on "${firstTopic}". Format cleanly without excessive markdown clutter.`
-    );
-  } catch {
-    openingContent = `Welcome to your **${session.role}** (${session.interviewType}) mock interview! I'll be assessing your problem-solving, technical depth, and communication across ${session.questionLimit} questions.\n\n**Question 1 (${firstTopic}):**\nLet's start with a foundational scenario for a ${session.experienceLevel} ${session.role}: Can you walk me through a challenging technical problem you solved recently, how you evaluated trade-offs, and what you would improve today?`;
-  }
+  const q1 = await generateSingleQuestion(session, 1);
 
   const firstMsg: MockInterviewMessage = {
     id: `msg-${Date.now()}`,
     sessionId: session.id,
     role: 'interviewer',
-    content: openingContent,
+    content: q1.questionText,
     questionNumber: 1,
-    topic: firstTopic,
+    topic: q1.topic,
+    metadata: {
+      isQuestion: true,
+      isCodingQuestion: q1.isCodingQuestion,
+      expectedLanguage: q1.expectedLanguage,
+      rubric: q1.rubric,
+      referenceAnswer: q1.referenceAnswer,
+      testCases: q1.testCases,
+    },
     createdAt: new Date().toISOString(),
   };
 
-  const updated: MockInterviewSession = {
+  return upsertSession({
     ...session,
     status: 'in_progress',
     startedAt: session.startedAt || new Date().toISOString(),
     questionsAsked: 1,
-    currentTopic: firstTopic,
+    currentTopic: q1.topic,
     messages: [firstMsg],
-  };
-
-  return upsertSession(updated);
+  });
 }
 
 export async function resumeInterviewSession(id: string): Promise<MockInterviewSession> {
@@ -174,91 +165,78 @@ export async function resumeInterviewSession(id: string): Promise<MockInterviewS
   return upsertSession({ ...session, status: session.status === 'paused' ? 'in_progress' : session.status });
 }
 
-export async function skipInterviewQuestion(id: string): Promise<{
+export async function advanceToNextQuestion(id: string): Promise<{
   session: MockInterviewSession;
   message: MockInterviewMessage;
 }> {
   const session = await getInterviewSession(id);
-  const nextQ = Math.min((session.questionsAsked || 1) + 1, session.questionLimit);
-  const topicPool = [...(session.topics || []), ...(session.skills || []), session.interviewType];
-  const nextTopic = topicPool[(nextQ - 1) % Math.max(topicPool.length, 1)] || session.interviewType;
-  const systemCtx = buildInterviewerSystemContext(session);
-
-  let questionText = '';
-  try {
-    questionText = await callGeminiPrompt(
-      `${systemCtx}\n\nThe candidate chose to skip the previous question. Acknowledge briefly in one sentence and ask Question ${nextQ} of ${session.questionLimit} on a different topic: "${nextTopic}".`
-    );
-  } catch {
-    questionText = `No problem, let's move forward.\n\n**Question ${nextQ} (${nextTopic}):**\nHow would you design and test a reliable solution involving ${nextTopic} for a production ${session.role} system?`;
+  const nextQ = (session.questionsAsked || 0) + 1;
+  if (nextQ > session.questionLimit) {
+    throw new Error('All questions for this interview have already been asked.');
   }
 
+  const nextData = await generateSingleQuestion(session, nextQ);
   const aiMsg: MockInterviewMessage = {
     id: `msg-${Date.now()}`,
     sessionId: session.id,
     role: 'interviewer',
-    content: questionText,
+    content: nextData.questionText,
     questionNumber: nextQ,
-    topic: nextTopic,
+    topic: nextData.topic,
+    metadata: {
+      isQuestion: true,
+      isCodingQuestion: nextData.isCodingQuestion,
+      expectedLanguage: nextData.expectedLanguage,
+      rubric: nextData.rubric,
+      referenceAnswer: nextData.referenceAnswer,
+      testCases: nextData.testCases,
+    },
     createdAt: new Date().toISOString(),
   };
 
   const updated = upsertSession({
     ...session,
     questionsAsked: nextQ,
-    currentTopic: nextTopic,
+    currentTopic: nextData.topic,
     messages: [...(session.messages || []), aiMsg],
   });
 
   return { session: updated, message: aiMsg };
 }
 
-export interface StreamAnswerCallbacks {
-  onActivity?: (data: { stage: string; detail: string }) => void;
-  onStart?: (data: { sessionId: string; currentDifficulty?: string; questionsAsked?: number }) => void;
-  onToken: (token: string) => void;
-  onComplete: (data: {
-    session: MockInterviewSession;
-    message: MockInterviewMessage;
-    candidateMessage: MockInterviewMessage;
-  }) => void;
-  onError: (message: string) => void;
+export async function skipInterviewQuestion(id: string): Promise<{
+  session: MockInterviewSession;
+  message: MockInterviewMessage;
+}> {
+  return advanceToNextQuestion(id);
 }
 
-function estimateAnswerEvaluation(
-  session: MockInterviewSession,
-  answerText: string,
-  code?: string
-): MockInterviewEvaluation {
-  const wordCount = answerText.trim().split(/\s+/).filter(Boolean).length;
-  const hasCode = Boolean(code && code.trim().length > 15);
-  const base = Math.min(95, Math.max(58, 62 + Math.floor(wordCount * 0.45) + (hasCode ? 12 : 0)));
-  return {
-    id: `eval-${Date.now()}`,
-    sessionId: session.id,
-    questionNumber: session.questionsAsked || 1,
-    correctnessScore: Math.min(98, base + 2),
-    communicationScore: Math.min(96, Math.max(60, 65 + Math.floor(wordCount * 0.35))),
-    problemSolvingScore: Math.min(98, base + (hasCode ? 4 : 0)),
-    completenessScore: Math.min(95, Math.max(55, base - 2)),
-    feedback:
-      wordCount < 12
-        ? 'Brief response — consider elaborating on edge cases, complexity, and trade-offs.'
-        : 'Clear structured response addressing the core concepts.',
-    createdAt: new Date().toISOString(),
-  };
-}
-
-export async function streamInterviewAnswer(
+export async function submitAndEvaluateAnswer(
   sessionId: string,
-  payload: { answer: string; code?: string; language?: string; action?: 'answer' | 'clarification' },
-  callbacks: StreamAnswerCallbacks,
-  signal?: AbortSignal
-) {
+  payload: { answer: string; code?: string; language?: string; action: 'answer' | 'clarification' }
+): Promise<{
+  session: MockInterviewSession;
+  candidateMessage: MockInterviewMessage;
+  message: MockInterviewMessage;
+  isEvaluation: boolean;
+}> {
   const session = await getInterviewSession(sessionId);
-  const action = payload.action || 'answer';
+  const currentQNum = session.questionsAsked || 1;
+
+  // Prevent duplicate grading on the same question
+  if (
+    payload.action === 'answer' &&
+    (session.evaluations || []).some((e) => e.questionNumber === currentQNum)
+  ) {
+    throw new Error(`Question ${currentQNum} has already been evaluated. Advance to the next question.`);
+  }
+
+  const activeQuestionMsg = [...(session.messages || [])]
+    .reverse()
+    .find((m) => m.role === 'interviewer' && m.metadata?.isQuestion);
+
   const displayContent = payload.code
-    ? `${payload.answer}\n\n\`\`\`${payload.language || 'code'}\n${payload.code}\n\`\`\``
+    ? `${payload.answer}\n\n\`\`\`${payload.language || 'javascript'}\n${payload.code}\n\`\`\``
     : payload.answer;
 
   const candidateMessage: MockInterviewMessage = {
@@ -266,196 +244,89 @@ export async function streamInterviewAnswer(
     sessionId: session.id,
     role: 'candidate',
     content: displayContent,
-    questionNumber: session.questionsAsked,
+    questionNumber: currentQNum,
     topic: session.currentTopic,
     createdAt: new Date().toISOString(),
   };
 
-  const isLastQuestion = action === 'answer' && session.questionsAsked >= session.questionLimit;
-  const nextQ = action === 'clarification' ? session.questionsAsked : Math.min(session.questionsAsked + 1, session.questionLimit);
-  const topicPool = [...(session.topics || []), ...(session.skills || []), session.interviewType];
-  const nextTopic =
-    action === 'clarification'
-      ? session.currentTopic || session.interviewType
-      : topicPool[(nextQ - 1) % Math.max(topicPool.length, 1)] || session.interviewType;
-
-  callbacks.onActivity?.({
-    stage: 'evaluating',
-    detail: action === 'clarification' ? 'Preparing clarification...' : 'Evaluating your answer & adapting next question...',
+  const resp = await fetch('/api/mock-interviews/evaluate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      role: session.role,
+      experienceLevel: session.experienceLevel,
+      difficulty: session.currentDifficulty || session.difficulty,
+      interviewType: session.interviewType,
+      questionText: activeQuestionMsg?.content || '',
+      rubric: activeQuestionMsg?.metadata?.rubric || {},
+      referenceAnswer: activeQuestionMsg?.metadata?.referenceAnswer || '',
+      testCases: activeQuestionMsg?.metadata?.testCases || [],
+      answer: payload.answer,
+      code: payload.code,
+      language: payload.language || (activeQuestionMsg?.metadata?.expectedLanguage as string) || session.preferredLanguage,
+      action: payload.action,
+    }),
   });
 
-  const history = (session.messages || []).slice(-10).map((m) => ({
-    role: (m.role === 'candidate' ? 'user' : 'assistant') as 'user' | 'assistant',
-    content: m.content,
-  }));
-
-  const systemCtx = buildInterviewerSystemContext(session);
-  const instruction =
-    action === 'clarification'
-      ? `${systemCtx}\n\nThe candidate asked for clarification on Question ${session.questionsAsked}: "${displayContent}". Answer their clarification clearly and concisely without revealing the solution, and invite them to continue.`
-      : isLastQuestion
-        ? `${systemCtx}\n\nThe candidate submitted their final answer for Question ${session.questionsAsked} of ${session.questionLimit}:\n${displayContent}\n\nProvide brief, specific feedback on their answer (strengths and any missed edge cases), and conclude the interview warmly by letting them know they can click "Finish & Evaluate" to view their full AI performance report.`
-        : `${systemCtx}\n\nThe candidate answered Question ${session.questionsAsked} of ${session.questionLimit}:\n${displayContent}\n\n1) Give concise, constructive feedback on their answer (2-3 sentences).\n2) Immediately ask Question ${nextQ} of ${session.questionLimit} on "${nextTopic}", adapting difficulty based on their answer quality.`;
-
-  callbacks.onStart?.({
-    sessionId: session.id,
-    currentDifficulty: session.currentDifficulty || session.difficulty,
-    questionsAsked: nextQ,
-  });
-
-  let fullAiText = '';
-
-  try {
-    const resp = await fetch('/api/chat', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        message: instruction,
-        history,
-        mode: 'chat',
-        stream: true,
-      }),
-      signal,
-    });
-
-    if (!resp.ok || !resp.body) {
-      throw new Error(`HTTP ${resp.status}`);
-    }
-
-    const reader = resp.body.getReader();
-    const decoder = new TextDecoder('utf-8');
-    let buffer = '';
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-
-      const chunks = buffer.split('\n\n');
-      buffer = chunks.pop() || '';
-
-      for (const chunk of chunks) {
-        const lines = chunk.split('\n');
-        for (const line of lines) {
-          if (!line.startsWith('data:')) continue;
-          const raw = line.slice(5).trim();
-          if (!raw || raw === '[DONE]') continue;
-          try {
-            const parsed = JSON.parse(raw);
-            const token = parsed.content || parsed.token || parsed.delta || '';
-            if (token) {
-              fullAiText += token;
-              callbacks.onToken(token);
-            }
-          } catch {
-            // ignore non-JSON SSE keepalive
-          }
-        }
-      }
-    }
-  } catch (err: unknown) {
-    if ((err as { name?: string })?.name === 'AbortError') {
-      callbacks.onError('Generation stopped by candidate.');
-      return;
-    }
-    const fallback =
-      action === 'clarification'
-        ? `Good question! Focus on the core constraints around scalability, correctness, and time/space complexity for **${nextTopic}**. Feel free to state any assumptions you're making.`
-        : isLastQuestion
-          ? `Thank you for walking through that solution. You covered the main trade-offs clearly. That wraps up all ${session.questionLimit} questions — click **Finish & Evaluate** whenever you're ready to generate your detailed report!`
-          : `Solid reasoning — you highlighted the key concepts well. To push further, consider edge cases and failure modes.\n\n**Question ${nextQ} (${nextTopic}):**\nHow would you optimize or scale a solution for ${nextTopic} under high concurrency?`;
-
-    fullAiText = fallback;
-    callbacks.onToken(fallback);
+  const json = await resp.json().catch(() => ({}));
+  if (!resp.ok || !json?.success || !json?.data) {
+    throw new Error(json?.error?.message || `Evaluation failed (HTTP ${resp.status})`);
   }
 
-  const aiMessage: MockInterviewMessage = {
-    id: `ai-${Date.now() + 1}`,
+  if (json.data.type === 'clarification') {
+    const clarMsg: MockInterviewMessage = {
+      id: `ai-${Date.now() + 1}`,
+      sessionId: session.id,
+      role: 'interviewer',
+      content: String(json.data.clarificationText || ''),
+      questionNumber: currentQNum,
+      topic: session.currentTopic,
+      metadata: { clarification: true },
+      createdAt: new Date().toISOString(),
+    };
+    const updated = upsertSession({
+      ...session,
+      messages: [...(session.messages || []), candidateMessage, clarMsg],
+    });
+    return { session: updated, candidateMessage, message: clarMsg, isEvaluation: false };
+  }
+
+  const strictEval = json.data.evaluation as StrictQuestionEvaluation;
+  const evalMessage: MockInterviewMessage = {
+    id: `eval-msg-${Date.now() + 1}`,
     sessionId: session.id,
     role: 'interviewer',
-    content: fullAiText.trim(),
-    questionNumber: nextQ,
-    topic: nextTopic,
+    content: `Score: ${strictEval.scoreOutOf5.toFixed(1)} / 5.0 — ${strictEval.correctExplanation}`,
+    questionNumber: currentQNum,
+    topic: session.currentTopic,
+    metadata: { evaluation: strictEval },
     createdAt: new Date().toISOString(),
   };
 
-  const nextEvals =
-    action === 'answer'
-      ? [...(session.evaluations || []), estimateAnswerEvaluation(session, payload.answer, payload.code)]
-      : session.evaluations || [];
-
-  const updatedSession = upsertSession({
-    ...session,
-    questionsAsked: nextQ,
-    currentTopic: nextTopic,
-    messages: [...(session.messages || []), candidateMessage, aiMessage],
-    evaluations: nextEvals,
-  });
-
-  callbacks.onComplete({
-    session: updatedSession,
-    message: aiMessage,
-    candidateMessage,
-  });
-}
-
-function buildFallbackReport(session: MockInterviewSession): MockInterviewReportData {
-  const evals = session.evaluations || [];
-  const avg = (arr: number[]) => (arr.length ? Math.round(arr.reduce((a, b) => a + b, 0) / arr.length) : 78);
-  const tech = avg(evals.map((e) => e.correctnessScore));
-  const comm = avg(evals.map((e) => e.communicationScore));
-  const prob = avg(evals.map((e) => e.problemSolvingScore));
-  const overall = Math.round((tech + comm + prob) / 3);
-
-  return {
-    id: `rep-${Date.now()}`,
+  const evalRecord: MockInterviewEvaluation = {
+    id: `eval-${Date.now()}`,
     sessionId: session.id,
-    overallScore: overall,
-    technicalScore: tech,
-    communicationScore: comm,
-    problemSolvingScore: prob,
-    summary: `Completed a ${session.difficulty} ${session.interviewType} mock interview for ${session.role} (${session.questionsAsked}/${session.questionLimit} questions). Demonstrated solid foundational reasoning with opportunities to deepen edge-case analysis and system trade-offs.`,
-    strengths: [
-      `Clear communication tailored to the ${session.role} domain.`,
-      'Structured approach to breaking down technical prompts.',
-      `Consistent engagement across ${session.currentTopic || session.interviewType}.`,
-    ],
-    weaknesses: [
-      'Quantify time/space complexity and production bottlenecks explicitly.',
-      'Walk through failure modes and edge cases before finalizing solutions.',
-    ],
-    recommendations: [
-      `Practice 2–3 timed ${session.interviewType} problems focusing on ${session.skills?.[0] || session.role} edge cases.`,
-      'Use the STAR or Problem → Constraints → Trade-offs → Solution framework in every answer.',
-    ],
-    learningRoadmap: [
-      {
-        phase: 'Week 1: Core Foundations',
-        focus: `Reinforce ${session.skills?.slice(0, 2).join(' & ') || session.interviewType} fundamentals`,
-        actionItems: ['Review core patterns and complexity analysis', 'Practice explaining solutions aloud in under 3 minutes'],
-      },
-      {
-        phase: 'Week 2: Deep Dive & Edge Cases',
-        focus: 'Production trade-offs, testing, and scalability',
-        actionItems: ['Solve 4 medium-hard timed challenges', 'Write test cases covering boundary conditions'],
-      },
-      {
-        phase: 'Week 3: Mock Simulation',
-        focus: `Full ${session.difficulty} interview simulation`,
-        actionItems: ['Complete an advanced mock interview', 'Review feedback against target role expectations'],
-      },
-    ],
-    detailedResults: {
-      perQuestionEvaluations: evals,
-      recommendedNextInterview: {
-        role: session.role,
-        interviewType: session.interviewType === 'Technical' ? 'System Design' : 'Technical',
-        difficulty: session.difficulty === 'Beginner' ? 'Intermediate' : 'Advanced',
-        reason: 'Build on your current momentum with a deeper architectural and edge-case challenge.',
-      },
-    },
+    messageId: evalMessage.id,
+    questionNumber: currentQNum,
+    scoreOutOf5: strictEval.scoreOutOf5,
+    correctnessScore: Math.round(strictEval.breakdown.technicalCorrectness * 20),
+    communicationScore: Math.round(strictEval.breakdown.explanation * 20),
+    problemSolvingScore: Math.round(strictEval.breakdown.reasoning * 20),
+    completenessScore: Math.round(strictEval.breakdown.implementation * 20),
+    feedback: strictEval.correctExplanation,
+    strengths: strictEval.whatGotRight,
+    weaknesses: [...strictEval.whatIsWrong, ...strictEval.whatIsMissing],
+    strictEvaluation: strictEval,
     createdAt: new Date().toISOString(),
   };
+
+  const updated = upsertSession({
+    ...session,
+    messages: [...(session.messages || []), candidateMessage, evalMessage],
+    evaluations: [...(session.evaluations || []), evalRecord],
+  });
+
+  return { session: updated, candidateMessage, message: evalMessage, isEvaluation: true };
 }
 
 export async function finishInterviewSession(id: string): Promise<{
@@ -463,69 +334,59 @@ export async function finishInterviewSession(id: string): Promise<{
   report: MockInterviewReportData;
 }> {
   const session = await getInterviewSession(id);
-  const transcript = (session.messages || [])
-    .map((m) => `${m.role === 'interviewer' ? 'Interviewer' : 'Candidate'}: ${m.content}`)
-    .join('\n\n')
-    .slice(0, 7000);
+  const evals = session.evaluations || [];
+  const avg = (arr: number[]) => (arr.length ? Math.round(arr.reduce((a, b) => a + b, 0) / arr.length) : 0);
 
-  let report: MockInterviewReportData | null = null;
+  const tech = avg(evals.map((e) => e.correctnessScore));
+  const comm = avg(evals.map((e) => e.communicationScore));
+  const prob = avg(evals.map((e) => e.problemSolvingScore));
+  const overall = evals.length ? Math.round((tech + comm + prob) / 3) : 0;
 
-  try {
-    const raw = await callGeminiPrompt(
-      `Analyze this ${session.difficulty} ${session.interviewType} mock interview for a ${session.role} (${session.experienceLevel}) and return ONLY valid JSON (no markdown fences) matching this exact shape:
-{
-  "overallScore": number (0-100),
-  "technicalScore": number (0-100),
-  "communicationScore": number (0-100),
-  "problemSolvingScore": number (0-100),
-  "summary": "2-3 sentence executive summary",
-  "strengths": ["string", "string", "string"],
-  "weaknesses": ["string", "string"],
-  "recommendations": ["string", "string"],
-  "learningRoadmap": [
-    { "phase": "Phase 1: ...", "focus": "...", "actionItems": ["...", "..."] },
-    { "phase": "Phase 2: ...", "focus": "...", "actionItems": ["...", "..."] }
-  ],
-  "recommendedNextInterview": {
-    "role": "${session.role}",
-    "interviewType": "System Design",
-    "difficulty": "Intermediate",
-    "reason": "short reason"
-  }
-}
+  const strengths = Array.from(new Set(evals.flatMap((e) => e.strengths || []))).slice(0, 6);
+  const weaknesses = Array.from(new Set(evals.flatMap((e) => e.weaknesses || []))).slice(0, 6);
 
-Transcript:
-${transcript}`
-    );
-
-    const cleaned = raw.replace(/^```json\s*/i, '').replace(/^```\s*/i, '').replace(/```$/i, '').trim();
-    const parsed = JSON.parse(cleaned);
-    const fallback = buildFallbackReport(session);
-    report = {
-      ...fallback,
-      overallScore: Number(parsed.overallScore) || fallback.overallScore,
-      technicalScore: Number(parsed.technicalScore) || fallback.technicalScore,
-      communicationScore: Number(parsed.communicationScore) || fallback.communicationScore,
-      problemSolvingScore: Number(parsed.problemSolvingScore) || fallback.problemSolvingScore,
-      summary: parsed.summary || fallback.summary,
-      strengths: Array.isArray(parsed.strengths) && parsed.strengths.length ? parsed.strengths : fallback.strengths,
-      weaknesses: Array.isArray(parsed.weaknesses) && parsed.weaknesses.length ? parsed.weaknesses : fallback.weaknesses,
-      recommendations:
-        Array.isArray(parsed.recommendations) && parsed.recommendations.length
-          ? parsed.recommendations
-          : fallback.recommendations,
-      learningRoadmap:
-        Array.isArray(parsed.learningRoadmap) && parsed.learningRoadmap.length
-          ? parsed.learningRoadmap
-          : fallback.learningRoadmap,
-      detailedResults: {
-        ...fallback.detailedResults,
-        recommendedNextInterview: parsed.recommendedNextInterview || fallback.detailedResults.recommendedNextInterview,
+  const report: MockInterviewReportData = {
+    id: `rep-${Date.now()}`,
+    sessionId: session.id,
+    overallScore: overall,
+    technicalScore: tech,
+    communicationScore: comm,
+    problemSolvingScore: prob,
+    summary:
+      evals.length > 0
+        ? `Completed ${evals.length} evaluated question(s) in this ${session.difficulty} ${session.interviewType} interview for ${session.role}. Average rubric score: ${(overall / 20).toFixed(1)} / 5.0 (${overall}%).`
+        : 'Interview ended before any answers were evaluated.',
+    strengths: strengths.length ? strengths : ['No verified technical strengths recorded yet.'],
+    weaknesses: weaknesses.length ? weaknesses : ['No major gaps flagged in evaluated responses.'],
+    recommendations: Array.from(
+      new Set(evals.flatMap((e) => e.strictEvaluation?.suggestionsToImprove || []))
+    ).slice(0, 5),
+    learningRoadmap: [
+      {
+        phase: 'Phase 1: Address Identified Gaps',
+        focus: weaknesses[0] || `Core ${session.interviewType} fundamentals`,
+        actionItems: [
+          'Review each evaluation card and compare your answers against the reference implementations.',
+          'Practice writing edge-case tests before finalizing solutions.',
+        ],
       },
-    };
-  } catch {
-    report = buildFallbackReport(session);
-  }
+      {
+        phase: 'Phase 2: Complexity & Edge Cases',
+        focus: 'Time/space trade-offs and boundary validation',
+        actionItems: ['Analyze Big-O complexity aloud for every coding prompt', 'Test empty, single-element, and large inputs'],
+      },
+    ],
+    detailedResults: {
+      perQuestionEvaluations: evals,
+      recommendedNextInterview: {
+        role: session.role,
+        interviewType: session.interviewType === 'Technical' ? 'DSA and Problem Solving' : 'Technical',
+        difficulty: overall >= 80 ? 'Advanced' : session.difficulty,
+        reason: 'Continue practicing strict rubric-graded rounds to strengthen consistency.',
+      },
+    },
+    createdAt: new Date().toISOString(),
+  };
 
   const completedSession = upsertSession({
     ...session,
@@ -542,8 +403,6 @@ export async function getInterviewReport(id: string): Promise<{
   report: MockInterviewReportData;
 }> {
   const session = await getInterviewSession(id);
-  if (!session.report) {
-    return finishInterviewSession(id);
-  }
+  if (!session.report) return finishInterviewSession(id);
   return { session, report: session.report };
 }
