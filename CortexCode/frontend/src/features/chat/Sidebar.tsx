@@ -206,7 +206,7 @@ export default function Sidebar({
             {/* Primary Workspace Modules */}
             <div className="space-y-0.5">
               <Link
-                href="/"
+                href="/workspace"
                 onClick={() => { if (isMobileOpen) onMobileClose(); }}
                 className={`flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--sidebar-item-hover)] transition-colors ${
                   isCollapsed ? 'justify-center' : ''

@@ -1,28 +1,27 @@
 'use client';
 
 import React, { useEffect, useSyncExternalStore } from 'react';
+import { usePathname, useRouter } from 'next/navigation';
 import { useAuth } from '@/providers/AuthProvider';
 import WorkspaceLoader from '@/features/workspace/WorkspaceLoader';
 
 const emptySubscribe = () => () => {};
 
 export const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { user, setUserProfile } = useAuth();
+  const { user, loading } = useAuth();
+  const router = useRouter();
+  const pathname = usePathname();
   const mounted = useSyncExternalStore(emptySubscribe, () => true, () => false);
 
   useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const stored = localStorage.getItem('cortexcode_user');
-      if (!stored && !user) {
-        // Auto-initialize guest session if unauthenticated so workspace ALWAYS loads
-        const defaultUser = { name: 'Guest Developer', email: 'guest@cortexcode.ai' };
-        setUserProfile(defaultUser);
-      }
+    if (mounted && !loading && !user) {
+      const target = pathname && pathname !== '/' ? `?redirect=${encodeURIComponent(pathname)}` : '';
+      router.replace(`/login${target}`);
     }
-  }, [user, setUserProfile]);
+  }, [mounted, loading, user, pathname, router]);
 
-  if (!mounted) {
-    return <WorkspaceLoader message="Loading CortexCode Workspace..." />;
+  if (!mounted || loading || !user) {
+    return <WorkspaceLoader message="Checking authentication..." />;
   }
 
   return <>{children}</>;

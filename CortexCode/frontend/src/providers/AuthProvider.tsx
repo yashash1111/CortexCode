@@ -39,6 +39,18 @@ interface AuthContextType {
   setUserProfile: (userData: Partial<User>) => void;
 }
 
+const SESSION_ACTIVE_KEY = 'cortexcode_session_active';
+
+function clearStoredSession() {
+  if (typeof window === 'undefined') return;
+  try {
+    sessionStorage.removeItem(SESSION_ACTIVE_KEY);
+    localStorage.removeItem('cortexcode_user');
+    localStorage.removeItem('accessToken');
+    localStorage.removeItem('refreshToken');
+  } catch { /* ignore */ }
+}
+
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -46,31 +58,43 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [loading, setLoading] = useState<boolean>(true);
   const router = useRouter();
 
-  // Load local user on mount (prevents SSR hydration mismatch)
+  // Load local user on mount ONLY if this browser tab session is already active
   useEffect(() => {
     queueMicrotask(() => {
       try {
-        const stored = localStorage.getItem('cortexcode_user');
-        if (stored) {
-          setUser(JSON.parse(stored));
+        if (sessionStorage.getItem(SESSION_ACTIVE_KEY) === '1') {
+          const stored = localStorage.getItem('cortexcode_user');
+          if (stored) {
+            setUser(JSON.parse(stored));
+          }
         }
       } catch { /* ignore */ }
     });
   }, []);
 
-  // Verify existing session on application startup with 2.5s timeout safeguard
+  // Verify existing session on application startup; require fresh login on a restarted session
   const checkAuth = useCallback(async () => {
+    if (typeof window !== 'undefined' && sessionStorage.getItem(SESSION_ACTIVE_KEY) !== '1') {
+      clearStoredSession();
+      setUser(null);
+      setLoading(false);
+      void apiClient.post('/api/auth/logout').catch(() => {});
+      void signOutFirebase().catch(() => {});
+      return;
+    }
+
     try {
       const response = await apiClient.get('/api/auth/me', { timeout: 1800 });
       if (response.data?.success && response.data?.data?.user) {
         const currentUser = response.data.data.user;
         setUser(currentUser);
         if (typeof window !== 'undefined') {
+          sessionStorage.setItem(SESSION_ACTIVE_KEY, '1');
           localStorage.setItem('cortexcode_user', JSON.stringify(currentUser));
         }
       }
     } catch {
-      if (typeof window !== 'undefined') {
+      if (typeof window !== 'undefined' && sessionStorage.getItem(SESSION_ACTIVE_KEY) === '1') {
         const stored = localStorage.getItem('cortexcode_user');
         if (stored) {
           try {
@@ -92,6 +116,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   useEffect(() => {
     queueMicrotask(() => {
       void checkAuth();
+      if (typeof window !== 'undefined' && sessionStorage.getItem(SESSION_ACTIVE_KEY) !== '1') {
+        return;
+      }
       fetch('/api/billing/status', { cache: 'no-store' })
         .then((r) => (r.ok ? r.json() : null))
         .then((json) => {
@@ -121,6 +148,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const authenticatedUser = response.data.data.user || { name: email.split('@')[0], email };
         setUser(authenticatedUser);
         if (typeof window !== 'undefined') {
+          sessionStorage.setItem(SESSION_ACTIVE_KEY, '1');
           localStorage.setItem('cortexcode_user', JSON.stringify(authenticatedUser));
           localStorage.setItem('cortexcode_start_new_chat', '1');
         }
@@ -140,6 +168,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const registeredUser = response.data.data.user || { name, email };
         setUser(registeredUser);
         if (typeof window !== 'undefined') {
+          sessionStorage.setItem(SESSION_ACTIVE_KEY, '1');
           localStorage.setItem('cortexcode_user', JSON.stringify(registeredUser));
         }
       } else {
@@ -159,11 +188,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       ]);
     } finally {
       setUser(null);
-      if (typeof window !== 'undefined') {
-        localStorage.removeItem('cortexcode_user');
-      }
+      clearStoredSession();
       setLoading(false);
-      router.push('/login');
+      router.replace('/login');
     }
   };
 
@@ -171,6 +198,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setUser(prev => {
       const updated = prev ? { ...prev, ...userData } : (userData as User);
       if (typeof window !== 'undefined') {
+        sessionStorage.setItem(SESSION_ACTIVE_KEY, '1');
         localStorage.setItem('cortexcode_user', JSON.stringify(updated));
       }
       return updated;

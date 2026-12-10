@@ -32,7 +32,7 @@ export function DashboardShell({
   const sidebarContent = (
     <div className="flex flex-col h-full">
       <div className="h-14 px-4 flex items-center justify-between border-b border-[var(--sidebar-border)]">
-        <Link href="/" className="flex items-center gap-2.5 group">
+        <Link href="/workspace" className="flex items-center gap-2.5 group">
           <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-violet-600 to-indigo-600 p-[1px] shadow-md shadow-violet-600/20">
             <img
               src="/logo.jpg"

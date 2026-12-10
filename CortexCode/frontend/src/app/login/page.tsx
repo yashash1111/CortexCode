@@ -21,9 +21,15 @@ function LoginContent() {
   const [loading, setLoading] = useState(false);
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { login, setUserProfile } = useAuth();
+  const { user, loading: authLoading, login, setUserProfile } = useAuth();
 
   const redirectTarget = searchParams.get('redirect') || '/workspace';
+
+  useEffect(() => {
+    if (!authLoading && user) {
+      router.replace(redirectTarget);
+    }
+  }, [authLoading, user, redirectTarget, router]);
 
   useEffect(() => {
     let active = true;
@@ -62,7 +68,7 @@ function LoginContent() {
         }
       })();
       localStorage.setItem('cortexcode_start_new_chat', '1');
-      router.push(redirectTarget);
+      router.replace(redirectTarget);
     });
 
     return () => { active = false; };
@@ -75,7 +81,7 @@ function LoginContent() {
 
     try {
       await login(email, password);
-      router.push(redirectTarget);
+      router.replace(redirectTarget);
     } catch (err: unknown) {
       const apiErr = err as { response?: { data?: { error?: string | { message?: string } } }; message?: string };
       let msg = 'Invalid email or password.';
@@ -127,7 +133,7 @@ function LoginContent() {
       })();
 
       localStorage.setItem('cortexcode_start_new_chat', '1');
-      router.push(redirectTarget);
+      router.replace(redirectTarget);
     } catch (err: unknown) {
       const firebaseErr = err as { code?: string; message?: string };
       const msg = firebaseErr?.message || 'Google sign-in was cancelled.';
@@ -171,7 +177,7 @@ function LoginContent() {
       })();
 
       localStorage.setItem('cortexcode_start_new_chat', '1');
-      router.push(redirectTarget);
+      router.replace(redirectTarget);
     } catch (err: unknown) {
       const firebaseErr = err as { code?: string; message?: string };
       const msg = firebaseErr?.message || 'GitHub sign-in was cancelled.';
@@ -188,7 +194,7 @@ function LoginContent() {
     setError('');
 
     const guestUser = { name: 'Guest Developer', email: 'guest@cortexcode.ai' };
-    localStorage.setItem('cortexcode_user', JSON.stringify(guestUser));
+    setUserProfile(guestUser);
     localStorage.setItem('accessToken', 'demo_guest_access_token');
     localStorage.setItem('refreshToken', 'demo_guest_refresh_token');
 
@@ -201,7 +207,7 @@ function LoginContent() {
     } catch { /* ignore */ }
 
     localStorage.setItem('cortexcode_start_new_chat', '1');
-    router.push('/workspace');
+    router.replace('/workspace');
     setLoading(false);
   };
 

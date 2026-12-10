@@ -24,7 +24,13 @@ export default function RegisterPage() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const router = useRouter();
-  const { register, setUserProfile } = useAuth();
+  const { user, loading: authLoading, register, setUserProfile } = useAuth();
+
+  useEffect(() => {
+    if (!authLoading && user) {
+      router.replace('/workspace');
+    }
+  }, [authLoading, user, router]);
 
   useEffect(() => {
     let active = true;
@@ -48,7 +54,7 @@ export default function RegisterPage() {
         }
       } catch { /* ignore fallback */ }
       localStorage.setItem('cortexcode_start_new_chat', '1');
-      router.push('/workspace');
+      router.replace('/workspace');
     });
     return () => { active = false; };
   }, [router, setUserProfile]);
@@ -172,7 +178,7 @@ export default function RegisterPage() {
       } catch { /* ignore fallback */ }
 
       localStorage.setItem('cortexcode_start_new_chat', '1');
-      router.push('/workspace');
+      router.replace('/workspace');
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Google registration was cancelled.';
       setError(msg);
@@ -212,7 +218,7 @@ export default function RegisterPage() {
       } catch { /* ignore fallback */ }
 
       localStorage.setItem('cortexcode_start_new_chat', '1');
-      router.push('/workspace');
+      router.replace('/workspace');
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'GitHub registration was cancelled.';
       setError(msg);

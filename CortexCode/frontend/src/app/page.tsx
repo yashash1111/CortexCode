@@ -1,13 +1,27 @@
 'use client';
 
+import { useEffect } from "react";
+import { useRouter } from "next/navigation";
 import BackgroundVideo from "../components/BackgroundVideo";
 import UserAvatarDropdown from "../components/UserAvatarDropdown";
+import WorkspaceLoader from "@/features/workspace/WorkspaceLoader";
 import { useAuth } from "@/providers/AuthProvider";
 import Link from "next/link";
 import { Sparkles, ArrowRight } from "lucide-react";
 
 export default function Home() {
   const { user, loading } = useAuth();
+  const router = useRouter();
+
+  useEffect(() => {
+    if (!loading && user) {
+      router.replace("/workspace");
+    }
+  }, [loading, user, router]);
+
+  if (!loading && user) {
+    return <WorkspaceLoader message="Redirecting to Workspace..." />;
+  }
 
   return (
     <div className="min-h-screen flex flex-col items-center justify-between relative overflow-hidden text-[#F8FAFC] font-sans px-4 sm:px-6 py-6 sm:py-8">
