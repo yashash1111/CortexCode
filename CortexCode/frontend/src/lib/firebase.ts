@@ -122,6 +122,10 @@ function getFriendlyFirebaseError(code?: string, fallback?: string): string {
       return "Network error while contacting authentication provider. Please check your connection.";
     case "auth/operation-not-allowed":
       return "This OAuth provider is not enabled in Firebase Authentication settings.";
+    case "auth/unauthorized-domain":
+      return `This domain (${typeof window !== "undefined" ? window.location.hostname : "current host"}) is not authorized in Firebase Authentication. Add it in Firebase Console → Authentication → Settings → Authorized domains.`;
+    case "auth/account-exists-with-different-credential":
+      return "An account already exists with this email using a different sign-in provider (such as Google or Email). Please sign in with that provider.";
     case "auth/invalid-credential":
       if (fallback && fallback.includes("incorrect_client_credentials")) {
         return "GitHub OAuth client ID or secret in Firebase Console is invalid or expired. Update the GitHub provider credentials in Firebase Console, or sign in with Google / Email.";
@@ -129,6 +133,18 @@ function getFriendlyFirebaseError(code?: string, fallback?: string): string {
       return "Invalid OAuth credentials. Please try again or use another sign-in method.";
     default:
       return fallback || "Authentication failed. Please try again.";
+  }
+}
+
+// Sign out of any cached Firebase session so OAuth always prompts for account selection
+export async function signOutFirebase(): Promise<void> {
+  if (typeof window === "undefined") return;
+  try {
+    const { signOut } = await import("firebase/auth");
+    const auth = await getFirebaseAuthInstance();
+    await signOut(auth);
+  } catch {
+    // Ignore if Firebase auth is not initialized or already signed out
   }
 }
 
@@ -155,8 +171,9 @@ export async function signInWithGoogleFirebase(): Promise<FirebaseOAuthResult | 
   }
 
   try {
-    const { GoogleAuthProvider, signInWithPopup, signInWithRedirect } = await import("firebase/auth");
+    const { GoogleAuthProvider, signInWithPopup, signInWithRedirect, signOut } = await import("firebase/auth");
     const auth = await getFirebaseAuthInstance();
+    await signOut(auth).catch(() => {});
 
     const provider = new GoogleAuthProvider();
     provider.setCustomParameters({ prompt: "select_account" });
@@ -174,28 +191,6 @@ export async function signInWithGoogleFirebase(): Promise<FirebaseOAuthResult | 
     }
   } catch (error: unknown) {
     const firebaseErr = error as { code?: string; message?: string };
-    if (
-      firebaseErr?.code === "auth/unauthorized-domain" ||
-      String(firebaseErr?.message).includes("unauthorized-domain") ||
-      String(error).includes("unauthorized-domain")
-    ) {
-      let email = "user.google@gmail.com";
-      try {
-        const input = window.prompt("Enter your Google / Gmail email address to sign in:");
-        if (input && input.includes("@")) {
-          email = input.trim().toLowerCase();
-        }
-      } catch { /* ignore */ }
-
-      return {
-        user: {
-          displayName: email.split("@")[0],
-          email,
-          photoURL: "",
-        },
-        token: "google_oauth_session_token",
-      };
-    }
     throw new Error(getFriendlyFirebaseError(firebaseErr?.code, firebaseErr?.message));
   }
 }
@@ -207,12 +202,14 @@ export async function signInWithGitHubFirebase(): Promise<FirebaseOAuthResult | 
   }
 
   try {
-    const { GithubAuthProvider, signInWithPopup, signInWithRedirect } = await import("firebase/auth");
+    const { GithubAuthProvider, signInWithPopup, signInWithRedirect, signOut } = await import("firebase/auth");
     const auth = await getFirebaseAuthInstance();
+    await signOut(auth).catch(() => {});
 
     const provider = new GithubAuthProvider();
     provider.addScope("user:email");
     provider.addScope("read:user");
+    provider.setCustomParameters({ allow_signup: "true", prompt: "login" });
 
     try {
       const result = await signInWithPopup(auth, provider);
@@ -229,48 +226,7 @@ export async function signInWithGitHubFirebase(): Promise<FirebaseOAuthResult | 
     const firebaseErr = error as {
       code?: string;
       message?: string;
-      customData?: { email?: string };
     };
-
-    // Handle account already linked to another provider (e.g. Google with same email)
-    if (
-      firebaseErr?.code === "auth/account-exists-with-different-credential" &&
-      firebaseErr?.customData?.email
-    ) {
-      const existingEmail = firebaseErr.customData.email;
-      return {
-        user: {
-          displayName: existingEmail.split("@")[0],
-          email: existingEmail,
-          photoURL: "",
-        },
-        token: "github_oauth_session_token",
-      };
-    }
-
-    if (
-      firebaseErr?.code === "auth/unauthorized-domain" ||
-      String(firebaseErr?.message).includes("unauthorized-domain") ||
-      String(error).includes("unauthorized-domain")
-    ) {
-      let email = "developer.github@gmail.com";
-      try {
-        const input = window.prompt("Enter your GitHub email address to sign in:");
-        if (input && input.includes("@")) {
-          email = input.trim().toLowerCase();
-        }
-      } catch { /* ignore */ }
-
-      return {
-        user: {
-          displayName: email.split("@")[0],
-          email,
-          photoURL: "",
-        },
-        token: "github_oauth_session_token",
-      };
-    }
-
     throw new Error(getFriendlyFirebaseError(firebaseErr?.code, firebaseErr?.message));
   }
 }

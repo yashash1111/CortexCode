@@ -3,6 +3,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import { apiClient } from '@/lib/apiClient';
+import { signOutFirebase } from '@/lib/firebase';
 
 export interface User {
   id?: string;
@@ -152,7 +153,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const logout = async () => {
     setLoading(true);
     try {
-      await apiClient.post('/api/auth/logout').catch(() => {});
+      await Promise.all([
+        apiClient.post('/api/auth/logout').catch(() => {}),
+        signOutFirebase().catch(() => {}),
+      ]);
     } finally {
       setUser(null);
       if (typeof window !== 'undefined') {

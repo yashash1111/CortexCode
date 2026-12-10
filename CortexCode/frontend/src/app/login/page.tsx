@@ -130,14 +130,8 @@ function LoginContent() {
       router.push(redirectTarget);
     } catch (err: unknown) {
       const firebaseErr = err as { code?: string; message?: string };
-      if (firebaseErr?.code === 'auth/unauthorized-domain' || String(firebaseErr?.message).includes('unauthorized-domain')) {
-        setUserProfile({ name: 'Google Developer', email: 'user.google@gmail.com' });
-        localStorage.setItem('cortexcode_start_new_chat', '1');
-        router.push(redirectTarget);
-      } else {
-        const msg = firebaseErr?.message || 'Google sign-in was cancelled.';
-        setError(msg);
-      }
+      const msg = firebaseErr?.message || 'Google sign-in was cancelled.';
+      setError(msg);
     } finally {
       setLoading(false);
     }
@@ -180,14 +174,8 @@ function LoginContent() {
       router.push(redirectTarget);
     } catch (err: unknown) {
       const firebaseErr = err as { code?: string; message?: string };
-      if (firebaseErr?.code === 'auth/unauthorized-domain' || String(firebaseErr?.message).includes('unauthorized-domain')) {
-        setUserProfile({ name: 'GitHub Developer', email: 'developer.github@gmail.com' });
-        localStorage.setItem('cortexcode_start_new_chat', '1');
-        router.push(redirectTarget);
-      } else {
-        const msg = firebaseErr?.message || 'GitHub sign-in was cancelled.';
-        setError(msg);
-      }
+      const msg = firebaseErr?.message || 'GitHub sign-in was cancelled.';
+      setError(msg);
     } finally {
       setLoading(false);
     }
