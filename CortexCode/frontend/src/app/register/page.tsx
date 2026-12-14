@@ -141,6 +141,9 @@ export default function RegisterPage() {
       }
 
       msg = String(msg).replace(/^\[|\]$|^\{|\}$/g, '').trim();
+      if (/Can't reach database server|prisma\.|ECONNREFUSED|connect\s+ETIMEDOUT/i.test(msg)) {
+        msg = 'Authentication database is currently unavailable. Please verify your database connection or try Google/GitHub sign-in.';
+      }
       setError(msg);
     } finally {
       setLoading(false);
@@ -307,7 +310,7 @@ export default function RegisterPage() {
         </div>
 
         {error && (
-          <div className="mb-4 p-3 bg-red-950/70 border border-red-500/40 text-red-200 rounded-xl text-xs backdrop-blur-md font-medium">
+          <div className="mb-4 p-3 bg-red-950/70 border border-red-500/40 text-red-200 rounded-xl text-xs backdrop-blur-md font-medium break-words overflow-hidden">
             {error}
           </div>
         )}

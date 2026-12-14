@@ -6,28 +6,36 @@ import { useRouter } from 'next/navigation';
 import { LogOut, ArrowLeft, ShieldAlert, CheckCircle2, Sparkles } from 'lucide-react';
 import BackgroundVideo from '@/components/BackgroundVideo';
 import { useToast } from '@/providers/ToastProvider';
+import { useAuth } from '@/providers/AuthProvider';
 
 export default function LogoutConfirmationPage() {
   const router = useRouter();
   const toast = useToast();
+  const { logout } = useAuth();
   const [loggingOut, setLoggingOut] = useState(false);
   const [loggedOut, setLoggedOut] = useState(false);
 
-  const handleConfirmLogout = () => {
+  const handleConfirmLogout = async () => {
     setLoggingOut(true);
+    setLoggedOut(true);
+    toast.showSuccess('Signed Out Successfully', 'Your session data and API tokens are safely secured.');
 
-    setTimeout(() => {
-      // Clear tokens and active user session data
+    try {
       localStorage.removeItem('accessToken');
       localStorage.removeItem('refreshToken');
-      
-      setLoggedOut(true);
-      toast.showSuccess('Signed Out Successfully', 'Your session data and API tokens are safely secured.');
+      await Promise.race([
+        logout(),
+        new Promise((resolve) => setTimeout(resolve, 900)),
+      ]);
+    } catch {
+      // Ignore and force redirect below
+    }
 
-      setTimeout(() => {
-        router.push('/login');
-      }, 1500);
-    }, 600);
+    if (typeof window !== 'undefined') {
+      window.location.replace('/login');
+    } else {
+      router.replace('/login');
+    }
   };
 
   return (

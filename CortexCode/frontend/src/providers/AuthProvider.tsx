@@ -182,9 +182,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const logout = async () => {
     setLoading(true);
     try {
-      await Promise.all([
-        apiClient.post('/api/auth/logout').catch(() => {}),
-        signOutFirebase().catch(() => {}),
+      await Promise.race([
+        Promise.all([
+          apiClient.post('/api/auth/logout', undefined, { timeout: 1500 }).catch(() => {}),
+          signOutFirebase().catch(() => {}),
+        ]),
+        new Promise((resolve) => setTimeout(resolve, 1500)),
       ]);
     } finally {
       setUser(null);

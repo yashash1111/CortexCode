@@ -61,7 +61,7 @@ export default function BackgroundVideo({ variant = 'home' }: BackgroundVideoPro
         disableRemotePlayback
         suppressHydrationWarning
         style={{ transform: 'translateZ(0)', backfaceVisibility: 'hidden' }}
-        className={`fixed inset-0 w-full h-full object-cover object-center z-[-2] will-change-transform ${
+        className={`fixed inset-0 w-full h-full object-cover object-center z-[-2] pointer-events-none will-change-transform ${
           isHome
             ? 'opacity-100'
             : isSubtle
