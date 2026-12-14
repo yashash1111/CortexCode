@@ -1,18 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { generateAiResponseServer, generateAiStreamServer } from '@/lib/serverAiHelper';
+import { AiProviderError, generateAiResponseServer, generateAiStreamServer } from '@/lib/serverAiHelper';
 
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
     const message = body.message || body.content || '';
-    const history = body.history || [];
-    const mode = body.mode || 'chat';
+    const history = Array.isArray(body.history) ? body.history : [];
+    const mode = typeof body.mode === 'string' ? body.mode : 'chat';
     const stream = Boolean(body.stream);
 
     if (!message || typeof message !== 'string' || message.trim() === '') {
       return NextResponse.json({
         success: false,
-        error: { message: 'Message is required.' }
+        error: { code: 'INVALID_REQUEST', message: 'Message is required.' }
       }, { status: 400 });
     }
 
@@ -34,10 +34,16 @@ export async function POST(req: NextRequest) {
       data: { content }
     });
   } catch (err: unknown) {
+    if (err instanceof AiProviderError) {
+      return NextResponse.json({
+        success: false,
+        error: { code: err.code, message: err.message }
+      }, { status: err.status });
+    }
     const message = err instanceof Error ? err.message : 'Failed to generate response';
     return NextResponse.json({
       success: false,
-      error: { message }
+      error: { code: 'AI_SERVICE_ERROR', message }
     }, { status: 500 });
   }
 }

@@ -30,7 +30,9 @@ function buildGeminiPayload(
   const generationConfig: Record<string, unknown> = { temperature, maxOutputTokens: maxTokens };
   if (responseFormat === 'json') {
     generationConfig.responseMimeType = 'application/json';
-  } else if (modelName && (modelName.includes('2.5') || modelName.includes('3.5')) && !modelName.includes('pro')) {
+  } else if (modelName && modelName.includes('gemini-3') && !modelName.includes('pro')) {
+    generationConfig.thinkingConfig = { thinkingLevel: 'minimal' };
+  } else if (modelName && modelName.includes('2.5') && !modelName.includes('pro')) {
     generationConfig.thinkingConfig = { thinkingBudget: 0 };
   }
 
@@ -45,14 +47,14 @@ export const geminiAdapter: ProviderAdapter = {
   id: 'gemini',
 
   async generate(params: AdapterCallParams): Promise<AdapterCallResult> {
-    const payload = buildGeminiPayload(params.messages, params.temperature, params.maxTokens, params.responseFormat);
     const isOAuth = params.apiKey.startsWith('ya29.');
     const candidateModels = Array.from(
-      new Set([params.model, 'gemini-3-flash-preview', 'gemini-3.1-flash-lite-preview'])
+      new Set(['gemini-3.5-flash-lite', params.model, 'gemini-3.8-flash'])
     );
     let lastErr: unknown;
 
     for (const modelName of candidateModels) {
+      const payload = buildGeminiPayload(params.messages, params.temperature, params.maxTokens, params.responseFormat, modelName);
       const url = isOAuth
         ? `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`
         : `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${params.apiKey}`;
@@ -61,7 +63,10 @@ export const geminiAdapter: ProviderAdapter = {
 
       try {
         const res = await axios.post(url, payload, { headers, timeout: params.timeoutMs });
-        const text = res.data?.candidates?.[0]?.content?.parts?.[0]?.text;
+        const parts = res.data?.candidates?.[0]?.content?.parts as Array<{ text?: string; thought?: boolean }> | undefined;
+        const text = Array.isArray(parts)
+          ? parts.filter((p) => !p.thought && typeof p.text === 'string').map((p) => p.text).join('')
+          : '';
         if (!text || !text.trim()) {
           throw new Error(`Gemini returned empty content for ${modelName}`);
         }
@@ -91,7 +96,7 @@ export const geminiAdapter: ProviderAdapter = {
 
   async *stream(params: AdapterCallParams): AsyncGenerator<string, AdapterCallResult, unknown> {
     const candidateModels = Array.from(
-      new Set(['gemini-2.5-flash', params.model, 'gemini-3-flash-preview', 'gemini-3.1-flash-lite-preview'])
+      new Set(['gemini-3.5-flash-lite', params.model, 'gemini-3.8-flash'])
     );
 
     let resp: globalThis.Response | null = null;
@@ -163,7 +168,10 @@ export const geminiAdapter: ProviderAdapter = {
           if (!dataStr || dataStr === '[DONE]') continue;
           try {
             const parsed = JSON.parse(dataStr);
-            const delta = parsed?.candidates?.[0]?.content?.parts?.[0]?.text;
+            const parts = parsed?.candidates?.[0]?.content?.parts as Array<{ text?: string; thought?: boolean }> | undefined;
+            const delta = Array.isArray(parts)
+              ? parts.filter((p) => !p.thought && typeof p.text === 'string').map((p) => p.text).join('')
+              : '';
             if (delta) {
               fullText += delta;
               yield delta;

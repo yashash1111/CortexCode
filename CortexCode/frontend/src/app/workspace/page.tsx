@@ -836,6 +836,7 @@ function WorkspaceContent() {
 
         // Stream directly from local Next.js /api/chat route for instant first-token latency
         let streamedContent = '';
+        let localErrorMsg = '';
         try {
           const historyPayload = messages
             .filter(m => !m.isThinking && m.content && m.id !== 'msg-init-1')
@@ -901,7 +902,9 @@ function WorkspaceContent() {
                   if (!dataStr || dataStr === '[DONE]') continue;
                   try {
                     const parsed = JSON.parse(dataStr);
-                    if (parsed?.content) {
+                    if (parsed?.error) {
+                      localErrorMsg = String(parsed.error);
+                    } else if (parsed?.content) {
                       streamedContent += parsed.content;
                     }
                   } catch { /* ignore partial chunk */ }
@@ -926,12 +929,25 @@ function WorkspaceContent() {
             const localJson = await localRes.json().catch(() => ({}));
             if (localJson?.success && localJson?.data?.content) {
               streamedContent = localJson.data.content;
+            } else if (localJson?.error?.message) {
+              localErrorMsg = String(localJson.error.message);
+            }
+          } else {
+            const errJson = await localRes.json().catch(() => ({}));
+            if (errJson?.error?.message) {
+              localErrorMsg = String(errJson.error.message);
             }
           }
-        } catch { /* ignore */ }
+        } catch (localErr: unknown) {
+          if (localErr instanceof Error && localErr.name !== 'AbortError' && !localErrorMsg) {
+            localErrorMsg = localErr.message;
+          }
+        }
 
         const wasAborted = controller.signal.aborted;
-        const errorMsg = e?.message && e.message !== 'BACKEND_OFFLINE' ? e.message : getAPIErrorMessage();
+        const errorMsg =
+          localErrorMsg ||
+          (e?.message && e.message !== 'BACKEND_OFFLINE' ? e.message : getAPIErrorMessage());
         const stoppedText = streamedContent || '*Generation stopped.*';
         const displayErr = wasAborted
           ? stoppedText
