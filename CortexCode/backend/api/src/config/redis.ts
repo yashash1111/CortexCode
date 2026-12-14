@@ -28,13 +28,22 @@ connection.on('error', (err) => {
 });
 
 export async function checkRedisHealth(): Promise<boolean> {
+  if (!EXPLICIT_REDIS_URL && connection.status !== 'ready') {
+    return false;
+  }
   try {
     if (connection.status === 'end') return false;
-    if (connection.status === 'wait') {
-      await connection.connect();
-    }
-    const res = await connection.ping();
-    return res === 'PONG';
+    const pingPromise = (async () => {
+      if (connection.status === 'wait') {
+        await connection.connect();
+      }
+      const res = await connection.ping();
+      return res === 'PONG';
+    })();
+    return await Promise.race([
+      pingPromise,
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 600)),
+    ]);
   } catch {
     return false;
   }
