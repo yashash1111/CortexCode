@@ -111,6 +111,7 @@ function AdminControlCenterInner() {
   const [otpCode, setOtpCode] = useState('');
   const [otpSending, setOtpSending] = useState(false);
   const [inviting, setInviting] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [createdActivationUrl, setCreatedActivationUrl] = useState<string | null>(null);
 
   const loadAdminContext = useCallback(async () => {
@@ -177,6 +178,19 @@ function AdminControlCenterInner() {
   useEffect(() => {
     loadTabData();
   }, [loadTabData]);
+
+  const handleRefresh = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      await Promise.all([
+        loadTabData(),
+        new Promise((resolve) => setTimeout(resolve, 450)),
+      ]);
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   const handleRequestOtp = async () => {
     setOtpSending(true);
@@ -318,10 +332,16 @@ function AdminControlCenterInner() {
 
         <button
           type="button"
-          onClick={loadTabData}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] text-xs font-semibold text-[var(--text-primary)] cursor-pointer"
+          onClick={handleRefresh}
+          disabled={refreshing}
+          className="group inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-xs font-semibold text-[var(--text-primary)] transition-all duration-200 active:scale-95 disabled:opacity-70 cursor-pointer"
         >
-          <RefreshCw className="w-3.5 h-3.5 text-[#38BDF8]" /> Refresh
+          <RefreshCw
+            className={`w-3.5 h-3.5 text-[#38BDF8] transition-transform duration-300 ${
+              refreshing ? 'animate-spin' : 'group-hover:rotate-45'
+            }`}
+          />
+          <span>{refreshing ? 'Refreshing...' : 'Refresh'}</span>
         </button>
       </div>
 
