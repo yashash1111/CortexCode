@@ -16,6 +16,22 @@ export default function BackgroundVideo({ variant = 'home' }: BackgroundVideoPro
     if (!video || typeof window === 'undefined') return;
 
     const motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+    let idleHandle: number | null = null;
+    let timerHandle: ReturnType<typeof setTimeout> | null = null;
+
+    const startVideo = () => {
+      if (motionQuery.matches) {
+        video.pause();
+      } else {
+        if (video.preload === 'none') {
+          video.preload = 'metadata';
+        }
+        video.play().catch(() => {
+          // Ignore autoplay restriction errors
+        });
+      }
+    };
+
     const syncPlayback = () => {
       if (motionQuery.matches) {
         video.pause();
@@ -26,9 +42,21 @@ export default function BackgroundVideo({ variant = 'home' }: BackgroundVideoPro
       }
     };
 
-    syncPlayback();
+    // Defer 41MB video fetch until after initial page paint so navigation & load stay instant
+    if ('requestIdleCallback' in window) {
+      idleHandle = (window as Window & { requestIdleCallback: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback(startVideo, { timeout: 600 });
+    } else {
+      timerHandle = setTimeout(startVideo, 150);
+    }
+
     motionQuery.addEventListener('change', syncPlayback);
-    return () => motionQuery.removeEventListener('change', syncPlayback);
+    return () => {
+      if (idleHandle !== null && 'cancelIdleCallback' in window) {
+        (window as Window & { cancelIdleCallback: (id: number) => void }).cancelIdleCallback(idleHandle);
+      }
+      if (timerHandle !== null) clearTimeout(timerHandle);
+      motionQuery.removeEventListener('change', syncPlayback);
+    };
   }, []);
 
   return (
@@ -55,7 +83,7 @@ export default function BackgroundVideo({ variant = 'home' }: BackgroundVideoPro
         loop
         muted
         playsInline
-        preload="auto"
+        preload="none"
         poster="/background-poster.jpg"
         disablePictureInPicture
         disableRemotePlayback
