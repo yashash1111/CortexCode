@@ -41,7 +41,7 @@ export function DashboardShell({
 
   const isAdmin =
     user?.role === 'SUPER_ADMIN' &&
-    user?.email?.trim().toLowerCase() === 'yashashyash1@gmail.com';
+    user?.email?.trim().toLowerCase() === 'yashashyashash1@gmail.com';
 
   const navItems = [
     { href: '/workspace', label: 'Workspace', icon: Layers, active: pathname.startsWith('/workspace') },

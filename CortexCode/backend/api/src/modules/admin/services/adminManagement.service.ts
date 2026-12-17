@@ -45,7 +45,7 @@ export class AdminManagementService {
     const roles = await prisma.adminRole.findMany({
       where: {
         level: 'MAIN_SUPER_ADMIN',
-        user: { email: { equals: 'yashashyash1@gmail.com', mode: 'insensitive' } },
+        user: { email: { equals: 'yashashyashash1@gmail.com', mode: 'insensitive' } },
       },
       orderBy: { createdAt: 'asc' },
       include: {

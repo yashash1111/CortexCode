@@ -17,7 +17,7 @@ router.post('/activate', passwordResetRateLimiter, (_req, res) => {
     success: false,
     error: {
       code: 'SOLE_MAIN_ADMIN_POLICY',
-      message: 'Secondary admin activation is permanently disabled. Only yashashyash1@gmail.com holds administrative authority.',
+      message: 'Secondary admin activation is permanently disabled. Only yashashyashash1@gmail.com holds administrative authority.',
     },
   });
 });
@@ -58,7 +58,7 @@ router.post('/admins/create', requireMainSuperAdmin, (_req, res) => {
     success: false,
     error: {
       code: 'SOLE_MAIN_ADMIN_POLICY',
-      message: 'Creating secondary admins is permanently disabled. yashashyash1@gmail.com is the sole Main Admin.',
+      message: 'Creating secondary admins is permanently disabled. yashashyashash1@gmail.com is the sole Main Admin.',
     },
   });
 });

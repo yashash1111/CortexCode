@@ -400,7 +400,7 @@ export default function BillingDashboard() {
   const isProPlus = currentPlanCode === 'pro_yearly' && isPro;
   const isAdmin =
     user?.role === 'SUPER_ADMIN' &&
-    user?.email?.trim().toLowerCase() === 'yashashyash1@gmail.com';
+    user?.email?.trim().toLowerCase() === 'yashashyashash1@gmail.com';
   const latestCapturedPayment = status?.payments?.find((p) => p.status === 'captured') || status?.payments?.[0] || null;
   const activeBillingPeriod =
     currentPlanCode === 'pro_yearly' ? 'Yearly (365 days)' : currentPlanCode === 'pro_monthly' ? 'Monthly (30 days)' : 'Free Tier';

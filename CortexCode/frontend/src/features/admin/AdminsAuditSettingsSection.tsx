@@ -174,12 +174,12 @@ export function AdminsSection({
               <div>
                 <h2 className="text-base font-bold text-[var(--text-primary)]">Sole Main Admin Policy</h2>
                 <p className="text-xs text-[var(--text-muted)]">
-                  Only <strong>yashashyash1@gmail.com</strong> holds administrative authority. Secondary admin creation and invitations are permanently disabled.
+                  Only <strong>yashashyashash1@gmail.com</strong> holds administrative authority. Secondary admin creation and invitations are permanently disabled.
                 </p>
               </div>
             </div>
             <div className="p-4 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] text-xs text-[var(--text-secondary)] space-y-1.5">
-              <div>• Exclusive Main Admin: <code>yashashyash1@gmail.com</code></div>
+              <div>• Exclusive Main Admin: <code>yashashyashash1@gmail.com</code></div>
               <div>• All admin endpoints, Socket.IO rooms, and admin notifications are restricted to this verified account.</div>
             </div>
           </div>
@@ -837,9 +837,9 @@ export function SettingsSection() {
           Hierarchical Governance Policy
         </div>
         <ul className="space-y-2 text-xs text-[var(--text-secondary)] leading-relaxed">
-          <li>• Sole Permanent Main Admin: <strong>yashashyash1@gmail.com</strong> (exclusive authority; secondary admins and admin invitations are permanently disabled).</li>
+          <li>• Sole Permanent Main Admin: <strong>yashashyashash1@gmail.com</strong> (exclusive authority; secondary admins and admin invitations are permanently disabled).</li>
           <li>• Every admin endpoint verifies JWT authentication + active <code>AdminContext</code> + unlocked session + RBAC permission server-side.</li>
-          <li>• Session unlock requires password re-verification + fresh 6-digit email OTP sent exclusively to <strong>yashashyash1@gmail.com</strong>.</li>
+          <li>• Session unlock requires password re-verification + fresh 6-digit email OTP sent exclusively to <strong>yashashyashash1@gmail.com</strong>.</li>
           <li>• All user suspensions, session revocations, lock/unlock events, and role updates are recorded in <code>AdminAuditLog</code>.</li>
         </ul>
       </div>

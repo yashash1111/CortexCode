@@ -65,7 +65,7 @@ function sanitizeEventData(input?: Record<string, unknown>): Record<string, unkn
 const recentAdminEvents: RealtimeEventPayload[] = [];
 const MAX_RECENT_ADMIN_EVENTS = 100;
 
-const ADMIN_EMAIL = 'yashashyash1@gmail.com';
+const ADMIN_EMAIL = 'yashashyashash1@gmail.com';
 
 let ioInstance: SocketIOServer | null = null;
 const recentEventIds = new Set<string>();
