@@ -82,7 +82,7 @@ function AdminControlCenterInner() {
   const loadAdminContext = useCallback(async () => {
     setAccessState('loading');
     try {
-      const res = await apiClient.get('/api/admin/control/me', { timeout: 4000 });
+      const res = await apiClient.get('/api/admin/control/me', { timeout: 25000 });
       if (res.data?.success && res.data?.data) {
         setAdminMe(res.data.data);
         setAccessState('authorized');
