@@ -12,6 +12,7 @@ import {
   User,
 } from 'lucide-react';
 import { useAuth } from '@/providers/AuthProvider';
+import SubscriptionBadge from '@/components/SubscriptionBadge';
 import { ThemeSwitcher } from '@/components/ThemeSwitcher';
 
 export function DashboardShell({
@@ -43,15 +44,11 @@ export function DashboardShell({
           <span className="text-sm font-bold tracking-tight text-[var(--text-primary)]">
             CortexCode
           </span>
-          {user?.entitlement?.isPro ? (
-            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-              PRO
-            </span>
-          ) : (
-            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-[var(--bg-secondary)] text-[var(--text-muted)] border border-[var(--border-default)]">
-              Free
-            </span>
-          )}
+          <SubscriptionBadge
+            isPro={user?.entitlement?.isPro}
+            planCode={user?.entitlement?.planCode}
+            size="xs"
+          />
         </Link>
         <button
           onClick={() => setMobileOpen(false)}

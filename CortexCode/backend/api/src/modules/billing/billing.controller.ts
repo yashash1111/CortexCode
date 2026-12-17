@@ -17,6 +17,7 @@ const verifyPaymentSchema = z.object({
 
 export class BillingController {
   static async getPlans(_req: Request, res: Response) {
+    await EntitlementService.ensurePlansSeeded().catch(() => {});
     const cfg = getRazorpayConfig();
     return res.json({
       success: true,
@@ -111,7 +112,11 @@ export class BillingController {
       const status = typeof err?.status === 'number' ? err.status : 500;
       return res.status(status).json({
         success: false,
-        error: { message: err?.message || 'Payment verification failed.' },
+        error: {
+          message: err?.message || 'Payment verification failed.',
+          pending: Boolean(err?.pending),
+          gatewayStatus: err?.gatewayStatus || undefined,
+        },
       });
     }
   }

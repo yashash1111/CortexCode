@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useToast } from '@/providers/ToastProvider';
 import { useAuth } from '@/providers/AuthProvider';
+import SubscriptionBadge from '@/components/SubscriptionBadge';
 import type { WorkspaceTab } from '@/features/workspace/CommandPalette';
 
 function autoCapitalizeSentences(text: string): string {
@@ -132,15 +133,11 @@ export default function Sidebar({
                   <span className="text-sm font-bold text-[var(--text-primary)] tracking-tight truncate">
                     CortexCode
                   </span>
-                  {user?.entitlement?.isPro ? (
-                    <span className="text-[10px] font-bold text-emerald-400 px-1.5 py-0.5 bg-emerald-500/15 border border-emerald-500/30 rounded-full">
-                      PRO
-                    </span>
-                  ) : (
-                    <span className="text-[10px] font-semibold text-[var(--text-muted)] px-1.5 py-0.5 bg-[var(--bg-secondary)] border border-[var(--border-default)] rounded-full">
-                      Free
-                    </span>
-                  )}
+                  <SubscriptionBadge
+                    isPro={user?.entitlement?.isPro}
+                    planCode={user?.entitlement?.planCode}
+                    size="xs"
+                  />
                 </div>
               )}
             </Link>

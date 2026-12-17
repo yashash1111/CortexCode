@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/providers/AuthProvider';
 import { useTheme, type ThemeMode } from '@/providers/ThemeProvider';
+import SubscriptionBadge from '@/components/SubscriptionBadge';
 
 interface MenuItem {
   label: string;
@@ -165,15 +166,11 @@ export default function UserAvatarDropdown({
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
               <span className="text-sm font-bold text-[var(--text-primary)] truncate">{user.name}</span>
-              {user.entitlement?.isPro ? (
-                <span className="px-1.5 py-0.5 rounded-full bg-gradient-to-r from-[#2563EB]/20 to-[#38BDF8]/20 border border-[#38BDF8]/50 text-[#2563EB] dark:text-[#38BDF8] text-[9px] font-bold shrink-0">
-                  PRO
-                </span>
-              ) : (
-                <span className="px-1.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 text-[9px] font-semibold shrink-0">
-                  {user.emailVerified !== false ? 'Free' : 'Unverified'}
-                </span>
-              )}
+              <SubscriptionBadge
+                isPro={user.entitlement?.isPro}
+                planCode={user.entitlement?.planCode}
+                size="xs"
+              />
             </div>
             <p className="text-xs text-[var(--text-muted)] truncate">{user.email}</p>
           </div>

@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 const PLAN_PRICES: Record<string, { name: string; amount: number; billingPeriodDays: number }> = {
-  pro_monthly: { name: 'CortexCode Pro Monthly', amount: 49900, billingPeriodDays: 30 },
-  pro_yearly: { name: 'CortexCode Pro Yearly', amount: 479000, billingPeriodDays: 365 },
+  pro_monthly: { name: 'CortexCode Pro', amount: 49900, billingPeriodDays: 30 },
+  pro_yearly: { name: 'CortexCode Pro Plus', amount: 479000, billingPeriodDays: 365 },
 };
 
 export async function POST(req: NextRequest) {
@@ -12,7 +12,7 @@ export async function POST(req: NextRequest) {
   // Forward to Express backend when online
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 1800);
+    const timer = setTimeout(() => controller.abort(), 8000);
     const res = await fetch(`${backendUrl}/api/billing/orders`, {
       method: 'POST',
       headers: {

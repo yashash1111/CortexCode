@@ -12,7 +12,7 @@ export async function POST(req: NextRequest) {
   // Forward to Express backend when online
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 1800);
+    const timer = setTimeout(() => controller.abort(), 8000);
     const res = await fetch(`${backendUrl}/api/billing/verify`, {
       method: 'POST',
       headers: {
@@ -120,7 +120,7 @@ export async function POST(req: NextRequest) {
         autoRenew: false,
         plan: {
           code: planCode,
-          name: planCode === 'pro_yearly' ? 'CortexCode Pro Yearly' : 'CortexCode Pro Monthly',
+          name: planCode === 'pro_yearly' ? 'CortexCode Pro Plus' : 'CortexCode Pro',
         },
       },
       payments: [
@@ -135,7 +135,7 @@ export async function POST(req: NextRequest) {
           createdAt: nowIso,
           plan: {
             code: planCode,
-            name: planCode === 'pro_yearly' ? 'CortexCode Pro Yearly' : 'CortexCode Pro Monthly',
+            name: planCode === 'pro_yearly' ? 'CortexCode Pro Plus' : 'CortexCode Pro',
           },
         },
       ],

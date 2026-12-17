@@ -3,7 +3,7 @@ import { NextResponse } from 'next/server';
 const FALLBACK_PLANS = [
   {
     code: 'free',
-    name: 'CortexCode Free',
+    name: 'Free',
     description: 'Essential AI developer workspace for everyday coding and exploration.',
     priceInrPaise: 0,
     displayPriceInr: '₹0',
@@ -22,11 +22,11 @@ const FALLBACK_PLANS = [
   },
   {
     code: 'pro_monthly',
-    name: 'CortexCode Pro Monthly',
+    name: 'CortexCode Pro',
     description: 'Full AI power, higher limits, advanced models, deep GitHub audits & career tools.',
     priceInrPaise: 49900,
     displayPriceInr: '₹499',
-    billingPeriodLabel: 'per month (30 days, manual renewal)',
+    billingPeriodLabel: 'Monthly',
     billingPeriodDays: 30,
     features: {
       dailyAiMessages: 500,
@@ -41,11 +41,11 @@ const FALLBACK_PLANS = [
   },
   {
     code: 'pro_yearly',
-    name: 'CortexCode Pro Yearly',
-    description: 'Best value — 20% savings with a full year of CortexCode Pro access.',
+    name: 'CortexCode Pro Plus',
+    description: 'Annual flagship plan — 20% savings, priority identity, and full-year Pro access.',
     priceInrPaise: 479000,
     displayPriceInr: '₹4,790',
-    billingPeriodLabel: 'per year (365 days, manual renewal)',
+    billingPeriodLabel: 'Yearly',
     billingPeriodDays: 365,
     features: {
       dailyAiMessages: 500,
@@ -64,7 +64,7 @@ export async function GET() {
   const backendUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 1500);
+    const timer = setTimeout(() => controller.abort(), 8000);
     const res = await fetch(`${backendUrl}/api/billing/plans`, {
       signal: controller.signal,
       cache: 'no-store',

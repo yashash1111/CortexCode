@@ -72,6 +72,25 @@ export class RazorpayBillingService {
       throw err;
     }
 
+    // Prevent duplicate or downgrading purchases while a higher/same active plan is running
+    const existingActive = await prisma.subscription.findFirst({
+      where: { userId, status: 'active', expiresAt: { gt: new Date() } },
+      include: { plan: true },
+      orderBy: { expiresAt: 'desc' },
+    });
+    if (existingActive) {
+      if (existingActive.plan.code === planCode) {
+        const err = new Error(`You already have an active ${existingActive.plan.name} subscription.`);
+        (err as any).status = 409;
+        throw err;
+      }
+      if (existingActive.plan.code === 'pro_yearly' && planCode === 'pro_monthly') {
+        const err = new Error('You already have an active CortexCode Pro Plus subscription.');
+        (err as any).status = 409;
+        throw err;
+      }
+    }
+
     const user = await prisma.user.findUnique({
       where: { id: userId },
       select: { id: true, name: true, email: true, phone: true },
@@ -193,19 +212,24 @@ export class RazorpayBillingService {
     }
 
     if (gatewayPayment.status !== 'captured') {
+      const isFailed = gatewayPayment.status === 'failed';
       await prisma.payment.update({
         where: { id: paymentRecord.id },
         data: {
           razorpayPaymentId: payload.razorpay_payment_id,
-          status: gatewayPayment.status === 'failed' ? 'failed' : 'pending',
+          status: isFailed ? 'failed' : 'pending',
           method: gatewayPayment.method || null,
           failureReason: gatewayPayment.error_description || null,
         },
       });
       const err = new Error(
-        `Payment is currently "${gatewayPayment.status}" and not yet captured. Pro remains inactive until capture.`
+        isFailed
+          ? gatewayPayment.error_description || 'Payment failed at Razorpay gateway. Your subscription was not changed.'
+          : `Payment is currently "${gatewayPayment.status}" and awaiting capture confirmation.`
       );
       (err as any).status = 402;
+      (err as any).pending = !isFailed;
+      (err as any).gatewayStatus = gatewayPayment.status;
       throw err;
     }
 
@@ -232,10 +256,18 @@ export class RazorpayBillingService {
       return { updatedPayment, expiresAt };
     });
 
-    const entitlement = await EntitlementService.getUserEntitlement(userId);
+    const [entitlement, subscription] = await Promise.all([
+      EntitlementService.getUserEntitlement(userId),
+      prisma.subscription.findFirst({
+        where: { userId },
+        orderBy: { createdAt: 'desc' },
+        include: { plan: { select: { code: true, name: true, priceInrPaise: true, billingPeriodDays: true } } },
+      }),
+    ]);
     return {
       alreadyProcessed: false,
       entitlement,
+      subscription,
       payment: result.updatedPayment,
       expiresAt: result.expiresAt,
     };

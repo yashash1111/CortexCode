@@ -197,7 +197,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const setUserProfile = (userData: Partial<User>) => {
+  const setUserProfile = useCallback((userData: Partial<User>) => {
     setUser(prev => {
       const updated = prev ? { ...prev, ...userData } : (userData as User);
       if (typeof window !== 'undefined') {
@@ -206,7 +206,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       return updated;
     });
-  };
+  }, []);
 
   return (
     <AuthContext.Provider

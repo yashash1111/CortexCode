@@ -98,7 +98,7 @@ export class EntitlementService {
     }
   ) {
     const existingActive = await tx.subscription.findFirst({
-      where: { userId: params.userId, status: 'active', expiresAt: { gt: new Date() } },
+      where: { userId: params.userId, status: { in: ['active', 'cancelled'] }, expiresAt: { gt: new Date() } },
       orderBy: { expiresAt: 'desc' },
     });
 
@@ -110,6 +110,8 @@ export class EntitlementService {
         where: { id: existingActive.id },
         data: {
           planId: params.planId,
+          status: 'active',
+          cancelledAt: null,
           expiresAt,
           lastPaymentId: params.paymentId,
         },
