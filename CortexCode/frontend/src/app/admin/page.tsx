@@ -77,9 +77,9 @@ function AdminControlCenterInner() {
   const [invitePerms, setInvitePerms] = useState<string[]>(['overview.read', 'users.read']);
   const [superPassword, setSuperPassword] = useState('');
   const [otpCode, setOtpCode] = useState('');
-  const [otpSending, setOtpSending] = useState(false);
   const [inviting, setInviting] = useState(false);
   const [createdActivationUrl, setCreatedActivationUrl] = useState<string | null>(null);
+  const [generatedPassword, setGeneratedPassword] = useState<string | null>(null);
 
   const loadAdminContext = useCallback(async () => {
     setAccessState('loading');
@@ -256,22 +256,57 @@ function AdminControlCenterInner() {
     }
   };
 
-  const handleRequestOtp = async (): Promise<boolean> => {
-    setOtpSending(true);
+  const handleRequestOtp = async () => {
     setStatusMsg(null);
     try {
-      await apiClient.post(
+      const res = await apiClient.post(
         '/api/admin/control/otp/request',
         { purpose: 'create_secondary_admin' },
         { timeout: 25000 }
       );
-      setStatusMsg({ type: 'success', text: '6-digit verification OTP dispatched to your Super Admin email.' });
-      return true;
+      return {
+        ok: true,
+        expiresAt: res.data?.data?.expiresAt,
+        cooldownSeconds: res.data?.data?.cooldownSeconds || 60,
+      };
     } catch (err: any) {
-      setStatusMsg({ type: 'error', text: err?.response?.data?.error?.message || 'Failed to send OTP.' });
-      return false;
+      return {
+        ok: false,
+        error: err?.response?.data?.error?.message || 'Failed to send OTP.',
+      };
+    }
+  };
+
+  const handleCreateAdminDirect = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setInviting(true);
+    setStatusMsg(null);
+    setCreatedActivationUrl(null);
+    setGeneratedPassword(null);
+    try {
+      const res = await apiClient.post(
+        '/api/admin/control/admins/create',
+        {
+          email: inviteEmail.trim(),
+          name: inviteName.trim(),
+          title: inviteTitle.trim(),
+          permissions: invitePerms,
+          currentPassword: superPassword,
+          otpCode: otpCode.trim(),
+        },
+        { timeout: 25000 }
+      );
+      setGeneratedPassword(res.data?.data?.generatedPassword || null);
+      setInviteEmail('');
+      setInviteName('');
+      setSuperPassword('');
+      setOtpCode('');
+      setStatusMsg({ type: 'success', text: 'Secondary administrator created with auto-generated password.' });
+      void loadTabData();
+    } catch (err: any) {
+      setStatusMsg({ type: 'error', text: err?.response?.data?.error?.message || 'Admin creation failed.' });
     } finally {
-      setOtpSending(false);
+      setInviting(false);
     }
   };
 
@@ -280,6 +315,7 @@ function AdminControlCenterInner() {
     setInviting(true);
     setStatusMsg(null);
     setCreatedActivationUrl(null);
+    setGeneratedPassword(null);
     try {
       const res = await apiClient.post(
         '/api/admin/control/admins/invite',
@@ -487,9 +523,9 @@ function AdminControlCenterInner() {
           invitePerms={invitePerms}
           superPassword={superPassword}
           otpCode={otpCode}
-          otpSending={otpSending}
           inviting={inviting}
           createdActivationUrl={createdActivationUrl}
+          generatedPassword={generatedPassword}
           onInviteEmailChange={setInviteEmail}
           onInviteNameChange={setInviteName}
           onInviteTitleChange={setInviteTitle}
@@ -499,8 +535,24 @@ function AdminControlCenterInner() {
           onApplyPreset={(perms) => setInvitePerms(perms)}
           onSuperPasswordChange={setSuperPassword}
           onOtpCodeChange={setOtpCode}
-          onRequestOtp={() => handleRequestOtp()}
+          onRequestOtp={handleRequestOtp}
           onSubmitInvite={(e) => void handleInviteAdmin(e)}
+          onCreateDirect={(e) => void handleCreateAdminDirect(e)}
+          onUpdatePermissions={async (userId, permissions) => {
+            await apiClient.put(`/api/admin/control/admins/${userId}/permissions`, { permissions });
+            setStatusMsg({ type: 'success', text: 'Administrator permissions updated.' });
+            void loadTabData();
+          }}
+          onSetAdminStatus={async (userId, status) => {
+            await apiClient.patch(`/api/admin/control/admins/${userId}/status`, { status });
+            setStatusMsg({ type: 'success', text: `Administrator status set to ${status}.` });
+            void loadTabData();
+          }}
+          onDeleteAdmin={async (userId) => {
+            await apiClient.delete(`/api/admin/control/admins/${userId}`);
+            setStatusMsg({ type: 'success', text: 'Secondary administrator permanently removed.' });
+            void loadTabData();
+          }}
           onRevokeAllSecondary={async () => {
             await apiClient.post('/api/admin/control/admins/revoke-all-sessions');
             setStatusMsg({ type: 'success', text: 'All secondary admin sessions revoked immediately.' });

@@ -16,6 +16,8 @@ export interface AdminMe {
   name: string;
   level: 'MAIN_SUPER_ADMIN' | 'SECONDARY_ADMIN';
   isMainSuperAdmin: boolean;
+  isLocked?: boolean;
+  lockedAt?: string | null;
   permissions: string[];
   availablePermissions: string[];
 }

@@ -397,4 +397,309 @@ export class AdminManagementService {
       metadata: { count: ids.length },
     });
   }
+
+  static generateStrongPassword(length = 18): string {
+    const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+    const lower = 'abcdefghijkmnopqrstuvwxyz';
+    const digits = '23456789';
+    const symbols = '!@#$%^&*-_=+';
+    const all = upper + lower + digits + symbols;
+
+    const chars = [
+      upper[crypto.randomInt(upper.length)],
+      lower[crypto.randomInt(lower.length)],
+      digits[crypto.randomInt(digits.length)],
+      symbols[crypto.randomInt(symbols.length)],
+    ];
+    for (let i = chars.length; i < length; i++) {
+      chars.push(all[crypto.randomInt(all.length)]);
+    }
+    for (let i = chars.length - 1; i > 0; i--) {
+      const j = crypto.randomInt(i + 1);
+      [chars[i], chars[j]] = [chars[j], chars[i]];
+    }
+    return chars.join('');
+  }
+
+  static async createSecondaryAdminDirect(
+    actor: AdminAuthContext,
+    payload: {
+      email: string;
+      name: string;
+      title?: string;
+      permissions: string[];
+      currentPassword: string;
+      otpCode: string;
+      ipAddress?: string;
+    }
+  ) {
+    const targetEmail = payload.email.trim().toLowerCase();
+    if (isMainSuperAdminEmail(targetEmail)) {
+      const err = new Error('Cannot modify or recreate the Main Super Admin account.');
+      (err as any).status = 400;
+      throw err;
+    }
+
+    const superUser = await prisma.user.findUnique({ where: { id: actor.userId } });
+    if (!superUser?.passwordHash) {
+      const err = new Error('Super Admin password authentication is required.');
+      (err as any).status = 400;
+      throw err;
+    }
+
+    const pwValid = await verifyPassword(payload.currentPassword, superUser.passwordHash);
+    if (!pwValid) {
+      await recordAdminAuditLog({
+        actorId: actor.userId,
+        actorEmail: actor.email,
+        actorLevel: actor.level,
+        action: 'admin.create.rejected_password',
+        targetType: 'admin_role',
+        targetId: targetEmail,
+        outcome: 'failure',
+        ipAddress: payload.ipAddress,
+      });
+      const err = new Error('Current Super Admin password is incorrect.');
+      (err as any).status = 401;
+      throw err;
+    }
+
+    const otpValid = await AdminOtpService.verifyOtp({
+      userId: actor.userId,
+      purpose: 'create_secondary_admin',
+      code: payload.otpCode,
+    });
+    if (!otpValid) {
+      await recordAdminAuditLog({
+        actorId: actor.userId,
+        actorEmail: actor.email,
+        actorLevel: actor.level,
+        action: 'admin.create.rejected_otp',
+        targetType: 'admin_role',
+        targetId: targetEmail,
+        outcome: 'failure',
+        ipAddress: payload.ipAddress,
+      });
+      const err = new Error('Invalid or expired 6-digit email OTP.');
+      (err as any).status = 401;
+      throw err;
+    }
+
+    const allowedSet = new Set<string>(GRANULAR_ADMIN_PERMISSIONS);
+    const validPermissions = Array.from(
+      new Set((payload.permissions || []).filter((p) => allowedSet.has(p)))
+    );
+
+    const generatedPassword = AdminManagementService.generateStrongPassword(18);
+    const passwordHash = await hashPassword(generatedPassword);
+
+    const user = await prisma.user.upsert({
+      where: { email: targetEmail },
+      update: {
+        name: payload.name.trim(),
+        passwordHash,
+        role: 'ADMIN',
+        accountStatus: 'active',
+        emailVerified: true,
+        mustChangePassword: true,
+      },
+      create: {
+        name: payload.name.trim(),
+        email: targetEmail,
+        passwordHash,
+        role: 'ADMIN',
+        accountStatus: 'active',
+        emailVerified: true,
+        mustChangePassword: true,
+      },
+    });
+
+    const role = await prisma.adminRole.upsert({
+      where: { userId: user.id },
+      update: {
+        level: 'SECONDARY_ADMIN',
+        title: payload.title?.trim() || 'Secondary Admin',
+        status: 'active',
+        sessionLockedAt: null,
+      },
+      create: {
+        userId: user.id,
+        level: 'SECONDARY_ADMIN',
+        title: payload.title?.trim() || 'Secondary Admin',
+        status: 'active',
+        createdById: actor.userId,
+      },
+    });
+
+    await prisma.$transaction([
+      prisma.adminPermission.deleteMany({ where: { adminRoleId: role.id } }),
+      ...validPermissions.map((permission) =>
+        prisma.adminPermission.create({
+          data: { adminRoleId: role.id, permission },
+        })
+      ),
+    ]);
+
+    await recordAdminAuditLog({
+      actorId: actor.userId,
+      actorEmail: actor.email,
+      actorLevel: actor.level,
+      action: 'admin.created_direct',
+      targetType: 'user',
+      targetId: user.id,
+      ipAddress: payload.ipAddress,
+      metadata: { targetEmail, title: role.title, permissions: validPermissions },
+    });
+
+    return {
+      admin: {
+        id: role.id,
+        userId: user.id,
+        email: user.email,
+        name: user.name,
+        title: role.title,
+        level: role.level,
+        status: role.status,
+        permissions: validPermissions,
+      },
+      generatedPassword,
+    };
+  }
+
+  static async deleteSecondaryAdmin(actor: AdminAuthContext, targetUserId: string, ipAddress?: string) {
+    await assertNotTargetingMainSuperAdmin(targetUserId);
+
+    const existing = await prisma.adminRole.findUnique({
+      where: { userId: targetUserId },
+      include: { user: { select: { email: true } } },
+    });
+
+    if (!existing) {
+      const err = new Error('Secondary administrator record not found.');
+      (err as any).status = 404;
+      throw err;
+    }
+
+    await revokeUserSessions(targetUserId);
+
+    await prisma.$transaction([
+      prisma.adminPermission.deleteMany({ where: { adminRoleId: existing.id } }),
+      prisma.adminSession.updateMany({
+        where: { userId: targetUserId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      }),
+      prisma.adminRole.delete({ where: { id: existing.id } }),
+      prisma.user.update({
+        where: { id: targetUserId },
+        data: { role: 'USER', accountStatus: 'suspended', suspendedReason: 'Admin access permanently removed' },
+      }),
+    ]);
+
+    await recordAdminAuditLog({
+      actorId: actor.userId,
+      actorEmail: actor.email,
+      actorLevel: actor.level,
+      action: 'admin.permanently_removed',
+      targetType: 'user',
+      targetId: targetUserId,
+      ipAddress,
+      metadata: { targetEmail: existing.user.email },
+    });
+  }
+
+  static async lockAdminSession(actor: AdminAuthContext, ipAddress?: string) {
+    const lockedAt = new Date();
+    await prisma.adminRole.upsert({
+      where: { userId: actor.userId },
+      update: { sessionLockedAt: lockedAt },
+      create: {
+        userId: actor.userId,
+        level: actor.isMainSuperAdmin ? 'MAIN_SUPER_ADMIN' : 'SECONDARY_ADMIN',
+        title: actor.isMainSuperAdmin ? 'Main Super Admin' : 'Secondary Admin',
+        status: 'active',
+        sessionLockedAt: lockedAt,
+      },
+    });
+
+    await recordAdminAuditLog({
+      actorId: actor.userId,
+      actorEmail: actor.email,
+      actorLevel: actor.level,
+      action: 'admin.session_locked',
+      targetType: 'admin_session',
+      targetId: actor.userId,
+      ipAddress,
+    });
+
+    return { lockedAt: lockedAt.toISOString() };
+  }
+
+  static async unlockAdminSession(
+    actor: AdminAuthContext,
+    payload: { password: string; otpCode: string; ipAddress?: string }
+  ) {
+    const user = await prisma.user.findUnique({ where: { id: actor.userId } });
+    if (!user?.passwordHash) {
+      const err = new Error('Password authentication is required to unlock.');
+      (err as any).status = 400;
+      throw err;
+    }
+
+    const pwValid = await verifyPassword(payload.password, user.passwordHash);
+    if (!pwValid) {
+      await recordAdminAuditLog({
+        actorId: actor.userId,
+        actorEmail: actor.email,
+        actorLevel: actor.level,
+        action: 'admin.session_unlock_rejected_password',
+        targetType: 'admin_session',
+        targetId: actor.userId,
+        outcome: 'failure',
+        ipAddress: payload.ipAddress,
+      });
+      const err = new Error('Incorrect Super Admin password.');
+      (err as any).status = 401;
+      throw err;
+    }
+
+    const otpValid = await AdminOtpService.verifyOtp({
+      userId: actor.userId,
+      purpose: 'unlock_admin_session',
+      code: payload.otpCode,
+    });
+    if (!otpValid) {
+      await recordAdminAuditLog({
+        actorId: actor.userId,
+        actorEmail: actor.email,
+        actorLevel: actor.level,
+        action: 'admin.session_unlock_rejected_otp',
+        targetType: 'admin_session',
+        targetId: actor.userId,
+        outcome: 'failure',
+        ipAddress: payload.ipAddress,
+      });
+      const err = new Error('Invalid or expired 6-digit unlock OTP.');
+      (err as any).status = 401;
+      throw err;
+    }
+
+    await AdminOtpService.invalidateOtps(actor.userId, 'unlock_admin_session');
+
+    await prisma.adminRole.updateMany({
+      where: { userId: actor.userId },
+      data: { sessionLockedAt: null },
+    });
+
+    await recordAdminAuditLog({
+      actorId: actor.userId,
+      actorEmail: actor.email,
+      actorLevel: actor.level,
+      action: 'admin.session_unlocked',
+      targetType: 'admin_session',
+      targetId: actor.userId,
+      ipAddress: payload.ipAddress,
+    });
+
+    return { unlocked: true };
+  }
 }

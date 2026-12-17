@@ -7,7 +7,12 @@ const {
   isMainSuperAdminEmail,
   requireMainSuperAdmin,
   requireAdminPermission,
+  requireUnlockedAdminSession,
 } = require(path.resolve(__dirname, '../dist/modules/admin/services/adminHierarchy.js'));
+
+const { AdminManagementService } = require(
+  path.resolve(__dirname, '../dist/modules/admin/services/adminManagement.service.js')
+);
 
 const { hashOtpCode } = require(
   path.resolve(__dirname, '../dist/modules/admin/services/adminOtp.service.js')
@@ -130,4 +135,34 @@ test('hashOtpCode produces SHA-256 hash and never stores plaintext OTP', () => {
   assert.equal(hash.length, 64);
   assert.notEqual(hash, '482910');
   assert.equal(hash, hashOtpCode('482910'));
+});
+
+test('requireUnlockedAdminSession blocks locked sessions with 423 and allows unlocked sessions', () => {
+  const lockedReq = { adminContext: { isLocked: true } };
+  const lockedRes = createMockRes();
+  let nextCalled = false;
+  requireUnlockedAdminSession(lockedReq, lockedRes, () => {
+    nextCalled = true;
+  });
+  assert.equal(nextCalled, false);
+  assert.equal(lockedRes.statusCode, 423);
+  assert.equal(lockedRes.body.locked, true);
+
+  const unlockedReq = { adminContext: { isLocked: false } };
+  const unlockedRes = createMockRes();
+  requireUnlockedAdminSession(unlockedReq, unlockedRes, () => {
+    nextCalled = true;
+  });
+  assert.equal(nextCalled, true);
+});
+
+test('generateStrongPassword creates unique 18-char passwords with all character classes', () => {
+  const p1 = AdminManagementService.generateStrongPassword(18);
+  const p2 = AdminManagementService.generateStrongPassword(18);
+  assert.equal(p1.length, 18);
+  assert.notEqual(p1, p2);
+  assert.match(p1, /[A-Z]/);
+  assert.match(p1, /[a-z]/);
+  assert.match(p1, /[0-9]/);
+  assert.match(p1, /[^A-Za-z0-9]/);
 });

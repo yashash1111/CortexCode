@@ -5,6 +5,7 @@ import {
   requireAdminContext,
   requireAdminPermission,
   requireMainSuperAdmin,
+  requireUnlockedAdminSession,
 } from '../services/adminHierarchy';
 import { AdminControlController } from '../controllers/adminControl.controller';
 
@@ -19,8 +20,14 @@ router.post('/heartbeat', authenticate, AdminControlController.heartbeat);
 // All administrative routes below require valid JWT + active AdminContext
 router.use(authenticate, requireAdminContext);
 
+// Session status, lock/unlock, and OTP request (must remain reachable while locked)
 router.get('/me', AdminControlController.getMe);
+router.post('/session/lock', AdminControlController.lockSession);
+router.post('/session/unlock', passwordResetRateLimiter, AdminControlController.unlockSession);
 router.post('/otp/request', passwordResetRateLimiter, requireMainSuperAdmin, AdminControlController.requestOtp);
+
+// All operational & governance routes below strictly require an UNLOCKED admin session
+router.use(requireUnlockedAdminSession);
 
 router.get('/overview', requireAdminPermission('overview.read'), AdminControlController.getOverview);
 router.get('/users', requireAdminPermission('users.read'), AdminControlController.listUsers);
@@ -37,9 +44,11 @@ router.get('/audit-logs', requireAdminPermission('audit.read'), AdminControlCont
 
 // Exclusive Main Super Admin Controls (Secondary Admins strictly blocked)
 router.get('/admins', requireMainSuperAdmin, AdminControlController.listAdmins);
+router.post('/admins/create', requireMainSuperAdmin, AdminControlController.createSecondaryAdminDirect);
 router.post('/admins/invite', requireMainSuperAdmin, AdminControlController.inviteSecondaryAdmin);
 router.put('/admins/:userId/permissions', requireMainSuperAdmin, AdminControlController.updateAdminPermissions);
 router.patch('/admins/:userId/status', requireMainSuperAdmin, AdminControlController.setAdminStatus);
+router.delete('/admins/:userId', requireMainSuperAdmin, AdminControlController.deleteSecondaryAdmin);
 router.post('/admins/revoke-all-sessions', requireMainSuperAdmin, AdminControlController.revokeAllSecondarySessions);
 
 export default router;

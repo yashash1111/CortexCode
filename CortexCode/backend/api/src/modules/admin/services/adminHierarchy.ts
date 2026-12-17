@@ -24,6 +24,8 @@ export interface AdminAuthContext {
   name: string;
   level: 'MAIN_SUPER_ADMIN' | 'SECONDARY_ADMIN';
   isMainSuperAdmin: boolean;
+  isLocked: boolean;
+  lockedAt: string | null;
   permissions: Set<string>;
 }
 
@@ -52,6 +54,7 @@ export async function resolveAdminContext(userId: string): Promise<AdminAuthCont
         select: {
           level: true,
           status: true,
+          sessionLockedAt: true,
           permissions: { select: { permission: true } },
         },
       },
@@ -64,12 +67,15 @@ export async function resolveAdminContext(userId: string): Promise<AdminAuthCont
 
   // Exclusive Main Super Admin identity check
   if (isMainSuperAdminEmail(user.email) && (user.role === 'SUPER_ADMIN' || user.adminRole?.level === 'MAIN_SUPER_ADMIN')) {
+    const lockedAt = user.adminRole?.sessionLockedAt || null;
     return {
       userId: user.id,
       email: user.email,
       name: user.name,
       level: 'MAIN_SUPER_ADMIN',
       isMainSuperAdmin: true,
+      isLocked: Boolean(lockedAt),
+      lockedAt: lockedAt ? lockedAt.toISOString() : null,
       permissions: new Set(['*', ...GRANULAR_ADMIN_PERMISSIONS]),
     };
   }
@@ -81,12 +87,15 @@ export async function resolveAdminContext(userId: string): Promise<AdminAuthCont
     user.adminRole.status === 'active' &&
     user.adminRole.level === 'SECONDARY_ADMIN'
   ) {
+    const lockedAt = user.adminRole.sessionLockedAt || null;
     return {
       userId: user.id,
       email: user.email,
       name: user.name,
       level: 'SECONDARY_ADMIN',
       isMainSuperAdmin: false,
+      isLocked: Boolean(lockedAt),
+      lockedAt: lockedAt ? lockedAt.toISOString() : null,
       permissions: new Set(user.adminRole.permissions.map((p) => p.permission)),
     };
   }
@@ -112,6 +121,19 @@ export const requireAdminContext = async (req: Request, res: Response, next: Nex
   } catch {
     return res.status(500).json({ success: false, error: { message: 'Admin authorization failed.' } });
   }
+};
+
+export const requireUnlockedAdminSession = (req: Request, res: Response, next: NextFunction) => {
+  if (req.adminContext?.isLocked) {
+    return res.status(423).json({
+      success: false,
+      locked: true,
+      error: {
+        message: 'Admin session is locked. Unlock with your Super Admin password and a fresh 6-digit OTP.',
+      },
+    });
+  }
+  next();
 };
 
 export const requireMainSuperAdmin = (req: Request, res: Response, next: NextFunction) => {

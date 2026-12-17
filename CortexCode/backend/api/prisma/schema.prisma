@@ -1234,14 +1234,15 @@ model PaymentWebhookEvent {
 }
 
 model AdminRole {
-  id          String   @id @default(uuid())
-  userId      String   @unique
-  level       String   @default("SECONDARY_ADMIN") // MAIN_SUPER_ADMIN | SECONDARY_ADMIN
-  title       String   @default("Administrator")
-  status      String   @default("active") // active | suspended | revoked
-  createdById String?
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  id              String    @id @default(uuid())
+  userId          String    @unique
+  level           String    @default("SECONDARY_ADMIN") // MAIN_SUPER_ADMIN | SECONDARY_ADMIN
+  title           String    @default("Administrator")
+  status          String    @default("active") // active | suspended | revoked
+  sessionLockedAt DateTime?
+  createdById     String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
 
   user        User              @relation(fields: [userId], references: [id], onDelete: Cascade)
   permissions AdminPermission[]

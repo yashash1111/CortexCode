@@ -20,6 +20,11 @@ const activateSchema = z.object({
   password: z.string().min(10, 'Password must be at least 10 characters.'),
 });
 
+const unlockSchema = z.object({
+  password: z.string().min(1, 'Password is required.'),
+  otpCode: z.string().regex(/^\d{6}$/, '6-digit OTP is required.'),
+});
+
 export class AdminControlController {
   static async getMe(req: Request, res: Response) {
     const ctx = req.adminContext!;
@@ -31,10 +36,39 @@ export class AdminControlController {
         name: ctx.name,
         level: ctx.level,
         isMainSuperAdmin: ctx.isMainSuperAdmin,
+        isLocked: ctx.isLocked,
+        lockedAt: ctx.lockedAt,
         permissions: Array.from(ctx.permissions),
         availablePermissions: GRANULAR_ADMIN_PERMISSIONS,
       },
     });
+  }
+
+  static async lockSession(req: Request, res: Response) {
+    try {
+      const result = await AdminManagementService.lockAdminSession(req.adminContext!, req.ip);
+      return res.json({ success: true, data: result });
+    } catch {
+      return res.status(500).json({ success: false, error: { message: 'Failed to lock admin session.' } });
+    }
+  }
+
+  static async unlockSession(req: Request, res: Response) {
+    try {
+      const parsed = unlockSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ success: false, error: { message: parsed.error.errors[0].message } });
+      }
+      const result = await AdminManagementService.unlockAdminSession(req.adminContext!, {
+        password: parsed.data.password,
+        otpCode: parsed.data.otpCode,
+        ipAddress: req.ip,
+      });
+      return res.json({ success: true, data: result });
+    } catch (err: any) {
+      const status = typeof err?.status === 'number' ? err.status : 500;
+      return res.status(status).json({ success: false, error: { message: err?.message || 'Unlock failed.' } });
+    }
   }
 
   static async requestOtp(req: Request, res: Response) {
@@ -216,6 +250,33 @@ export class AdminControlController {
     } catch (err: any) {
       const status = typeof err?.status === 'number' ? err.status : 500;
       return res.status(status).json({ success: false, error: { message: err?.message || 'Invitation failed.' } });
+    }
+  }
+
+  static async createSecondaryAdminDirect(req: Request, res: Response) {
+    try {
+      const parsed = inviteSchema.safeParse(req.body);
+      if (!parsed.success) {
+        return res.status(400).json({ success: false, error: { message: parsed.error.errors[0].message } });
+      }
+      const result = await AdminManagementService.createSecondaryAdminDirect(req.adminContext!, {
+        ...parsed.data,
+        ipAddress: req.ip,
+      });
+      return res.status(201).json({ success: true, data: result });
+    } catch (err: any) {
+      const status = typeof err?.status === 'number' ? err.status : 500;
+      return res.status(status).json({ success: false, error: { message: err?.message || 'Admin creation failed.' } });
+    }
+  }
+
+  static async deleteSecondaryAdmin(req: Request, res: Response) {
+    try {
+      await AdminManagementService.deleteSecondaryAdmin(req.adminContext!, req.params.userId, req.ip);
+      return res.json({ success: true });
+    } catch (err: any) {
+      const status = typeof err?.status === 'number' ? err.status : 500;
+      return res.status(status).json({ success: false, error: { message: err?.message || 'Failed to remove admin.' } });
     }
   }
 

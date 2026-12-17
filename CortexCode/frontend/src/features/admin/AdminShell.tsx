@@ -22,10 +22,12 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Clock,
+  Lock,
 } from 'lucide-react';
 import { ThemeSwitcher } from '@/components/ThemeSwitcher';
 import UserAvatarDropdown from '@/components/UserAvatarDropdown';
 import NotificationBell from '@/components/NotificationBell';
+import { AdminLockScreen } from './AdminLockScreen';
 import type { AdminMe, AdminTab, DateRangeKey } from './types';
 
 interface NavItem {
@@ -74,7 +76,7 @@ interface AdminShellProps {
   children: React.ReactNode;
 }
 
-const ADMIN_IDLE_TIMEOUT_MS = 60 * 60 * 1000; // 1 hour
+const ADMIN_IDLE_MINUTES_KEY = 'cortexcode_admin_idle_minutes';
 const ADMIN_LAST_ACTIVITY_KEY = 'cortexcode_admin_last_activity';
 
 export function AdminShell({
@@ -96,23 +98,50 @@ export function AdminShell({
 }: AdminShellProps) {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
+  const [isLocked, setIsLocked] = useState<boolean>(Boolean(adminMe.isLocked));
+  const [lockedAt, setLockedAt] = useState<string | null>(adminMe.lockedAt || null);
+  const [locking, setLocking] = useState(false);
+  const [idleMinutes, setIdleMinutes] = useState<number>(60);
   const lastActivityRef = useRef<number>(Date.now());
-  const loggingOutRef = useRef(false);
+  const lockingRef = useRef(false);
+
+  useEffect(() => {
+    setIsLocked(Boolean(adminMe.isLocked));
+    setLockedAt(adminMe.lockedAt || null);
+  }, [adminMe.isLocked, adminMe.lockedAt]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    const savedMin = Number(localStorage.getItem(ADMIN_IDLE_MINUTES_KEY) || 60);
+    if ([15, 30, 60, 120].includes(savedMin)) {
+      setIdleMinutes(savedMin);
+    }
+  }, []);
 
+  const triggerLockSession = async () => {
+    if (lockingRef.current || isLocked) return;
+    lockingRef.current = true;
+    setLocking(true);
+    try {
+      const res = await apiClient.post('/api/admin/control/session/lock', {}, { timeout: 15000 });
+      setLockedAt(res.data?.data?.lockedAt || new Date().toISOString());
+    } catch {
+      setLockedAt(new Date().toISOString());
+    } finally {
+      setIsLocked(true);
+      setLocking(false);
+      lockingRef.current = false;
+    }
+  };
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || isLocked) return;
+
+    const timeoutMs = idleMinutes * 60 * 1000;
     const now = Date.now();
     const stored = Number(localStorage.getItem(ADMIN_LAST_ACTIVITY_KEY) || 0);
-    if (stored > 0 && now - stored >= ADMIN_IDLE_TIMEOUT_MS) {
-      // Already expired while tab was closed
-      loggingOutRef.current = true;
-      void (async () => {
-        await apiClient.post('/api/auth/logout').catch(() => {});
-        localStorage.removeItem('cortexcode_user');
-        localStorage.removeItem(ADMIN_LAST_ACTIVITY_KEY);
-        window.location.href = '/login?reason=admin_idle_timeout&redirect=/admin';
-      })();
+    if (stored > 0 && now - stored >= timeoutMs) {
+      void triggerLockSession();
       return;
     }
 
@@ -121,7 +150,7 @@ export function AdminShell({
 
     let lastWrite = now;
     const recordActivity = () => {
-      if (loggingOutRef.current) return;
+      if (lockingRef.current) return;
       const t = Date.now();
       lastActivityRef.current = t;
       if (t - lastWrite > 5000) {
@@ -130,18 +159,14 @@ export function AdminShell({
       }
     };
 
-    const checkIdle = async () => {
-      if (loggingOutRef.current) return;
+    const checkIdle = () => {
+      if (lockingRef.current) return;
       const latest = Math.max(
         lastActivityRef.current,
         Number(localStorage.getItem(ADMIN_LAST_ACTIVITY_KEY) || 0)
       );
-      if (Date.now() - latest >= ADMIN_IDLE_TIMEOUT_MS) {
-        loggingOutRef.current = true;
-        await apiClient.post('/api/auth/logout').catch(() => {});
-        localStorage.removeItem('cortexcode_user');
-        localStorage.removeItem(ADMIN_LAST_ACTIVITY_KEY);
-        window.location.href = '/login?reason=admin_idle_timeout&redirect=/admin';
+      if (Date.now() - latest >= timeoutMs) {
+        void triggerLockSession();
       }
     };
 
@@ -155,19 +180,17 @@ export function AdminShell({
     ];
     events.forEach((ev) => window.addEventListener(ev, recordActivity, { passive: true }));
     const onVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        void checkIdle();
-      }
+      if (document.visibilityState === 'visible') checkIdle();
     };
     document.addEventListener('visibilitychange', onVisibility);
-    const interval = setInterval(() => void checkIdle(), 15_000);
+    const interval = setInterval(checkIdle, 15_000);
 
     return () => {
       events.forEach((ev) => window.removeEventListener(ev, recordActivity));
       document.removeEventListener('visibilitychange', onVisibility);
       clearInterval(interval);
     };
-  }, []);
+  }, [idleMinutes, isLocked]);
 
   const visibleItems = NAV_ITEMS.filter((item) => !item.superOnly || adminMe.isMainSuperAdmin);
   const groups: Array<'Core' | 'Operations' | 'Governance'> = ['Core', 'Operations', 'Governance'];
@@ -337,6 +360,34 @@ export function AdminShell({
           </div>
 
           <div className="flex items-center gap-2">
+            <select
+              value={idleMinutes}
+              onChange={(e) => {
+                const val = Number(e.target.value);
+                setIdleMinutes(val);
+                localStorage.setItem(ADMIN_IDLE_MINUTES_KEY, String(val));
+              }}
+              title="Auto-lock inactivity timeout"
+              aria-label="Auto-lock inactivity timeout"
+              className="hidden xl:block px-2.5 py-1.5 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] text-[11px] font-medium text-[var(--text-secondary)]"
+            >
+              <option value={15}>Auto-lock: 15m</option>
+              <option value={30}>Auto-lock: 30m</option>
+              <option value={60}>Auto-lock: 1h</option>
+              <option value={120}>Auto-lock: 2h</option>
+            </select>
+
+            <button
+              type="button"
+              onClick={() => void triggerLockSession()}
+              disabled={locking || isLocked}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-500 text-xs font-semibold hover:bg-amber-500/20 transition-colors cursor-pointer disabled:opacity-60"
+              title="Lock Admin Session"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">{locking ? 'Locking...' : 'Lock Session'}</span>
+            </button>
+
             <button
               type="button"
               onClick={onRefresh}
@@ -396,6 +447,21 @@ export function AdminShell({
 
         <main className="flex-1 p-4 sm:p-6 max-w-[1440px] w-full mx-auto">{children}</main>
       </div>
+
+      {isLocked && (
+        <AdminLockScreen
+          adminEmail={adminMe.email}
+          lockedAt={lockedAt}
+          onUnlocked={() => {
+            const now = Date.now();
+            lastActivityRef.current = now;
+            localStorage.setItem(ADMIN_LAST_ACTIVITY_KEY, String(now));
+            setIsLocked(false);
+            setLockedAt(null);
+            onRefresh();
+          }}
+        />
+      )}
     </div>
   );
 }

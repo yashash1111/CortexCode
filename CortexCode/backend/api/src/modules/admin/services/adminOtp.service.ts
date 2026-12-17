@@ -44,26 +44,46 @@ export class AdminOtpService {
     const code = String(crypto.randomInt(100000, 1000000));
     const expiresAt = new Date(Date.now() + OTP_EXPIRY_MINUTES * 60 * 1000);
 
-    await prisma.adminOTPVerification.create({
-      data: {
-        userId: params.userId,
-        purpose: params.purpose,
-        codeHash: hashOtpCode(code),
-        expiresAt,
-      },
-    });
+    // Invalidate all previous unused OTPs for this user & purpose before issuing a new one
+    await prisma.$transaction([
+      prisma.adminOTPVerification.updateMany({
+        where: { userId: params.userId, purpose: params.purpose, usedAt: null },
+        data: { usedAt: new Date() },
+      }),
+      prisma.adminOTPVerification.create({
+        data: {
+          userId: params.userId,
+          purpose: params.purpose,
+          codeHash: hashOtpCode(code),
+          expiresAt,
+        },
+      }),
+    ]);
 
     const delivered = await sendAdminEmail(
       params.email,
       'CortexCode Super Admin Verification OTP',
-      `Your 6-digit CortexCode verification code for "${params.purpose}" is: ${code}\n\nThis code expires in ${OTP_EXPIRY_MINUTES} minutes and can only be used once.`,
+      `Your 6-digit CortexCode verification code for "${params.purpose}" is: ${code}\n\nThis code expires in ${OTP_EXPIRY_MINUTES} minutes and replaces any previous code.`,
       params.userId
     );
 
     return {
       expiresAt: expiresAt.toISOString(),
+      cooldownSeconds: OTP_COOLDOWN_SECONDS,
+      expiryMinutes: OTP_EXPIRY_MINUTES,
       deliveredByEmail: delivered,
     };
+  }
+
+  static async invalidateOtps(userId: string, purpose?: string) {
+    await prisma.adminOTPVerification.updateMany({
+      where: {
+        userId,
+        usedAt: null,
+        ...(purpose ? { purpose } : {}),
+      },
+      data: { usedAt: new Date() },
+    });
   }
 
   static async verifyOtp(params: { userId: string; purpose: string; code: string }): Promise<boolean> {
