@@ -3,8 +3,10 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import {
   Send, Square, Paperclip, FolderOpen, Sparkles, ChevronDown, Check,
-  SlidersHorizontal, MessageSquare, Bug, BookOpen, FileText, Search, Image as ImageIcon
+  SlidersHorizontal, MessageSquare, Bug, BookOpen, FileText, Search, Image as ImageIcon, RefreshCw
 } from 'lucide-react';
+import { MODEL_LIST, resolveModelDefinition } from '@/lib/modelRegistry';
+import type { ModelStatusItem } from '@/app/api/models/status/route';
 import { useToast } from '@/providers/ToastProvider';
 import FileAttachments from './FileAttachments';
 import VoiceInput from './VoiceInput';
@@ -58,13 +60,6 @@ const MODE_PLACEHOLDERS: Record<ChatMode, string> = {
   image: 'Search for any real image (e.g. "alliance university campus")...',
 };
 
-const COMPOSER_MODELS = [
-  'CortexCode AI (GPT-4o)',
-  'CortexCode AI (Gemini Pro)',
-  'CortexCode AI (Claude 3.5)',
-  'CortexCode AI (DeepSeek R1)',
-];
-
 const TOOL_MODES: Array<{ id: ChatMode; label: string; desc: string; icon: React.ComponentType<{ size?: number; className?: string }> }> = [
   { id: 'chat', label: 'AI Chat', desc: 'General developer assistant', icon: MessageSquare },
   { id: 'debug', label: 'Debug Mode', desc: 'Diagnose and fix errors', icon: Bug },
@@ -96,6 +91,31 @@ export default function Composer({
   const dragCounterRef = useRef(0);
   const [showToolsMenu, setShowToolsMenu] = useState(false);
   const [showModelMenu, setShowModelMenu] = useState(false);
+  const [modelStatuses, setModelStatuses] = useState<Record<string, ModelStatusItem>>({});
+  const [checkingModels, setCheckingModels] = useState(false);
+
+  const fetchModelStatuses = useCallback(async (forceRefresh = false) => {
+    setCheckingModels(true);
+    try {
+      const res = await fetch(`/api/models/status${forceRefresh ? '?refresh=1' : ''}`, { cache: 'no-store' });
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json?.success && Array.isArray(json?.data?.models)) {
+        const map: Record<string, ModelStatusItem> = {};
+        for (const item of json.data.models as ModelStatusItem[]) {
+          map[item.id] = item;
+        }
+        setModelStatuses(map);
+      }
+    } catch { /* ignore */ } finally {
+      setCheckingModels(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void fetchModelStatuses(false);
+    const interval = setInterval(() => void fetchModelStatuses(false), 60_000);
+    return () => clearInterval(interval);
+  }, [fetchModelStatuses]);
 
   // Auto-grow textarea
   useEffect(() => {
@@ -426,45 +446,119 @@ export default function Composer({
 
             {selectedModel && onSelectModel && (
               <div className="relative">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowModelMenu((v) => !v);
-                    setShowToolsMenu(false);
-                  }}
-                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
-                >
-                  <Sparkles size={13} className="text-[var(--accent-primary)] shrink-0" />
-                  <span className="hidden sm:inline truncate max-w-[140px]">
-                    {selectedModel.replace('CortexCode AI (', '').replace(')', '')}
-                  </span>
-                  <ChevronDown size={12} className="text-[var(--text-muted)]" />
-                </button>
+                {(() => {
+                  const activeDef = resolveModelDefinition(selectedModel);
+                  const activeStatus = modelStatuses[activeDef.id];
+                  const dotColor =
+                    activeStatus?.status === 'available'
+                      ? 'bg-emerald-500'
+                      : activeStatus?.status === 'degraded'
+                        ? 'bg-amber-500'
+                        : activeStatus?.status === 'unavailable'
+                          ? 'bg-rose-500'
+                          : 'bg-slate-400 animate-pulse';
+
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = !showModelMenu;
+                        setShowModelMenu(next);
+                        setShowToolsMenu(false);
+                        if (next) void fetchModelStatuses(true);
+                      }}
+                      className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+                    >
+                      <span className={`w-2 h-2 rounded-full shrink-0 ${dotColor}`} />
+                      <Sparkles size={13} className="text-[var(--accent-primary)] shrink-0" />
+                      <span className="hidden sm:inline truncate max-w-[140px]">
+                        {activeDef.shortName}
+                      </span>
+                      <ChevronDown size={12} className={`text-[var(--text-muted)] transition-transform ${showModelMenu ? 'rotate-180' : ''}`} />
+                    </button>
+                  );
+                })()}
 
                 {showModelMenu && (
-                  <div className="absolute bottom-11 right-0 w-60 bg-[var(--dropdown-bg)] border border-[var(--dropdown-border)] rounded-xl p-1.5 shadow-2xl z-50">
-                    <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)] px-2.5 py-1">
-                      Select AI Model
-                    </div>
-                    {COMPOSER_MODELS.map((model) => (
+                  <div className="absolute bottom-11 right-0 w-80 bg-[var(--dropdown-bg)] border border-[var(--dropdown-border)] rounded-2xl p-2 shadow-2xl z-50 animate-auth-card">
+                    <div className="flex items-center justify-between px-2.5 py-1.5 mb-1 border-b border-[var(--border-default)]">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
+                        AI Models · Live Status
+                      </span>
                       <button
-                        key={model}
                         type="button"
-                        onClick={() => {
-                          onSelectModel(model);
-                          setShowModelMenu(false);
-                          toast.showSuccess('Model Switched', `Now using ${model}`);
-                        }}
-                        className={`w-full text-left px-2.5 py-2 rounded-lg text-xs font-medium transition flex items-center justify-between ${
-                          selectedModel === model
-                            ? 'bg-[var(--accent-soft)] text-[var(--accent-primary)]'
-                            : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
-                        }`}
+                        onClick={() => void fetchModelStatuses(true)}
+                        disabled={checkingModels}
+                        className="inline-flex items-center gap-1 text-[10px] font-semibold text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
                       >
-                        <span>{model}</span>
-                        {selectedModel === model && <Check size={13} />}
+                        <RefreshCw size={11} className={checkingModels ? 'animate-spin' : ''} />
+                        <span>{checkingModels ? 'Checking...' : 'Refresh'}</span>
                       </button>
-                    ))}
+                    </div>
+                    <div className="space-y-1">
+                      {MODEL_LIST.map((m) => {
+                        const isSelected = resolveModelDefinition(selectedModel).id === m.id;
+                        const st = modelStatuses[m.id];
+                        const statusLabel = checkingModels && !st
+                          ? 'Checking'
+                          : st?.status === 'available'
+                            ? 'Available'
+                            : st?.status === 'degraded'
+                              ? 'Degraded'
+                              : st?.status === 'unavailable'
+                                ? 'Unavailable'
+                                : 'Checking';
+                        const badgeClass =
+                          statusLabel === 'Available'
+                            ? 'text-emerald-600 dark:text-emerald-400 bg-emerald-500/12 border-emerald-500/25'
+                            : statusLabel === 'Degraded'
+                              ? 'text-amber-600 dark:text-amber-300 bg-amber-500/12 border-amber-500/25'
+                              : statusLabel === 'Unavailable'
+                                ? 'text-rose-600 dark:text-rose-400 bg-rose-500/12 border-rose-500/25'
+                                : 'text-[var(--text-muted)] bg-[var(--bg-secondary)] border-[var(--border-default)]';
+
+                        return (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => {
+                              onSelectModel(m.id);
+                              setShowModelMenu(false);
+                              if (st?.status === 'unavailable') {
+                                toast.showInfo(
+                                  `${m.shortName} Unavailable`,
+                                  `${st.reason || 'Provider unavailable'}. Switch to an available model or configure ${m.envKey}.`
+                                );
+                              } else {
+                                toast.showSuccess('Model Switched', `Now using ${m.shortName} (${m.providerName})`);
+                              }
+                            }}
+                            className={`w-full text-left px-2.5 py-2 rounded-xl text-xs transition flex items-start justify-between gap-2 cursor-pointer ${
+                              isSelected
+                                ? 'bg-[var(--accent-soft)] text-[var(--text-primary)] ring-1 ring-[var(--accent-primary)]/40'
+                                : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]'
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-bold text-[var(--text-primary)]">{m.shortName}</span>
+                                <span className="text-[10px] font-medium text-[var(--text-muted)]">· {m.providerName}</span>
+                              </div>
+                              <p className="text-[11px] text-[var(--text-muted)] truncate mt-0.5">{m.description}</p>
+                              {st?.status === 'unavailable' && st.reason && (
+                                <p className="text-[10px] text-rose-500 truncate mt-0.5">{st.reason}</p>
+                              )}
+                            </div>
+                            <div className="flex flex-col items-end gap-1 shrink-0">
+                              <span className={`px-1.5 py-0.5 rounded-full text-[9px] font-bold border ${badgeClass}`}>
+                                {statusLabel}
+                              </span>
+                              {isSelected && <Check size={13} className="text-[var(--accent-primary)]" />}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
               </div>

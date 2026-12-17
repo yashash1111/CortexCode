@@ -7,6 +7,7 @@ export async function POST(req: NextRequest) {
     const message = body.message || body.content || '';
     const history = Array.isArray(body.history) ? body.history : [];
     const mode = typeof body.mode === 'string' ? body.mode : 'chat';
+    const model = typeof body.model === 'string' ? body.model : undefined;
     const mediaParts = Array.isArray(body.mediaParts) ? body.mediaParts : [];
     const relevantMemories = Array.isArray(body.relevantMemories) ? body.relevantMemories : [];
     const stream = Boolean(body.stream);
@@ -24,7 +25,8 @@ export async function POST(req: NextRequest) {
         history,
         mode,
         mediaParts,
-        relevantMemories
+        relevantMemories,
+        model
       );
       return new Response(sseStream, {
         headers: {
@@ -40,7 +42,8 @@ export async function POST(req: NextRequest) {
       history,
       mode,
       mediaParts,
-      relevantMemories
+      relevantMemories,
+      model
     );
 
     return NextResponse.json({

@@ -256,3 +256,36 @@ test('15. Mode isolation, relevant memories, and multimodal mediaParts are forma
   assert.equal(contents[0].parts.length, 2);
   assert.equal(contents[0].parts[1].inlineData?.mimeType, 'image/png');
 });
+
+test('16. Strict model routing uses exact selected provider and never silently substitutes', async () => {
+  resetEnv();
+  process.env.GEMINI_API_KEY = 'test-gemini';
+
+  // Requesting GPT-4o without OPENAI_API_KEY must fail explicitly instead of silently falling back to Gemini
+  await assert.rejects(
+    () => generateAiResponseServer('Hi', [], 'chat', [], [], 'CortexCode AI (GPT-4o)'),
+    (err: unknown) =>
+      err instanceof AiProviderError &&
+      err.status === 503 &&
+      err.code === 'MISSING_API_KEY' &&
+      /OPENAI_API_KEY/i.test(err.message)
+  );
+
+  // Requesting GPT-4o with OPENAI_API_KEY calls api.openai.com with model gpt-4o
+  process.env.OPENAI_API_KEY = 'test-openai';
+  let calledUrl = '';
+  globalThis.fetch = (async (url: unknown) => {
+    calledUrl = String(url);
+    return new Response(
+      JSON.stringify({ choices: [{ message: { content: 'GPT-4o live mock reply' } }] }),
+      { status: 200 }
+    );
+  }) as typeof fetch;
+
+  const gptOut = await generateAiResponseServer('Hi', [], 'chat', [], [], 'CortexCode AI (GPT-4o)');
+  assert.equal(gptOut, 'GPT-4o live mock reply');
+  assert.match(calledUrl, /api\.openai\.com\/v1\/chat\/completions/);
+
+  globalThis.fetch = ORIGINAL_FETCH;
+  process.env = { ...ORIGINAL_ENV };
+});

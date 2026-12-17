@@ -16,6 +16,7 @@ import {
 import { useAuth } from '@/providers/AuthProvider';
 import { useTheme, type ThemeMode } from '@/providers/ThemeProvider';
 import SubscriptionBadge from '@/components/SubscriptionBadge';
+import SignOutModal from '@/components/SignOutModal';
 
 interface MenuItem {
   label: string;
@@ -34,6 +35,7 @@ export default function UserAvatarDropdown({
   const { user, logout, loading } = useAuth();
   const { theme, setTheme } = useTheme();
   const [open, setOpen] = useState(false);
+  const [showSignOutModal, setShowSignOutModal] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -76,10 +78,13 @@ export default function UserAvatarDropdown({
     router.push(href);
   };
 
-  const handleSignOut = async () => {
+  const handleSignOutClick = () => {
     setOpen(false);
+    setShowSignOutModal(true);
+  };
+
+  const confirmSignOut = async () => {
     await logout();
-    router.replace('/login');
   };
 
   const isAdmin =
@@ -235,7 +240,7 @@ export default function UserAvatarDropdown({
             type="button"
             role="menuitem"
             tabIndex={open ? 0 : -1}
-            onClick={handleSignOut}
+            onClick={handleSignOutClick}
             className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold text-rose-500 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400 transition-all duration-150 cursor-pointer text-left outline-none focus:bg-rose-500/10"
           >
             <LogOut className="w-4 h-4 shrink-0" />
@@ -243,6 +248,11 @@ export default function UserAvatarDropdown({
           </button>
         </div>
       </div>
+      <SignOutModal
+        open={showSignOutModal}
+        onCancel={() => setShowSignOutModal(false)}
+        onConfirm={confirmSignOut}
+      />
     </div>
   );
 }

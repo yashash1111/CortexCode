@@ -9,6 +9,8 @@ import {
 } from 'lucide-react';
 import NotificationBell, { type AppNotification, type AppNotificationType } from '@/components/NotificationBell';
 import UserAvatarDropdown from '@/components/UserAvatarDropdown';
+import SignOutModal from '@/components/SignOutModal';
+import { resolveModelDefinition } from '@/lib/modelRegistry';
 import Sidebar from '@/features/chat/Sidebar';
 import EmptyState from '@/features/chat/EmptyState';
 import MessageItem from '@/features/chat/MessageItem';
@@ -241,7 +243,27 @@ function WorkspaceContent() {
   }, [searchQuery, hydrated]);
 
   // Model & AI Generation State
-  const [selectedModel, setSelectedModel] = useState('CortexCode AI (GPT-4o)');
+  const [selectedModel, setSelectedModel] = useState('CortexCode AI (Gemini Pro)');
+  const [showSignOutModal, setShowSignOutModal] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const userKey = user?.email ? `cortexcode_selected_model_${user.email.toLowerCase()}` : null;
+      const saved = (userKey && localStorage.getItem(userKey)) || localStorage.getItem('cortexcode_selected_model');
+      if (saved) setSelectedModel(saved);
+    } catch { /* ignore */ }
+  }, [user?.email]);
+
+  const handleSelectModel = (model: string) => {
+    setSelectedModel(model);
+    try {
+      localStorage.setItem('cortexcode_selected_model', model);
+      if (user?.email) {
+        localStorage.setItem(`cortexcode_selected_model_${user.email.toLowerCase()}`, model);
+      }
+    } catch { /* ignore */ }
+  };
   const [inputMessage, setInputMessage] = useState('');
 
   useEffect(() => {
@@ -890,6 +912,7 @@ function WorkspaceContent() {
               message: fullPrompt,
               history: historyPayload,
               mode: activeMode,
+              model: selectedModel,
               mediaParts,
               relevantMemories,
               stream: true,
@@ -900,65 +923,42 @@ function WorkspaceContent() {
             const reader = localRes.body.getReader();
             const decoder = new TextDecoder('utf-8');
             let sseBuffer = '';
-            let revealedLen = 0;
-            let streamDone = false;
 
-            // Smooth word-by-word progressive reveal as SSE chunks arrive
-            const revealTimer = setInterval(() => {
-              if (revealedLen < streamedContent.length) {
-                const remaining = streamedContent.length - revealedLen;
-                const step = Math.max(4, Math.min(18, Math.ceil(remaining / 6)));
-                revealedLen = Math.min(streamedContent.length, revealedLen + step);
-                const visibleText = streamedContent.slice(0, revealedLen);
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              sseBuffer += decoder.decode(value, { stream: true });
+              const lines = sseBuffer.split('\n');
+              sseBuffer = lines.pop() || '';
+
+              let chunkUpdated = false;
+              for (const line of lines) {
+                const trimmed = line.trim();
+                if (!trimmed.startsWith('data: ')) continue;
+                const dataStr = trimmed.slice(6).trim();
+                if (!dataStr || dataStr === '[DONE]') continue;
+                try {
+                  const parsed = JSON.parse(dataStr);
+                  if (parsed?.error) {
+                    localErrorMsg = String(parsed.error);
+                  } else if (parsed?.content) {
+                    streamedContent += parsed.content;
+                    chunkUpdated = true;
+                  }
+                } catch { /* ignore partial chunk */ }
+              }
+
+              if (chunkUpdated) {
+                const liveText = streamedContent;
+                const activeModelLabel = resolveModelDefinition(selectedModel).shortName;
                 setMessages(prev =>
                   prev.map(m =>
                     m.id === tempAiMsgId
-                      ? { ...m, isThinking: false, isStreaming: true, content: visibleText }
+                      ? { ...m, isThinking: false, isStreaming: true, content: liveText, model: activeModelLabel }
                       : m
                   )
                 );
-              } else if (streamDone) {
-                clearInterval(revealTimer);
               }
-            }, 14);
-
-            try {
-              while (true) {
-                const { done, value } = await reader.read();
-                if (done) break;
-                sseBuffer += decoder.decode(value, { stream: true });
-                const lines = sseBuffer.split('\n');
-                sseBuffer = lines.pop() || '';
-
-                for (const line of lines) {
-                  const trimmed = line.trim();
-                  if (!trimmed.startsWith('data: ')) continue;
-                  const dataStr = trimmed.slice(6).trim();
-                  if (!dataStr || dataStr === '[DONE]') continue;
-                  try {
-                    const parsed = JSON.parse(dataStr);
-                    if (parsed?.error) {
-                      localErrorMsg = String(parsed.error);
-                    } else if (parsed?.content) {
-                      streamedContent += parsed.content;
-                    }
-                  } catch { /* ignore partial chunk */ }
-                }
-              }
-              streamDone = true;
-
-              // Wait briefly for the progressive reveal to finish typing out remaining text
-              await new Promise<void>((resolve) => {
-                const checkDone = setInterval(() => {
-                  if (revealedLen >= streamedContent.length || controller.signal.aborted) {
-                    clearInterval(checkDone);
-                    clearInterval(revealTimer);
-                    resolve();
-                  }
-                }, 20);
-              });
-            } finally {
-              clearInterval(revealTimer);
             }
           } else if (localRes.ok) {
             const localJson = await localRes.json().catch(() => ({}));
@@ -1063,7 +1063,7 @@ function WorkspaceContent() {
         onArchiveConversation={handleArchiveConversation}
         onClearAllChats={handleClearAllChats}
         onOpenSettings={() => setShowSettingsModal(true)}
-        onLogout={() => router.push('/logout')}
+        onLogout={() => setShowSignOutModal(true)}
         isCollapsed={isSidebarCollapsed}
         onToggleCollapse={() => setIsSidebarCollapsed(!isSidebarCollapsed)}
         searchQuery={searchQuery}
@@ -1250,7 +1250,7 @@ function WorkspaceContent() {
               activeMode={activeMode}
               onModeChange={handleModeChange}
               selectedModel={selectedModel}
-              onSelectModel={setSelectedModel}
+              onSelectModel={handleSelectModel}
               tokensUsed={usageStats.tokensUsed}
             />
 
@@ -1397,10 +1397,13 @@ function WorkspaceContent() {
 
             <div className="pt-6 mt-4 border-t border-[var(--border-default)] flex justify-between">
               <button
-                onClick={() => router.push('/logout')}
-                className="px-5 py-2.5 bg-[var(--status-error-bg)] hover:opacity-90 text-[var(--status-error)] font-bold text-xs rounded-xl flex items-center gap-2 border border-[var(--status-error-border)] transition"
+                onClick={() => {
+                  setShowSettingsModal(false);
+                  setShowSignOutModal(true);
+                }}
+                className="px-5 py-2.5 bg-[var(--status-error-bg)] hover:opacity-90 text-[var(--status-error)] font-bold text-xs rounded-xl flex items-center gap-2 border border-[var(--status-error-border)] transition cursor-pointer"
               >
-                <LogOut size={15} /> Logout
+                <LogOut size={15} /> Sign Out
               </button>
               <button
                 onClick={() => {
@@ -1415,6 +1418,14 @@ function WorkspaceContent() {
           </div>
         </div>
       )}
+
+      <SignOutModal
+        open={showSignOutModal}
+        onCancel={() => setShowSignOutModal(false)}
+        onConfirm={async () => {
+          await logout();
+        }}
+      />
     </div>
   );
 }

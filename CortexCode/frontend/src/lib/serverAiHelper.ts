@@ -1,3 +1,5 @@
+import { resolveModelDefinition, type ModelDefinition } from './modelRegistry';
+
 /**
  * Centralized Server AI Helper for Next.js App Router API routes.
  * 1. Routes through the CortexCode Express backend AI Gateway when available.
@@ -340,13 +342,206 @@ async function tryDirectProviderCall(
   throw lastError || new AiProviderError('AI provider failed to generate a response.', 502, 'AI_PROVIDER_ERROR');
 }
 
+function buildOpenAICompatibleMessages(
+  systemPrompt: string,
+  history: ChatHistoryItem[],
+  prompt: string,
+  mediaParts: MediaPart[] = []
+) {
+  const normalizedHistory = history
+    .slice(-20)
+    .filter((m) => m && typeof m.content === 'string' && m.content.trim())
+    .map((m) => ({
+      role: m.role === 'assistant' || m.role === 'model' ? 'assistant' : 'user',
+      content: m.content!.trim(),
+    }));
+
+  const imageParts = mediaParts.filter((m) => m.mimeType.startsWith('image/') && m.data);
+  const userContent =
+    imageParts.length > 0
+      ? [
+          { type: 'text', text: prompt },
+          ...imageParts.map((img) => ({
+            type: 'image_url',
+            image_url: { url: `data:${img.mimeType};base64,${img.data}` },
+          })),
+        ]
+      : prompt;
+
+  return [{ role: 'system', content: systemPrompt }, ...normalizedHistory, { role: 'user', content: userContent }];
+}
+
+async function callStrictSelectedModel(
+  modelDef: ModelDefinition,
+  prompt: string,
+  history: ChatHistoryItem[],
+  mode: string,
+  mediaParts: MediaPart[],
+  relevantMemories: MemoryContextItem[]
+): Promise<string> {
+  const apiKey = process.env[modelDef.envKey]?.trim();
+  if (!apiKey) {
+    throw new AiProviderError(
+      `${modelDef.shortName} (${modelDef.providerName}) is unavailable because ${modelDef.envKey} is not configured on the server. Please select an available model such as Gemini Pro.`,
+      503,
+      'MISSING_API_KEY'
+    );
+  }
+
+  const systemPrompt = buildSystemPrompt(mode, relevantMemories);
+
+  if (modelDef.provider === 'openai' || modelDef.provider === 'deepseek') {
+    const endpoint =
+      modelDef.provider === 'openai'
+        ? 'https://api.openai.com/v1/chat/completions'
+        : 'https://api.deepseek.com/chat/completions';
+    const messages = buildOpenAICompatibleMessages(
+      systemPrompt,
+      history,
+      prompt,
+      modelDef.provider === 'openai' ? mediaParts : []
+    );
+
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      signal: AbortSignal.timeout(15000),
+      body: JSON.stringify({
+        model: modelDef.apiModel,
+        messages,
+        max_tokens: modelDef.maxTokens,
+      }),
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw classifyHttpFailure(modelDef.providerName, res.status, errText);
+    }
+
+    const data = await res.json().catch(() => null);
+    const text = (data as { choices?: Array<{ message?: { content?: string } }> } | null)?.choices?.[0]?.message?.content?.trim();
+    if (!text) {
+      throw new AiProviderError(`${modelDef.providerName} returned an empty response.`, 502, 'EMPTY_RESPONSE');
+    }
+    return text;
+  }
+
+  if (modelDef.provider === 'anthropic') {
+    const messages = history
+      .slice(-20)
+      .filter((m) => m && typeof m.content === 'string' && m.content.trim())
+      .map((m) => ({
+        role: m.role === 'assistant' || m.role === 'model' ? 'assistant' : 'user',
+        content: m.content!.trim(),
+      }));
+    const imageParts = mediaParts.filter((m) => m.mimeType.startsWith('image/') && m.data);
+    const userContent =
+      imageParts.length > 0
+        ? [
+            ...imageParts.map((img) => ({
+              type: 'image',
+              source: { type: 'base64', media_type: img.mimeType, data: img.data },
+            })),
+            { type: 'text', text: prompt },
+          ]
+        : prompt;
+    messages.push({ role: 'user', content: userContent as unknown as string });
+
+    const res = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': apiKey,
+        'anthropic-version': '2023-06-01',
+      },
+      signal: AbortSignal.timeout(15000),
+      body: JSON.stringify({
+        model: modelDef.apiModel,
+        system: systemPrompt,
+        max_tokens: modelDef.maxTokens,
+        messages,
+      }),
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw classifyHttpFailure('Anthropic', res.status, errText);
+    }
+
+    const data = (await res.json().catch(() => null)) as {
+      content?: Array<{ type?: string; text?: string }>;
+    } | null;
+    const text = data?.content?.filter((c) => c.type === 'text' && c.text).map((c) => c.text).join('').trim();
+    if (!text) {
+      throw new AiProviderError('Anthropic returned an empty response.', 502, 'EMPTY_RESPONSE');
+    }
+    return text;
+  }
+
+  // Google Gemini strict path
+  const contents = buildGeminiContents(history, prompt, mediaParts);
+  const candidates = [modelDef.apiModel, ...(modelDef.fallbackApiModel ? [modelDef.fallbackApiModel] : [])];
+  let lastError: AiProviderError | null = null;
+  for (const m of candidates) {
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${m}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(12000),
+          body: JSON.stringify({
+            systemInstruction: { parts: [{ text: systemPrompt }] },
+            generationConfig: buildFastGeminiConfig(m),
+            contents,
+          }),
+        }
+      );
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        lastError = classifyHttpFailure('Google Gemini', res.status, errText);
+        if (lastError.status === 401 || lastError.status === 429) break;
+        continue;
+      }
+      const data = await res.json().catch(() => null);
+      if (!data) {
+        lastError = new AiProviderError('Google Gemini returned malformed JSON.', 502, 'MALFORMED_RESPONSE');
+        continue;
+      }
+      const text = extractGeminiText(data).trim();
+      if (!text) {
+        lastError = new AiProviderError('Google Gemini returned an empty response.', 502, 'EMPTY_RESPONSE');
+        continue;
+      }
+      return text;
+    } catch (err: unknown) {
+      lastError =
+        err instanceof AiProviderError
+          ? err
+          : (err as { name?: string })?.name === 'TimeoutError'
+            ? new AiProviderError('Google Gemini request timed out.', 504, 'PROVIDER_TIMEOUT')
+            : new AiProviderError('Network error while contacting Google Gemini.', 502, 'NETWORK_ERROR');
+    }
+  }
+  throw lastError || new AiProviderError('Google Gemini failed to respond.', 502, 'AI_PROVIDER_ERROR');
+}
+
 export async function generateAiResponseServer(
   prompt: string,
   history: ChatHistoryItem[] = [],
   mode: string = 'chat',
   mediaParts: MediaPart[] = [],
-  relevantMemories: MemoryContextItem[] = []
+  relevantMemories: MemoryContextItem[] = [],
+  selectedModel?: string
 ): Promise<string> {
+  if (selectedModel) {
+    const modelDef = resolveModelDefinition(selectedModel);
+    return await callStrictSelectedModel(modelDef, prompt, history, mode, mediaParts, relevantMemories);
+  }
+
   const backendUrl =
     process.env.API_URL ||
     process.env.NEXT_PUBLIC_API_URL ||
@@ -385,16 +580,128 @@ export async function generateAiResponseServer(
  * Uses Gemini `streamGenerateContent?alt=sse` for instant first-token latency,
  * and emits real errors if the provider fails rather than returning fake fallback text.
  */
+function streamOpenAICompatible(
+  endpoint: string,
+  apiKey: string,
+  modelName: string,
+  providerLabel: string,
+  messages: unknown[],
+  maxTokens: number
+): Promise<ReadableStream<Uint8Array>> {
+  const encoder = new TextEncoder();
+  return fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    },
+    signal: AbortSignal.timeout(15000),
+    body: JSON.stringify({ model: modelName, messages, max_tokens: maxTokens, stream: true }),
+  }).then(async (upstream) => {
+    if (!upstream.ok || !upstream.body) {
+      const errText = await upstream.text().catch(() => '');
+      throw classifyHttpFailure(providerLabel, upstream.status, errText);
+    }
+    const reader = upstream.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    return new ReadableStream<Uint8Array>({
+      async start(controller) {
+        let buffer = '';
+        let emittedChars = 0;
+        try {
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split('\n');
+            buffer = lines.pop() || '';
+            for (const line of lines) {
+              const trimmed = line.trim();
+              if (!trimmed.startsWith('data:')) continue;
+              const dataStr = trimmed.slice(5).trim();
+              if (!dataStr || dataStr === '[DONE]') continue;
+              try {
+                const parsed = JSON.parse(dataStr) as {
+                  choices?: Array<{ delta?: { content?: string; reasoning_content?: string } }>;
+                };
+                const delta = parsed?.choices?.[0]?.delta?.content || '';
+                if (delta) {
+                  emittedChars += delta.length;
+                  controller.enqueue(encoder.encode(`data: ${JSON.stringify({ content: delta })}\n\n`));
+                }
+              } catch { /* ignore partial chunk */ }
+            }
+          }
+          if (emittedChars === 0) {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify({ error: `${providerLabel} returned an empty response.` })}\n\n`));
+          }
+          controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+        } catch {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ error: `${providerLabel} stream interrupted.` })}\n\n`));
+        } finally {
+          controller.close();
+        }
+      },
+    });
+  });
+}
+
 export async function generateAiStreamServer(
   prompt: string,
   history: ChatHistoryItem[] = [],
   mode: string = 'chat',
   mediaParts: MediaPart[] = [],
-  relevantMemories: MemoryContextItem[] = []
+  relevantMemories: MemoryContextItem[] = [],
+  selectedModel?: string
 ): Promise<ReadableStream<Uint8Array>> {
   const encoder = new TextEncoder();
-  const geminiKey = process.env.GEMINI_API_KEY?.trim();
   const systemPrompt = buildSystemPrompt(mode, relevantMemories);
+
+  if (selectedModel) {
+    const modelDef = resolveModelDefinition(selectedModel);
+    const apiKey = process.env[modelDef.envKey]?.trim();
+    if (!apiKey) {
+      throw new AiProviderError(
+        `${modelDef.shortName} (${modelDef.providerName}) is unavailable because ${modelDef.envKey} is not configured on the server. Please select an available model such as Gemini Pro.`,
+        503,
+        'MISSING_API_KEY'
+      );
+    }
+
+    if (modelDef.provider === 'openai' || modelDef.provider === 'deepseek') {
+      const endpoint =
+        modelDef.provider === 'openai'
+          ? 'https://api.openai.com/v1/chat/completions'
+          : 'https://api.deepseek.com/chat/completions';
+      const messages = buildOpenAICompatibleMessages(
+        systemPrompt,
+        history,
+        prompt,
+        modelDef.provider === 'openai' ? mediaParts : []
+      );
+      return await streamOpenAICompatible(
+        endpoint,
+        apiKey,
+        modelDef.apiModel,
+        modelDef.providerName,
+        messages,
+        modelDef.maxTokens
+      );
+    }
+
+    if (modelDef.provider === 'anthropic') {
+      const reply = await callStrictSelectedModel(modelDef, prompt, history, mode, mediaParts, relevantMemories);
+      return new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ content: reply })}\n\n`));
+          controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+          controller.close();
+        },
+      });
+    }
+  }
+
+  const geminiKey = process.env.GEMINI_API_KEY?.trim();
 
   if (geminiKey) {
     const contents = buildGeminiContents(history, prompt, mediaParts);
