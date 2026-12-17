@@ -12,8 +12,9 @@ Renaming the historical folder would break existing production `_prisma_migratio
   npx prisma migrate deploy
   ```
 - **Brand-New Empty Databases (Local / CI / New Environments):**
-  Run the safe, guarded bootstrap script (which refuses to run if `"User"` already exists):
+  The supported fresh-install strategy uses `npx prisma db push --skip-generate` followed by baseline `npx prisma migrate resolve --applied` for the 9 historical migrations (it does **not** replay the 9 historical SQL files sequentially).
+  Run with explicit confirmation:
   ```bash
-  DATABASE_URL="postgresql://..." npm run prisma:bootstrap
+  CONFIRM_EMPTY_DATABASE_BOOTSTRAP=YES DATABASE_URL="postgresql://..." npm run prisma:bootstrap
   ```
-  This pushes `schema.prisma`, records all 9 baseline migrations in `_prisma_migrations`, and verifies `prisma migrate status` and `prisma migrate deploy` succeed cleanly.
+  `bootstrap-db.sh` fails closed if `CONFIRM_EMPTY_DATABASE_BOOTSTRAP=YES` is missing, if `DATABASE_URL` matches a known production/rollback target, if database identity cannot be determined, or if any non-system tables, views, materialized views, custom enums/types, or `_prisma_migrations` already exist.
