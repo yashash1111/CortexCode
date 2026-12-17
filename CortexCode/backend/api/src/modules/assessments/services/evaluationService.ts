@@ -785,32 +785,39 @@ export class EvaluationService {
       s.percentage = s.total > 0 ? EvaluationService.formatScore((s.earned / s.total) * 100) : 100;
     });
 
-    const mcqScorePct = mcqTotal > 0 ? EvaluationService.formatScore((mcqEarned / mcqTotal) * 100) : 100;
-    const codingScorePct = codingTotal > 0 ? EvaluationService.formatScore((codingEarned / codingTotal) * 100) : 100;
-    const subjectiveScorePct = subjectiveTotal > 0 ? EvaluationService.formatScore((subjectiveEarned / subjectiveTotal) * 100) : 100;
-    const comprehensionScorePct = comprehensionTotal > 0 ? EvaluationService.formatScore((comprehensionEarned / comprehensionTotal) * 100) : 100;
+    const mcqScorePct = mcqTotal > 0 ? EvaluationService.formatScore((mcqEarned / mcqTotal) * 100) : 0;
+    const codingScorePct = codingTotal > 0 ? EvaluationService.formatScore((codingEarned / codingTotal) * 100) : 0;
+    const subjectiveScorePct = subjectiveTotal > 0 ? EvaluationService.formatScore((subjectiveEarned / subjectiveTotal) * 100) : 0;
+    const comprehensionScorePct = comprehensionTotal > 0 ? EvaluationService.formatScore((comprehensionEarned / comprehensionTotal) * 100) : 0;
 
-    // Overall Score Calculation (Weighted vs Summation)
+    // Overall Score Calculation (normalize weights over categories that actually exist in the assessment)
     let overallScore: number;
     const totalEarned = mcqEarned + codingEarned + subjectiveEarned + comprehensionEarned;
     const totalPossible = mcqTotal + codingTotal + subjectiveTotal + comprehensionTotal;
 
-    if (scoringPolicy.mcqWeight && scoringPolicy.codingWeight) {
-      const wMcq = scoringPolicy.mcqWeight || 0.25;
-      const wCode = scoringPolicy.codingWeight || 0.35;
-      const wSubj = scoringPolicy.subjectiveWeight || 0.25;
-      const wComp = scoringPolicy.comprehensionWeight || 0.15;
+    if (scoringPolicy.mcqWeight || scoringPolicy.codingWeight || scoringPolicy.subjectiveWeight || scoringPolicy.comprehensionWeight) {
+      const wMcq = mcqTotal > 0 ? (scoringPolicy.mcqWeight ?? 0.25) : 0;
+      const wCode = codingTotal > 0 ? (scoringPolicy.codingWeight ?? 0.35) : 0;
+      const wSubj = subjectiveTotal > 0 ? (scoringPolicy.subjectiveWeight ?? 0.25) : 0;
+      const wComp = comprehensionTotal > 0 ? (scoringPolicy.comprehensionWeight ?? 0.15) : 0;
+      const activeWeightSum = wMcq + wCode + wSubj + wComp;
 
-      overallScore = EvaluationService.formatScore(
-        (mcqScorePct * wMcq) +
-        (codingScorePct * wCode) +
-        (subjectiveScorePct * wSubj) +
-        (comprehensionScorePct * wComp)
-      );
+      if (activeWeightSum > 0) {
+        overallScore = EvaluationService.formatScore(
+          ((mcqScorePct * wMcq) +
+            (codingScorePct * wCode) +
+            (subjectiveScorePct * wSubj) +
+            (comprehensionScorePct * wComp)) / activeWeightSum
+        );
+      } else {
+        overallScore = totalPossible > 0
+          ? EvaluationService.formatScore((totalEarned / totalPossible) * 100)
+          : 0;
+      }
     } else {
       overallScore = totalPossible > 0
         ? EvaluationService.formatScore((totalEarned / totalPossible) * 100)
-        : 85;
+        : 0;
     }
 
     // Topic Analysis & Knowledge Gap Detection
