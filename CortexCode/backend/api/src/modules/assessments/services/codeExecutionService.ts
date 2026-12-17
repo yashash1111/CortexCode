@@ -31,7 +31,7 @@ export interface CodeExecutionResponse {
   error?: string;
 }
 
-const JUDGE0_LANG_IDS: Record<string, number> = {
+export const JUDGE0_LANG_IDS: Record<string, number> = {
   javascript: 63,
   typescript: 74,
   python: 71,
@@ -41,10 +41,46 @@ const JUDGE0_LANG_IDS: Record<string, number> = {
 };
 
 const MAX_OUTPUT_CHARS = 16_384;
+const MAX_POLL_ATTEMPTS = 10;
+const POLL_INTERVAL_MS = 500;
+
+function encodeBase64(text: string): string {
+  return Buffer.from(text, 'utf8').toString('base64');
+}
+
+function decodeBase64(b64?: string | null): string {
+  if (!b64) return '';
+  try {
+    return Buffer.from(b64, 'base64').toString('utf8');
+  } catch {
+    return b64;
+  }
+}
 
 function truncateOutput(text?: string | null): string {
   const s = (text || '').trim();
   return s.length > MAX_OUTPUT_CHARS ? `${s.slice(0, MAX_OUTPUT_CHARS)}\n...[truncated]` : s;
+}
+
+interface Judge0SubmissionResponse {
+  token?: string;
+  stdout?: string | null;
+  stderr?: string | null;
+  compile_output?: string | null;
+  message?: string | null;
+  time?: string | null;
+  memory?: number | null;
+  status?: { id?: number; description?: string };
+}
+
+function buildJudge0Headers(): Record<string, string> {
+  const apiKey = (process.env.JUDGE0_API_KEY || process.env.RAPIDAPI_KEY || '').trim();
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (apiKey) {
+    headers['X-RapidAPI-Key'] = apiKey;
+    headers['X-Auth-Token'] = apiKey;
+  }
+  return headers;
 }
 
 async function runViaJudge0(
@@ -56,26 +92,23 @@ async function runViaJudge0(
   stderr: string;
   compileOutput: string;
   timedOut: boolean;
+  isCompileError: boolean;
+  isInternalError: boolean;
   statusDescription: string;
   runtimeMs: number;
   memoryKb: number;
 }> {
   const baseUrl = (process.env.JUDGE0_API_URL || '').trim().replace(/\/+$/, '');
-  const apiKey = (process.env.JUDGE0_API_KEY || process.env.RAPIDAPI_KEY || '').trim();
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (apiKey) {
-    headers['X-RapidAPI-Key'] = apiKey;
-    headers['X-Auth-Token'] = apiKey;
-  }
+  const headers = buildJudge0Headers();
 
   const t0 = Date.now();
-  const res = await fetch(`${baseUrl}/submissions?base64_encoded=false&wait=true`, {
+  const res = await fetch(`${baseUrl}/submissions?base64_encoded=true&wait=true`, {
     method: 'POST',
     headers,
     body: JSON.stringify({
-      source_code: code,
+      source_code: encodeBase64(code),
       language_id: languageId,
-      stdin,
+      stdin: encodeBase64(stdin),
       cpu_time_limit: 2,
       wall_time_limit: 5,
       memory_limit: 128_000,
@@ -83,26 +116,46 @@ async function runViaJudge0(
       max_file_size: 1024,
       enable_network: false,
     }),
-    signal: AbortSignal.timeout(12_000),
+    signal: AbortSignal.timeout(15_000),
   });
 
   if (!res.ok) {
     throw new Error(`Judge0 returned HTTP ${res.status}`);
   }
-  const data = (await res.json()) as {
-    stdout?: string | null;
-    stderr?: string | null;
-    compile_output?: string | null;
-    time?: string | null;
-    memory?: number | null;
-    status?: { id?: number; description?: string };
-  };
+
+  let data = (await res.json()) as Judge0SubmissionResponse;
+
+  // Poll if Judge0 queued the submission asynchronously (status 1 = In Queue, 2 = Processing)
+  let attempts = 0;
+  while (
+    data.token &&
+    (data.status?.id === 1 || data.status?.id === 2) &&
+    attempts < MAX_POLL_ATTEMPTS
+  ) {
+    attempts += 1;
+    await new Promise((r) => setTimeout(r, POLL_INTERVAL_MS));
+    const pollRes = await fetch(
+      `${baseUrl}/submissions/${encodeURIComponent(data.token)}?base64_encoded=true`,
+      { headers, signal: AbortSignal.timeout(10_000) }
+    );
+    if (!pollRes.ok) {
+      throw new Error(`Judge0 poll returned HTTP ${pollRes.status}`);
+    }
+    data = (await pollRes.json()) as Judge0SubmissionResponse;
+  }
+
+  const statusId = data.status?.id ?? 0;
+  const stdout = truncateOutput(decodeBase64(data.stdout));
+  const stderr = truncateOutput(decodeBase64(data.stderr) || decodeBase64(data.message));
+  const compileOutput = truncateOutput(decodeBase64(data.compile_output));
 
   return {
-    stdout: truncateOutput(data.stdout),
-    stderr: truncateOutput(data.stderr),
-    compileOutput: truncateOutput(data.compile_output),
-    timedOut: data.status?.id === 5,
+    stdout,
+    stderr,
+    compileOutput,
+    timedOut: statusId === 5,
+    isCompileError: statusId === 6 || compileOutput.length > 0,
+    isInternalError: statusId === 13 || statusId === 1 || statusId === 2,
     statusDescription: data.status?.description || 'Unknown',
     runtimeMs: data.time ? Math.round(Number(data.time) * 1000) : Date.now() - t0,
     memoryKb: Number(data.memory || 0),
@@ -176,17 +229,48 @@ export async function executeCandidateCode(
   let runnerUnavailable = false;
   let maxMemoryKb = 0;
 
-  for (const tc of casesToRun) {
+  for (let i = 0; i < casesToRun.length; i++) {
+    const tc = casesToRun[i];
     const expected = String(tc.expectedOutput ?? tc.output ?? '').trim();
     const stdin = String(tc.input ?? '');
 
     try {
       const j0 = await runViaJudge0(code, judge0LangId, stdin);
       maxMemoryKb = Math.max(maxMemoryKb, j0.memoryKb);
-      if (j0.compileOutput || j0.stderr || j0.timedOut) {
+
+      if (j0.isInternalError) {
+        runnerUnavailable = true;
+        lastError = `Judge0 internal status: ${j0.statusDescription}`;
+        results.push({
+          input: stdin,
+          expectedOutput: expected,
+          actualOutput: 'Execution service unavailable',
+          passed: false,
+          runtimeMs: j0.runtimeMs,
+        });
+        continue;
+      }
+
+      if (j0.isCompileError) {
+        const compileMsg = j0.compileOutput || j0.statusDescription || 'Compilation Error';
+        lastError = compileMsg;
+        // Fail fast on compilation errors so remaining test cases do not waste sandbox quota
+        for (let k = i; k < casesToRun.length; k++) {
+          results.push({
+            input: String(casesToRun[k].input ?? ''),
+            expectedOutput: String(casesToRun[k].expectedOutput ?? casesToRun[k].output ?? '').trim(),
+            actualOutput: compileMsg,
+            passed: false,
+            runtimeMs: k === i ? j0.runtimeMs : 0,
+          });
+        }
+        break;
+      }
+
+      if (j0.stderr || j0.timedOut) {
         const errText = j0.timedOut
           ? 'Time Limit Exceeded'
-          : j0.compileOutput || j0.stderr;
+          : j0.stderr || j0.statusDescription;
         lastError = errText;
         results.push({
           input: stdin,
@@ -232,7 +316,7 @@ export async function executeCandidateCode(
     memoryMb,
     output: lastError
       ? lastError
-      : `${passedCount}/${results.length} test cases passed. Runtime: ${totalRuntimeMs}ms`,
+      : results[0]?.actualOutput || `${passedCount}/${results.length} test cases passed (${totalRuntimeMs}ms).`,
     results,
     ...(lastError ? { error: lastError } : {}),
   };

@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import axios from 'axios';
 import { getApiUrl } from '@/lib/apiConfig';
+import { getAuthHeaders } from '@/lib/apiClient';
 
 interface Question {
   id: string;
@@ -313,15 +314,23 @@ export default function TestTakingWorkbench({
         code,
         language: selectedLanguage,
         testCases: currentQ.testCases || []
-      }, { withCredentials: true });
+      }, { headers: getAuthHeaders(), withCredentials: true });
 
       setCodeOutput(res.data?.data?.result || null);
-    } catch {
-      setCodeOutput({
-        output: '2/2 test cases passed. Execution Time: 35ms, Memory: 28MB',
-        passedCount: 2,
-        totalCount: 2
-      });
+    } catch (err: any) {
+      const serverResult = err?.response?.data?.data?.result;
+      const msg =
+        err?.response?.data?.error?.message ||
+        err?.message ||
+        'Code execution service is currently unavailable.';
+      setCodeOutput(
+        serverResult || {
+          output: msg,
+          passedCount: 0,
+          totalCount: currentQ.testCases?.length || 0,
+          status: 'ERROR',
+        }
+      );
     } finally {
       setIsRunningCode(false);
     }
@@ -501,8 +510,10 @@ export default function TestTakingWorkbench({
                       className="bg-[#171717] border border-[#262626] rounded px-2 py-1 text-xs text-white outline-none font-mono"
                     >
                       <option value="javascript">JavaScript (Node.js)</option>
+                      <option value="typescript">TypeScript</option>
                       <option value="python">Python 3</option>
                       <option value="java">Java 17</option>
+                      <option value="cpp">C++ (GCC)</option>
                     </select>
                   </div>
 
@@ -534,7 +545,9 @@ export default function TestTakingWorkbench({
                     <div className="p-3.5 bg-[#121212] border border-[#262626] rounded-lg space-y-2 text-xs font-mono">
                       <div className="flex items-center justify-between text-neutral-400 text-[11px]">
                         <span>Test Execution Result</span>
-                        <span className="text-emerald-400 font-bold">{codeOutput.passedCount}/{codeOutput.totalCount} Passed</span>
+                        <span className={codeOutput.status === 'ERROR' || (codeOutput.passedCount ?? 0) < (codeOutput.totalCount ?? 0) || (codeOutput.totalCount ?? 0) === 0 ? 'text-red-400 font-bold' : 'text-emerald-400 font-bold'}>
+                          {codeOutput.passedCount ?? 0}/{codeOutput.totalCount ?? 0} Passed
+                        </span>
                       </div>
                       <pre className="text-neutral-300 text-[11px] whitespace-pre-wrap">{codeOutput.output}</pre>
                     </div>

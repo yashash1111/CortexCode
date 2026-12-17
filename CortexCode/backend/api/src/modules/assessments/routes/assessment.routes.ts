@@ -1,7 +1,9 @@
 import { Router } from 'express';
+import { authenticate } from '../../../middleware/auth.middleware';
 import { AssessmentController } from '../controllers/assessment.controller';
 
 const router = Router();
+router.use(authenticate);
 
 // 1. Static & Collection Endpoints (MUST be registered before /:id)
 router.get('/', AssessmentController.list);

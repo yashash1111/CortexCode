@@ -18,6 +18,25 @@ const inMemorySessions = new Map<string, any>();
 const inMemoryAnswers = new Map<string, Map<string, any>>();
 const inMemoryResults = new Map<string, any>();
 const inMemoryQuestionBank = new Map<string, GeneratedQuestion>();
+const codeRunRateLimits = new Map<string, { count: number; resetAt: number }>();
+
+function checkCodeRunQuota(userId: string): boolean {
+  const now = Date.now();
+  const entry = codeRunRateLimits.get(userId);
+  if (!entry || now >= entry.resetAt) {
+    codeRunRateLimits.set(userId, { count: 1, resetAt: now + 60_000 });
+    return true;
+  }
+  if (entry.count >= 20) return false;
+  entry.count += 1;
+  return true;
+}
+
+function isSessionOwnerOrAdmin(session: any, req: Request): boolean {
+  const userId = req.user?.userId;
+  if (!userId) return false;
+  return !session?.userId || session.userId === userId;
+}
 
 // Seed default Question Bank into memory
 SEED_QUESTION_BANK.forEach(q => {
@@ -780,6 +799,9 @@ export class AssessmentController {
       if (!session) {
         return res.status(404).json({ success: false, error: { message: 'Active session not found.' } });
       }
+      if (!isSessionOwnerOrAdmin(session, req)) {
+        return res.status(403).json({ success: false, error: { message: 'Access denied to this assessment session.' } });
+      }
 
       const now = new Date();
       const expiresAt = new Date(session.expiresAt);
@@ -841,6 +863,9 @@ export class AssessmentController {
 
       const session = inMemorySessions.get(sessionId);
       if (session) {
+        if (!isSessionOwnerOrAdmin(session, req)) {
+          return res.status(403).json({ success: false, error: { message: 'Access denied to this assessment session.' } });
+        }
         if (currentQuestionIndex !== undefined) session.currentQuestionIndex = currentQuestionIndex;
         if (currentSectionId !== undefined) session.currentSectionId = currentSectionId;
         session.updatedAt = new Date().toISOString();
@@ -874,7 +899,40 @@ export class AssessmentController {
    */
   static async runCode(req: Request, res: Response) {
     try {
+      const userId = req.user?.userId;
+      if (!userId) {
+        return res.status(401).json({ success: false, error: { message: 'Authentication required.' } });
+      }
+      if (!checkCodeRunQuota(userId)) {
+        return res.status(429).json({
+          success: false,
+          error: { message: 'Execution rate limit exceeded. Please wait before running more code.' },
+        });
+      }
+
+      const { sessionId } = req.params;
+      const existingSession = inMemorySessions.get(sessionId);
+      if (existingSession && !isSessionOwnerOrAdmin(existingSession, req)) {
+        return res.status(403).json({
+          success: false,
+          error: { message: 'Access denied to this assessment session.' },
+        });
+      }
+
       const { code, language, testCases } = req.body;
+      if (typeof code !== 'string' || code.length > 100_000) {
+        return res.status(400).json({
+          success: false,
+          error: { message: 'Source code must be a string under 100KB.' },
+        });
+      }
+      if (testCases !== undefined && (!Array.isArray(testCases) || testCases.length > 20)) {
+        return res.status(400).json({
+          success: false,
+          error: { message: 'testCases must be an array of at most 20 items.' },
+        });
+      }
+
       const result = await executeCandidateCode(code, language, testCases || []);
       if (result.serviceUnavailable) {
         return res.status(503).json({
@@ -898,8 +956,11 @@ export class AssessmentController {
       const { answers } = req.body;
 
       let session = inMemorySessions.get(sessionId);
+      if (session && !isSessionOwnerOrAdmin(session, req)) {
+        return res.status(403).json({ success: false, error: { message: 'Access denied to this assessment session.' } });
+      }
       if (!session) {
-        session = { id: sessionId, assessmentId: 'asm-101', userId: 'usr-candidate', status: 'ACTIVE' };
+        session = { id: sessionId, assessmentId: 'asm-101', userId: req.user!.userId, status: 'ACTIVE' };
         inMemorySessions.set(sessionId, session);
       }
 

@@ -282,7 +282,14 @@ export class EvaluationService {
 
     // 1. Objective Sandboxed Execution
     const execResult = await executeCandidateCode(code, language, testCases);
-    const passedRatio = execResult.totalCount > 0 ? (execResult.passedCount / execResult.totalCount) : 0.8;
+    const passedRatio =
+      execResult.serviceUnavailable || execResult.error
+        ? 0
+        : execResult.totalCount > 0
+          ? execResult.passedCount / execResult.totalCount
+          : execResult.success
+            ? 1
+            : 0;
     const objectiveMarks = EvaluationService.formatScore(passedRatio * maxMarks);
 
     // 2. AI Code Analysis (Complexity & Quality Analysis)
