@@ -876,6 +876,13 @@ export class AssessmentController {
     try {
       const { code, language, testCases } = req.body;
       const result = await executeCandidateCode(code, language, testCases || []);
+      if (result.serviceUnavailable) {
+        return res.status(503).json({
+          success: false,
+          error: { message: result.error || 'Isolated code execution service is unavailable.' },
+          data: { result },
+        });
+      }
       return res.status(200).json({ success: true, data: { result } });
     } catch {
       return res.status(500).json({ success: false, error: { message: 'Code execution failed.' } });

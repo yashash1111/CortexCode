@@ -1,9 +1,8 @@
-import vm from 'vm';
-
 /**
- * CortexCode Sandboxed Code Execution Engine
- * Uses Judge0 when JUDGE0_API_URL is configured, or Node's isolated vm.Context
- * with strict 1500ms timeout for JavaScript. Never returns fake passing results.
+ * CortexCode Isolated Code Execution Engine
+ * Strictly delegates untrusted candidate code to an external isolated Judge0
+ * sandbox (cgroups/namespaces, non-root, network disabled, CPU/memory/process limits).
+ * Never executes untrusted code inside the Express API process.
  */
 
 export interface TestCase {
@@ -22,6 +21,7 @@ export interface TestCaseResult {
 
 export interface CodeExecutionResponse {
   success: boolean;
+  serviceUnavailable?: boolean;
   passedCount: number;
   totalCount: number;
   runtimeMs: number;
@@ -40,11 +40,26 @@ const JUDGE0_LANG_IDS: Record<string, number> = {
   c: 50,
 };
 
+const MAX_OUTPUT_CHARS = 16_384;
+
+function truncateOutput(text?: string | null): string {
+  const s = (text || '').trim();
+  return s.length > MAX_OUTPUT_CHARS ? `${s.slice(0, MAX_OUTPUT_CHARS)}\n...[truncated]` : s;
+}
+
 async function runViaJudge0(
   code: string,
   languageId: number,
   stdin: string
-): Promise<{ stdout: string; stderr: string; compileOutput: string; timedOut: boolean; runtimeMs: number; memoryKb: number }> {
+): Promise<{
+  stdout: string;
+  stderr: string;
+  compileOutput: string;
+  timedOut: boolean;
+  statusDescription: string;
+  runtimeMs: number;
+  memoryKb: number;
+}> {
   const baseUrl = (process.env.JUDGE0_API_URL || '').trim().replace(/\/+$/, '');
   const apiKey = (process.env.JUDGE0_API_KEY || process.env.RAPIDAPI_KEY || '').trim();
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -63,8 +78,12 @@ async function runViaJudge0(
       stdin,
       cpu_time_limit: 2,
       wall_time_limit: 5,
+      memory_limit: 128_000,
+      max_processes_and_or_threads: 30,
+      max_file_size: 1024,
+      enable_network: false,
     }),
-    signal: AbortSignal.timeout(10_000),
+    signal: AbortSignal.timeout(12_000),
   });
 
   if (!res.ok) {
@@ -80,66 +99,14 @@ async function runViaJudge0(
   };
 
   return {
-    stdout: (data.stdout || '').trim(),
-    stderr: (data.stderr || '').trim(),
-    compileOutput: (data.compile_output || '').trim(),
+    stdout: truncateOutput(data.stdout),
+    stderr: truncateOutput(data.stderr),
+    compileOutput: truncateOutput(data.compile_output),
     timedOut: data.status?.id === 5,
+    statusDescription: data.status?.description || 'Unknown',
     runtimeMs: data.time ? Math.round(Number(data.time) * 1000) : Date.now() - t0,
     memoryKb: Number(data.memory || 0),
   };
-}
-
-function runJavaScriptInVm(
-  code: string,
-  stdin: string
-): { stdout: string; error: string | null; timedOut: boolean; runtimeMs: number } {
-  const t0 = Date.now();
-  const logs: string[] = [];
-  const sandbox = {
-    input: stdin,
-    STDIN: stdin,
-    console: {
-      log: (...args: unknown[]) => logs.push(args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ')),
-      error: (...args: unknown[]) => logs.push(args.map((a) => (typeof a === 'string' ? a : JSON.stringify(a))).join(' ')),
-    },
-    Math,
-    JSON,
-    Number,
-    String,
-    Boolean,
-    Array,
-    Object,
-    Date,
-    RegExp,
-    Map,
-    Set,
-    parseInt,
-    parseFloat,
-    isNaN,
-    isFinite,
-  };
-
-  try {
-    const context = vm.createContext(sandbox);
-    const script = new vm.Script(code, { filename: 'candidate.js' });
-    const returned = script.runInContext(context, { timeout: 1500 });
-    const out = logs.length > 0 ? logs.join('\n').trim() : returned !== undefined ? String(returned).trim() : '';
-    return {
-      stdout: out,
-      error: null,
-      timedOut: false,
-      runtimeMs: Math.max(1, Date.now() - t0),
-    };
-  } catch (err: any) {
-    const msg = String(err?.message || err || 'Runtime Error');
-    const timedOut = /timed out/i.test(msg);
-    return {
-      stdout: logs.join('\n').trim(),
-      error: timedOut ? 'Time Limit Exceeded (1500ms)' : `${err?.name || 'Error'}: ${msg}`,
-      timedOut,
-      runtimeMs: Math.max(1, Date.now() - t0),
-    };
-  }
 }
 
 export async function executeCandidateCode(
@@ -166,22 +133,38 @@ export async function executeCandidateCode(
   const judge0Url = (process.env.JUDGE0_API_URL || '').trim();
   const judge0LangId = JUDGE0_LANG_IDS[lang];
 
-  if (!judge0Url && lang !== 'javascript') {
+  if (!judge0Url) {
+    const msg = 'Secure isolated code execution service (Judge0) is not configured (JUDGE0_API_URL missing).';
+    return {
+      success: false,
+      serviceUnavailable: true,
+      passedCount: 0,
+      totalCount: testCases.length,
+      runtimeMs: 0,
+      memoryMb: 0,
+      output: msg,
+      results: testCases.map((tc) => ({
+        input: tc.input || '',
+        expectedOutput: String(tc.expectedOutput ?? tc.output ?? ''),
+        actualOutput: 'Execution service unavailable',
+        passed: false,
+        runtimeMs: 0,
+      })),
+      error: msg,
+    };
+  }
+
+  if (!judge0LangId) {
+    const msg = `Unsupported language: ${lang}. Supported languages: ${Object.keys(JUDGE0_LANG_IDS).join(', ')}.`;
     return {
       success: false,
       passedCount: 0,
       totalCount: testCases.length,
       runtimeMs: 0,
       memoryMb: 0,
-      output: `Execution unavailable: JUDGE0_API_URL is not configured for ${lang}.`,
-      results: testCases.map((tc) => ({
-        input: tc.input || '',
-        expectedOutput: String(tc.expectedOutput ?? tc.output ?? ''),
-        actualOutput: 'Compiler service not configured',
-        passed: false,
-        runtimeMs: 0,
-      })),
-      error: `Judge0 compiler service is not configured for ${lang}.`,
+      output: msg,
+      results: [],
+      error: msg,
     };
   }
 
@@ -190,80 +173,59 @@ export async function executeCandidateCode(
   const results: TestCaseResult[] = [];
   let passedCount = 0;
   let lastError: string | undefined;
+  let runnerUnavailable = false;
   let maxMemoryKb = 0;
 
   for (const tc of casesToRun) {
     const expected = String(tc.expectedOutput ?? tc.output ?? '').trim();
     const stdin = String(tc.input ?? '');
 
-    if (judge0Url && judge0LangId) {
-      try {
-        const j0 = await runViaJudge0(code, judge0LangId, stdin);
-        maxMemoryKb = Math.max(maxMemoryKb, j0.memoryKb);
-        if (j0.compileOutput || j0.stderr || j0.timedOut) {
-          const errText = j0.timedOut
-            ? 'Time Limit Exceeded'
-            : j0.compileOutput || j0.stderr;
-          lastError = errText;
-          results.push({
-            input: stdin,
-            expectedOutput: expected,
-            actualOutput: errText,
-            passed: false,
-            runtimeMs: j0.runtimeMs,
-          });
-        } else {
-          const passed = expected === '' ? true : j0.stdout === expected;
-          if (passed) passedCount += 1;
-          results.push({
-            input: stdin,
-            expectedOutput: expected,
-            actualOutput: j0.stdout,
-            passed,
-            runtimeMs: j0.runtimeMs,
-          });
-        }
-      } catch (err: any) {
-        const msg = err?.message || 'Judge0 execution failed';
-        lastError = msg;
+    try {
+      const j0 = await runViaJudge0(code, judge0LangId, stdin);
+      maxMemoryKb = Math.max(maxMemoryKb, j0.memoryKb);
+      if (j0.compileOutput || j0.stderr || j0.timedOut) {
+        const errText = j0.timedOut
+          ? 'Time Limit Exceeded'
+          : j0.compileOutput || j0.stderr;
+        lastError = errText;
         results.push({
           input: stdin,
           expectedOutput: expected,
-          actualOutput: msg,
+          actualOutput: errText,
           passed: false,
-          runtimeMs: Date.now() - startTime,
-        });
-      }
-    } else {
-      const vmRes = runJavaScriptInVm(code, stdin);
-      if (vmRes.error) {
-        lastError = vmRes.error;
-        results.push({
-          input: stdin,
-          expectedOutput: expected,
-          actualOutput: vmRes.error,
-          passed: false,
-          runtimeMs: vmRes.runtimeMs,
+          runtimeMs: j0.runtimeMs,
         });
       } else {
-        const passed = expected === '' ? true : vmRes.stdout === expected;
+        const passed = expected === '' ? true : j0.stdout === expected;
         if (passed) passedCount += 1;
         results.push({
           input: stdin,
           expectedOutput: expected,
-          actualOutput: vmRes.stdout,
+          actualOutput: j0.stdout,
           passed,
-          runtimeMs: vmRes.runtimeMs,
+          runtimeMs: j0.runtimeMs,
         });
       }
+    } catch (err: any) {
+      runnerUnavailable = true;
+      const msg = err?.message || 'Judge0 execution service unavailable';
+      lastError = msg;
+      results.push({
+        input: stdin,
+        expectedOutput: expected,
+        actualOutput: 'Execution service unavailable',
+        passed: false,
+        runtimeMs: Date.now() - startTime,
+      });
     }
   }
 
   const totalRuntimeMs = Math.max(1, Date.now() - startTime);
-  const memoryMb = maxMemoryKb > 0 ? Math.round(maxMemoryKb / 1024) : Math.round(process.memoryUsage().heapUsed / (1024 * 1024));
+  const memoryMb = maxMemoryKb > 0 ? Math.round(maxMemoryKb / 1024) : 0;
 
   return {
     success: !lastError && passedCount === results.length,
+    ...(runnerUnavailable ? { serviceUnavailable: true } : {}),
     passedCount,
     totalCount: results.length,
     runtimeMs: totalRuntimeMs,
