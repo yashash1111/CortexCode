@@ -145,7 +145,6 @@ export function SupportAdminSection({
         form.append('attachments', f);
       }
       const res = await apiClient.post(`/api/support/admin/tickets/${detail.id}/replies`, form, {
-        headers: { 'Content-Type': 'multipart/form-data' },
         timeout: 60000,
         onUploadProgress: (ev) => {
           if (ev.total) setUploadProgress(Math.round((ev.loaded / ev.total) * 100));

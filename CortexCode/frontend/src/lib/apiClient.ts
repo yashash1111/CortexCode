@@ -29,6 +29,10 @@ export function getAuthHeaders(): Record<string, string> {
 
 // Request Interceptor: attach Authorization Bearer token for trusted CortexCode API origins
 apiClient.interceptors.request.use((config) => {
+  if (typeof FormData !== 'undefined' && config.data instanceof FormData && config.headers) {
+    // Let the browser/Axios set Content-Type with the exact multipart boundary
+    delete config.headers['Content-Type'];
+  }
   if (isTrustedApiTarget(config.url, config.baseURL)) {
     const token = readValidAccessToken();
     if (token && !config.headers?.Authorization) {

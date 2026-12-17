@@ -172,7 +172,6 @@ function UserSupportCenterInner() {
         form.append('attachments', f);
       }
       const res = await apiClient.post('/api/support/tickets', form, {
-        headers: { 'Content-Type': 'multipart/form-data' },
         timeout: 60000,
         onUploadProgress: (ev) => {
           if (ev.total) setCreateProgress(Math.round((ev.loaded / ev.total) * 100));
@@ -213,7 +212,6 @@ function UserSupportCenterInner() {
         form.append('attachments', f);
       }
       const res = await apiClient.post(`/api/support/tickets/${detail.id}/messages`, form, {
-        headers: { 'Content-Type': 'multipart/form-data' },
         timeout: 60000,
         onUploadProgress: (ev) => {
           if (ev.total) setReplyProgress(Math.round((ev.loaded / ev.total) * 100));

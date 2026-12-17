@@ -98,6 +98,14 @@ const nextConfig: NextConfig = {
         destination: `${backendUrl}/api/notifications/:path*`,
       },
       {
+        source: '/api/support',
+        destination: `${backendUrl}/api/support`,
+      },
+      {
+        source: '/api/support/:path*',
+        destination: `${backendUrl}/api/support/:path*`,
+      },
+      {
         source: '/api/backend-health',
         destination: `${backendUrl}/health`,
       },
