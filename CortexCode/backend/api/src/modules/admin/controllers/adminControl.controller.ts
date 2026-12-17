@@ -1,6 +1,6 @@
 import { Request, Response } from 'express';
 import { z } from 'zod';
-import { AdminDashboardService } from '../services/adminDashboard.service';
+import { AdminDashboardService, type OverviewDateRange } from '../services/adminDashboard.service';
 import { AdminManagementService } from '../services/adminManagement.service';
 import { AdminOtpService } from '../services/adminOtp.service';
 import { GRANULAR_ADMIN_PERMISSIONS } from '../services/adminHierarchy';
@@ -52,9 +52,12 @@ export class AdminControlController {
     }
   }
 
-  static async getOverview(_req: Request, res: Response) {
+  static async getOverview(req: Request, res: Response) {
     try {
-      const data = await AdminDashboardService.getOverviewMetrics();
+      const range = (req.query.range ? String(req.query.range) : 'all') as OverviewDateRange;
+      const from = req.query.from ? String(req.query.from) : undefined;
+      const to = req.query.to ? String(req.query.to) : undefined;
+      const data = await AdminDashboardService.getOverviewMetrics({ range, from, to });
       return res.json({ success: true, data });
     } catch {
       return res.status(500).json({ success: false, error: { message: 'Failed to load admin overview.' } });

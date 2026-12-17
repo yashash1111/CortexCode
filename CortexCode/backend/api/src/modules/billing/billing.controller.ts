@@ -4,6 +4,7 @@ import prisma from '../../config/prisma';
 import { EntitlementService } from './entitlement.service';
 import { SUBSCRIPTION_PLANS } from './plans';
 import { getRazorpayConfig, RazorpayBillingService } from './razorpay.service';
+import { buildPaymentReceiptPdf } from './receiptPdf';
 
 const createOrderSchema = z.object({
   planCode: z.enum(['pro_monthly', 'pro_yearly']),
@@ -148,6 +149,60 @@ export class BillingController {
       });
     } catch {
       return res.status(500).json({ success: false, error: { message: 'Failed to cancel subscription.' } });
+    }
+  }
+
+  static async downloadInvoicePdf(req: Request, res: Response) {
+    try {
+      const userId = req.user!.userId;
+      const paymentId = String(req.params.paymentId || '').trim();
+      const payment = await prisma.payment.findFirst({
+        where: { id: paymentId, userId },
+        include: {
+          user: { select: { name: true, email: true } },
+          plan: { select: { code: true, name: true, billingPeriodDays: true } },
+        },
+      });
+
+      if (!payment) {
+        return res.status(404).json({ success: false, error: { message: 'Receipt not found.' } });
+      }
+
+      const invoiceNumber = `CC-INV-${payment.id.replace(/-/g, '').slice(0, 8).toUpperCase()}`;
+      const billingPeriod =
+        payment.plan?.code === 'pro_yearly' || (payment.plan?.billingPeriodDays || 0) >= 365
+          ? 'Yearly (365 days)'
+          : 'Monthly (30 days)';
+      const amountInrFormatted = `INR ${(payment.amount / 100).toLocaleString('en-IN', {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })}`;
+
+      const pdfBuffer = buildPaymentReceiptPdf({
+        invoiceNumber,
+        customerName: payment.user?.name || 'CortexCode Customer',
+        customerEmail: payment.user?.email || '',
+        planName: payment.plan?.name || 'CortexCode Pro',
+        billingPeriod,
+        amountInrFormatted,
+        currency: payment.currency || 'INR',
+        paymentDate: new Date(payment.capturedAt || payment.createdAt).toLocaleDateString('en-IN', {
+          day: '2-digit',
+          month: 'short',
+          year: 'numeric',
+        }),
+        status: payment.status,
+        razorpayOrderId: payment.razorpayOrderId,
+        razorpayPaymentId: payment.razorpayPaymentId || 'Pending',
+        method: (payment.method || 'Razorpay').toUpperCase(),
+      });
+
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="${invoiceNumber}.pdf"`);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      return res.send(pdfBuffer);
+    } catch {
+      return res.status(500).json({ success: false, error: { message: 'Failed to generate receipt PDF.' } });
     }
   }
 

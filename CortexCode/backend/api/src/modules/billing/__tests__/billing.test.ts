@@ -6,6 +6,7 @@ import {
   verifyRazorpayPaymentSignature,
   verifyRazorpayWebhookSignature,
 } from '../razorpay.service';
+import { buildPaymentReceiptPdf } from '../receiptPdf';
 
 test('Plan mapping enforces exact names, prices, and billing periods', () => {
   assert.equal(SUBSCRIPTION_PLANS.free.name, 'Free');
@@ -82,4 +83,30 @@ test('Razorpay webhook signature verification validates raw body and rejects inv
   assert.equal(verifyRazorpayWebhookSignature(rawBody, validSig, webhookSecret), true);
   assert.equal(verifyRazorpayWebhookSignature(rawBody, 'invalid_sig', webhookSecret), false);
   assert.equal(verifyRazorpayWebhookSignature(rawBody, validSig, ''), false);
+});
+
+test('PDF payment receipt generator outputs valid PDF 1.4 with verified payment metadata', () => {
+  const pdf = buildPaymentReceiptPdf({
+    invoiceNumber: 'CC-INV-12345678',
+    customerName: 'Yashash R Gowda',
+    customerEmail: 'yashash@example.com',
+    planName: 'CortexCode Pro Plus',
+    billingPeriod: 'Yearly (365 days)',
+    amountInrFormatted: 'INR 4,790.00',
+    currency: 'INR',
+    paymentDate: '17 Dec 2026',
+    status: 'captured',
+    razorpayOrderId: 'order_TEST123',
+    razorpayPaymentId: 'pay_TEST456',
+    method: 'UPI',
+  });
+
+  const text = pdf.toString('utf8');
+  assert.ok(text.startsWith('%PDF-1.4'));
+  assert.ok(text.includes('%%EOF'));
+  assert.ok(text.includes('CC-INV-12345678'));
+  assert.ok(text.includes('CortexCode Pro Plus'));
+  assert.ok(text.includes('INR 4,790.00'));
+  assert.ok(text.includes('order_TEST123'));
+  assert.ok(text.includes('pay_TEST456'));
 });

@@ -112,6 +112,10 @@ function AdminControlCenterInner() {
   const [otpSending, setOtpSending] = useState(false);
   const [inviting, setInviting] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [livePolling, setLivePolling] = useState(true);
+  const [dateRange, setDateRange] = useState<'all' | 'today' | 'yesterday' | '7d' | '30d' | 'custom'>('all');
+  const [customFrom, setCustomFrom] = useState('');
+  const [customTo, setCustomTo] = useState('');
   const [createdActivationUrl, setCreatedActivationUrl] = useState<string | null>(null);
 
   const loadAdminContext = useCallback(async () => {
@@ -144,7 +148,12 @@ function AdminControlCenterInner() {
     if (accessState !== 'authorized') return;
     try {
       if (tab === 'overview' || tab === 'analytics') {
-        const res = await apiClient.get('/api/admin/control/overview');
+        const params = new URLSearchParams({ range: dateRange });
+        if (dateRange === 'custom') {
+          if (customFrom) params.set('from', customFrom);
+          if (customTo) params.set('to', customTo);
+        }
+        const res = await apiClient.get(`/api/admin/control/overview?${params.toString()}`);
         setOverview(res.data.data);
       } else if (tab === 'users') {
         const res = await apiClient.get(
@@ -173,11 +182,19 @@ function AdminControlCenterInner() {
         text: err?.response?.data?.error?.message || 'Unable to fetch section data.',
       });
     }
-  }, [accessState, tab, userSearch, userTier, adminMe?.isMainSuperAdmin]);
+  }, [accessState, tab, userSearch, userTier, dateRange, customFrom, customTo, adminMe?.isMainSuperAdmin]);
 
   useEffect(() => {
     loadTabData();
   }, [loadTabData]);
+
+  useEffect(() => {
+    if (!livePolling || accessState !== 'authorized') return;
+    const timer = setInterval(() => {
+      void loadTabData();
+    }, 15_000);
+    return () => clearInterval(timer);
+  }, [livePolling, accessState, loadTabData]);
 
   const handleRefresh = async () => {
     if (refreshing) return;
@@ -330,19 +347,33 @@ function AdminControlCenterInner() {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={handleRefresh}
-          disabled={refreshing}
-          className="group inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-xs font-semibold text-[var(--text-primary)] transition-all duration-200 active:scale-95 disabled:opacity-70 cursor-pointer"
-        >
-          <RefreshCw
-            className={`w-3.5 h-3.5 text-[#38BDF8] transition-transform duration-300 ${
-              refreshing ? 'animate-spin' : 'group-hover:rotate-45'
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setLivePolling((v) => !v)}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold cursor-pointer ${
+              livePolling
+                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-500'
+                : 'bg-[var(--bg-secondary)] border-[var(--border-default)] text-[var(--text-muted)]'
             }`}
-          />
-          <span>{refreshing ? 'Refreshing...' : 'Refresh'}</span>
-        </button>
+          >
+            <span className={`w-2 h-2 rounded-full ${livePolling ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'}`} />
+            <span>{livePolling ? 'Live (15s)' : 'Paused'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleRefresh}
+            disabled={refreshing}
+            className="group inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-xs font-semibold text-[var(--text-primary)] transition-all duration-200 active:scale-95 disabled:opacity-70 cursor-pointer"
+          >
+            <RefreshCw
+              className={`w-3.5 h-3.5 text-[#38BDF8] transition-transform duration-300 ${
+                refreshing ? 'animate-spin' : 'group-hover:rotate-45'
+              }`}
+            />
+            <span>{refreshing ? 'Refreshing...' : 'Refresh'}</span>
+          </button>
+        </div>
       </div>
 
       {statusMsg && (
@@ -381,23 +412,83 @@ function AdminControlCenterInner() {
 
       {/* OVERVIEW & ANALYTICS */}
       {(tab === 'overview' || tab === 'analytics') && overview && (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          {[
-            { label: 'Total Users', val: overview.users.total, sub: `${overview.users.onlineNow} online now` },
-            { label: 'Pro Subscribers', val: overview.users.proUsers, sub: `${overview.users.freeUsers} Free users` },
-            {
-              label: 'Verified Revenue',
-              val: `₹${(overview.payments.totalRevenueInrPaise / 100).toLocaleString()}`,
-              sub: `${overview.payments.verifiedCapturedCount} captured payments`,
-            },
-            { label: 'AI Requests', val: overview.activity.aiRequests, sub: `${overview.activity.resumeAnalyses} resumes · ${overview.activity.mockInterviews} interviews` },
-          ].map((card) => (
-            <div key={card.label} className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)]">
-              <div className="text-[11px] text-[var(--text-muted)]">{card.label}</div>
-              <div className="text-2xl font-bold text-[var(--text-primary)] mt-1">{card.val}</div>
-              <div className="text-[11px] text-[var(--text-muted)] mt-0.5">{card.sub}</div>
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)]">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'today', label: 'Today' },
+                  { id: 'yesterday', label: 'Yesterday' },
+                  { id: '7d', label: 'Last 7 Days' },
+                  { id: '30d', label: 'Last 30 Days' },
+                  { id: 'all', label: 'All Time' },
+                  { id: 'custom', label: 'Custom Range' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setDateRange(opt.id)}
+                  className={`px-3 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer ${
+                    dateRange === opt.id
+                      ? 'bg-[#2563EB] text-white'
+                      : 'bg-[var(--bg-secondary)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
             </div>
-          ))}
+            {dateRange === 'custom' && (
+              <div className="flex items-center gap-2 text-xs">
+                <input
+                  type="date"
+                  value={customFrom}
+                  onChange={(e) => setCustomFrom(e.target.value)}
+                  className="px-2 py-1 rounded-lg bg-[var(--input-bg)] border border-[var(--border-default)] text-xs text-[var(--text-primary)]"
+                />
+                <span className="text-[var(--text-muted)]">to</span>
+                <input
+                  type="date"
+                  value={customTo}
+                  onChange={(e) => setCustomTo(e.target.value)}
+                  className="px-2 py-1 rounded-lg bg-[var(--input-bg)] border border-[var(--border-default)] text-xs text-[var(--text-primary)]"
+                />
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            {[
+              { label: 'Total Users', val: overview.users.total, sub: `${overview.users.onlineNow} online now · ${overview.users.freeUsers} Free` },
+              {
+                label: 'Pro & Pro Plus',
+                val: overview.users.proUsers,
+                sub: `${overview.users.proMonthlyUsers ?? 0} Pro · ${overview.users.proYearlyUsers ?? 0} Pro Plus`,
+              },
+              {
+                label: 'Verified Revenue',
+                val: `₹${(overview.payments.totalRevenueInrPaise / 100).toLocaleString('en-IN')}`,
+                sub: `${overview.payments.verifiedCapturedCount} captured · ${overview.payments.failedCount ?? 0} failed · ${overview.payments.refundedCount ?? 0} refunded`,
+              },
+              {
+                label: 'AI Requests',
+                val: overview.activity.aiRequests,
+                sub: `Avg ${overview.activity.avgLatencyMs ?? 0}ms · ${overview.activity.resumeAnalyses} resumes · ${overview.activity.mockInterviews} interviews`,
+              },
+            ].map((card) => (
+              <div key={card.label} className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)]">
+                <div className="text-[11px] text-[var(--text-muted)]">{card.label}</div>
+                <div className="text-2xl font-bold text-[var(--text-primary)] mt-1">{card.val}</div>
+                <div className="text-[11px] text-[var(--text-muted)] mt-0.5">{card.sub}</div>
+              </div>
+            ))}
+          </div>
+          {(overview.payments.testRevenueInrPaise > 0 || overview.payments.liveRevenueInrPaise > 0) && (
+            <div className="text-[11px] text-[var(--text-muted)] px-1">
+              Revenue breakdown — Live: <strong>₹{((overview.payments.liveRevenueInrPaise || 0) / 100).toLocaleString('en-IN')}</strong> · Test-mode: <strong>₹{((overview.payments.testRevenueInrPaise || 0) / 100).toLocaleString('en-IN')}</strong>
+            </div>
+          )}
         </div>
       )}
 

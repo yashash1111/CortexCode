@@ -12,5 +12,6 @@ router.get('/status', BillingController.getStatus);
 router.post('/orders', BillingController.createOrder);
 router.post('/verify', BillingController.verifyPayment);
 router.post('/cancel', BillingController.cancelSubscription);
+router.get('/invoices/:paymentId/pdf', BillingController.downloadInvoicePdf);
 
 export default router;

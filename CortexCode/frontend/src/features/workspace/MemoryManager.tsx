@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react';
 import { Cpu, Plus, Trash2, Edit2, ShieldAlert, Folder, Code, UserCheck, Target, Search, X } from 'lucide-react';
 import { apiClient } from '@/lib/apiClient';
+import { useAuth } from '@/providers/AuthProvider';
 
 export interface MemoryItem {
   id: string;
@@ -25,6 +26,10 @@ const DEFAULT_MEMORIES: MemoryItem[] = [
 ];
 
 export default function MemoryManager() {
+  const { user } = useAuth();
+  const userScope = (user?.id || user?.email || 'guest').toLowerCase().replace(/[^a-z0-9._@-]/g, '_');
+  const MEMORIES_KEY = `cortexcode_user_memories_${userScope}`;
+  const MEMORIES_ENABLED_KEY = `cortexcode_memory_enabled_${userScope}`;
   const [memories, setMemories] = useState<MemoryItem[]>(DEFAULT_MEMORIES);
   const [memoryEnabled, setMemoryEnabled] = useState(true);
   const [filterCategory, setFilterCategory] = useState<string>('All');
@@ -42,9 +47,10 @@ export default function MemoryManager() {
     let active = true;
     queueMicrotask(() => {
       try {
-        const saved = localStorage.getItem('cortexcode_user_memories');
+        const saved = localStorage.getItem(MEMORIES_KEY);
         if (saved) setMemories(JSON.parse(saved));
-        const enabled = localStorage.getItem('cortexcode_memory_enabled');
+        else setMemories(user?.email && user.email !== 'guest@cortexcode.ai' ? [] : DEFAULT_MEMORIES);
+        const enabled = localStorage.getItem(MEMORIES_ENABLED_KEY);
         if (enabled !== null) setMemoryEnabled(enabled === 'true');
       } catch { /* ignore */ }
     });
@@ -53,21 +59,21 @@ export default function MemoryManager() {
       .then((res) => {
         if (!active) return;
         const remote = res.data?.data?.memories;
-        if (Array.isArray(remote) && remote.length > 0) {
+        if (Array.isArray(remote)) {
           setMemories(remote);
           try {
-            localStorage.setItem('cortexcode_user_memories', JSON.stringify(remote));
+            localStorage.setItem(MEMORIES_KEY, JSON.stringify(remote));
           } catch { /* ignore */ }
         }
       })
       .catch(() => { /* Keep local cache when unauthenticated/offline */ });
     return () => { active = false; };
-  }, []);
+  }, [MEMORIES_KEY, MEMORIES_ENABLED_KEY, user?.email]);
 
   const saveMemories = (updated: MemoryItem[]) => {
     setMemories(updated);
     try {
-      localStorage.setItem('cortexcode_user_memories', JSON.stringify(updated));
+      localStorage.setItem(MEMORIES_KEY, JSON.stringify(updated));
     } catch { /* ignore */ }
   };
 
@@ -75,7 +81,7 @@ export default function MemoryManager() {
     const next = !memoryEnabled;
     setMemoryEnabled(next);
     try {
-      localStorage.setItem('cortexcode_memory_enabled', String(next));
+      localStorage.setItem(MEMORIES_ENABLED_KEY, String(next));
     } catch { /* ignore */ }
   };
 

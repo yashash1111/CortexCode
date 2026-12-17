@@ -17,6 +17,7 @@ import {
   Calendar,
   ArrowUpRight,
   Printer,
+  Download,
   X,
   Zap,
 } from 'lucide-react';
@@ -913,9 +914,18 @@ export default function BillingDashboard() {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
           <div className="w-full max-w-md rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] p-6 shadow-2xl space-y-4">
             <div className="flex items-center justify-between border-b border-[var(--border-default)] pb-3">
-              <div>
-                <h3 className="text-base font-bold text-[var(--text-primary)]">CortexCode Payment Receipt</h3>
-                <p className="text-[11px] text-[var(--text-muted)]">Authoritative transaction summary</p>
+              <div className="flex items-center gap-3">
+                <img
+                  src="/logo.jpg"
+                  alt="CortexCode"
+                  className="w-9 h-9 rounded-xl object-cover border border-[var(--border-default)]"
+                />
+                <div>
+                  <h3 className="text-base font-bold text-[var(--text-primary)]">CortexCode Payment Receipt</h3>
+                  <p className="text-[11px] font-mono text-[var(--text-muted)]">
+                    CC-INV-{selectedInvoice.id.replace(/-/g, '').slice(0, 8).toUpperCase()}
+                  </p>
+                </div>
               </div>
               <button
                 type="button"
@@ -928,8 +938,12 @@ export default function BillingDashboard() {
             </div>
             <div className="space-y-2 text-xs">
               <div className="flex justify-between">
-                <span className="text-[var(--text-muted)]">Account</span>
-                <span className="font-semibold text-[var(--text-primary)]">{user?.email || 'Authenticated User'}</span>
+                <span className="text-[var(--text-muted)]">Customer</span>
+                <span className="font-semibold text-[var(--text-primary)]">{user?.name || 'CortexCode Customer'}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[var(--text-muted)]">Account Email</span>
+                <span className="font-medium text-[var(--text-secondary)]">{user?.email || 'Authenticated User'}</span>
               </div>
               <div className="flex justify-between">
                 <span className="text-[var(--text-muted)]">Plan</span>
@@ -938,7 +952,15 @@ export default function BillingDashboard() {
                 </span>
               </div>
               <div className="flex justify-between">
-                <span className="text-[var(--text-muted)]">Amount</span>
+                <span className="text-[var(--text-muted)]">Billing Period</span>
+                <span className="font-medium text-[var(--text-primary)]">
+                  {selectedInvoice.plan?.code === 'pro_yearly' || selectedInvoice.amount >= 400000
+                    ? 'Yearly (365 days)'
+                    : 'Monthly (30 days)'}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[var(--text-muted)]">Amount Paid</span>
                 <span className="font-bold text-[var(--text-primary)]">
                   {formatInr(selectedInvoice.amount)} {selectedInvoice.currency}
                 </span>
@@ -946,6 +968,10 @@ export default function BillingDashboard() {
               <div className="flex justify-between">
                 <span className="text-[var(--text-muted)]">Status</span>
                 <StatusPill status={selectedInvoice.status} />
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[var(--text-muted)]">Method</span>
+                <span className="uppercase font-medium text-[var(--text-primary)]">{selectedInvoice.method || 'Razorpay'}</span>
               </div>
               <div className="flex justify-between">
                 <span className="text-[var(--text-muted)]">Order ID</span>
@@ -958,20 +984,31 @@ export default function BillingDashboard() {
                 </div>
               )}
               <div className="flex justify-between">
-                <span className="text-[var(--text-muted)]">Date</span>
+                <span className="text-[var(--text-muted)]">Payment Date</span>
                 <span className="text-[var(--text-primary)]">
                   {new Date(selectedInvoice.capturedAt || selectedInvoice.createdAt).toLocaleString('en-IN')}
                 </span>
               </div>
+              <p className="text-[10px] text-[var(--text-muted)] pt-2 border-t border-[var(--border-default)]">
+                Tax note: No separate GST/tax breakdown calculated on this transaction.
+              </p>
             </div>
             <div className="flex items-center justify-end gap-2 pt-3 border-t border-[var(--border-default)]">
+              <a
+                href={`/api/billing/invoices/${encodeURIComponent(selectedInvoice.id)}/pdf`}
+                download={`CC-INV-${selectedInvoice.id.replace(/-/g, '').slice(0, 8).toUpperCase()}.pdf`}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Download PDF</span>
+              </a>
               <button
                 type="button"
                 onClick={() => window.print()}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-[var(--text-primary)] text-xs font-semibold cursor-pointer"
               >
                 <Printer className="w-3.5 h-3.5" />
-                <span>Print / Save PDF</span>
+                <span>Print</span>
               </button>
             </div>
           </div>

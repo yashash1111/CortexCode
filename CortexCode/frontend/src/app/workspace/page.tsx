@@ -69,10 +69,13 @@ function WorkspaceContent() {
   const [attachedFiles, setAttachedFiles] = useState<AttachedFile[]>([]);
   const [isDragging, setIsDragging] = useState(false);
 
-  // ── localStorage keys ─────────────────────────────────────────────────────
-  const STORAGE_CONVS_KEY = 'cortexcode_conversations';
-  const STORAGE_ACTIVE_KEY = 'cortexcode_active_conv';
-  const msgKey = (id: string) => `cortexcode_msgs_${id}`;
+  // ── Per-user isolated localStorage keys ──────────────────────────────────
+  const userScope = (user?.id || user?.email || 'guest').toLowerCase().replace(/[^a-z0-9._@-]/g, '_');
+  const STORAGE_CONVS_KEY = `cortexcode_conversations_${userScope}`;
+  const STORAGE_ACTIVE_KEY = `cortexcode_active_conv_${userScope}`;
+  const msgKey = (id: string) => `cortexcode_msgs_${userScope}_${id}`;
+  const MEMORIES_KEY = `cortexcode_user_memories_${userScope}`;
+  const MEMORIES_ENABLED_KEY = `cortexcode_memory_enabled_${userScope}`;
 
   const saveConversations = (convs: Record<string, unknown[]>) => {
     try { localStorage.setItem(STORAGE_CONVS_KEY, JSON.stringify(convs)); } catch { /* ignore */ }
@@ -891,8 +894,8 @@ function WorkspaceContent() {
 
           let relevantMemories: Array<{ category?: string; key: string; value: string }> = [];
           try {
-            if (localStorage.getItem('cortexcode_memory_enabled') !== 'false') {
-              const rawMem = localStorage.getItem('cortexcode_user_memories');
+            if (localStorage.getItem(MEMORIES_ENABLED_KEY) !== 'false') {
+              const rawMem = localStorage.getItem(MEMORIES_KEY);
               const parsedMem = rawMem ? (JSON.parse(rawMem) as Array<{ category?: string; key: string; value: string }>) : [];
               const qTokens = new Set(userMsg.content.toLowerCase().split(/[^a-z0-9]+/).filter((t) => t.length >= 2));
               relevantMemories = parsedMem

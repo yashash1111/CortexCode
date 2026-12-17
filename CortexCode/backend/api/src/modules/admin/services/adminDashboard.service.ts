@@ -6,14 +6,60 @@ import { revokeUserSessions } from '../../users/services/securityService';
 import { assertNotTargetingMainSuperAdmin, type AdminAuthContext } from './adminHierarchy';
 import { recordAdminAuditLog } from './adminManagement.service';
 
+export type OverviewDateRange = 'all' | 'today' | 'yesterday' | '7d' | '30d' | 'custom';
+
+function resolveDateBounds(range: OverviewDateRange = 'all', from?: string, to?: string): { gte?: Date; lte?: Date } {
+  const now = new Date();
+  if (range === 'today') {
+    const start = new Date(now);
+    start.setHours(0, 0, 0, 0);
+    return { gte: start, lte: now };
+  }
+  if (range === 'yesterday') {
+    const start = new Date(now);
+    start.setDate(start.getDate() - 1);
+    start.setHours(0, 0, 0, 0);
+    const end = new Date(start);
+    end.setHours(23, 59, 59, 999);
+    return { gte: start, lte: end };
+  }
+  if (range === '7d') {
+    return { gte: new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000), lte: now };
+  }
+  if (range === '30d') {
+    return { gte: new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000), lte: now };
+  }
+  if (range === 'custom') {
+    const bounds: { gte?: Date; lte?: Date } = {};
+    if (from) {
+      const d = new Date(from);
+      if (!Number.isNaN(d.getTime())) bounds.gte = d;
+    }
+    if (to) {
+      const d = new Date(to);
+      if (!Number.isNaN(d.getTime())) {
+        d.setHours(23, 59, 59, 999);
+        bounds.lte = d;
+      }
+    }
+    return bounds;
+  }
+  return {};
+}
+
 export class AdminDashboardService {
-  static async getOverviewMetrics() {
+  static async getOverviewMetrics(params?: { range?: OverviewDateRange; from?: string; to?: string }) {
     const now = new Date();
     const startOfToday = new Date(now);
     startOfToday.setHours(0, 0, 0, 0);
     const startOfWeek = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
     const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
     const onlineCutoff = new Date(now.getTime() - 2 * 60 * 1000); // 2-minute heartbeat window
+    const range = params?.range || 'all';
+    const bounds = resolveDateBounds(range, params?.from, params?.to);
+    const createdAtFilter = bounds.gte || bounds.lte ? { createdAt: bounds } : {};
+    const startedAtFilter = bounds.gte || bounds.lte ? { startedAt: bounds } : {};
+    const capturedAtFilter = bounds.gte || bounds.lte ? { createdAt: bounds } : {};
 
     const [
       totalUsers,
@@ -24,10 +70,14 @@ export class AdminDashboardService {
       regWeek,
       regMonth,
       proUsers,
+      proMonthlyUsers,
+      proYearlyUsers,
       activeSubs,
       expiredSubs,
       cancelledSubs,
-      capturedPaymentsAgg,
+      capturedPayments,
+      failedPaymentsCount,
+      refundedPaymentsCount,
       totalPaymentsCount,
       aiUsageAgg,
       docsCount,
@@ -44,27 +94,43 @@ export class AdminDashboardService {
       prisma.user.count({ where: { createdAt: { gte: startOfWeek } } }),
       prisma.user.count({ where: { createdAt: { gte: startOfMonth } } }),
       prisma.userEntitlement.count({ where: { isPro: true } }),
+      prisma.userEntitlement.count({ where: { isPro: true, planCode: 'pro_monthly' } }),
+      prisma.userEntitlement.count({ where: { isPro: true, planCode: 'pro_yearly' } }),
       prisma.subscription.count({ where: { status: 'active' } }),
       prisma.subscription.count({ where: { status: 'expired' } }),
       prisma.subscription.count({ where: { status: 'cancelled' } }),
-      prisma.payment.aggregate({
-        where: { status: 'captured' },
-        _sum: { amount: true },
-        _count: { id: true },
+      prisma.payment.findMany({
+        where: { status: 'captured', ...capturedAtFilter },
+        select: { amount: true, metadata: true },
       }),
-      prisma.payment.count(),
+      prisma.payment.count({ where: { status: 'failed', ...createdAtFilter } }),
+      prisma.payment.count({ where: { status: 'refunded', ...createdAtFilter } }),
+      prisma.payment.count({ where: createdAtFilter }),
       prisma.usageLog.aggregate({
+        where: createdAtFilter,
         _sum: { totalTokens: true, estimatedCost: true },
+        _avg: { latencyMs: true },
         _count: { id: true },
       }),
-      prisma.document.count(),
-      prisma.repository.count(),
-      prisma.assessmentSession.count(),
-      prisma.mockInterviewSession.count(),
-      prisma.resumeAnalysis.count(),
+      prisma.document.count({ where: createdAtFilter }),
+      prisma.repository.count({ where: createdAtFilter }),
+      prisma.assessmentSession.count({ where: startedAtFilter }),
+      prisma.mockInterviewSession.count({ where: createdAtFilter }),
+      prisma.resumeAnalysis.count({ where: createdAtFilter }),
     ]);
 
+    let totalRevenueInrPaise = 0;
+    let liveRevenueInrPaise = 0;
+    let testRevenueInrPaise = 0;
+    for (const p of capturedPayments) {
+      totalRevenueInrPaise += p.amount;
+      const mode = (p.metadata as Record<string, unknown> | null)?.mode;
+      if (mode === 'live') liveRevenueInrPaise += p.amount;
+      else testRevenueInrPaise += p.amount;
+    }
+
     return {
+      range,
       users: {
         total: totalUsers,
         active: activeUsers,
@@ -75,6 +141,8 @@ export class AdminDashboardService {
         registrationsMonth: regMonth,
         freeUsers: Math.max(0, totalUsers - proUsers),
         proUsers,
+        proMonthlyUsers,
+        proYearlyUsers,
       },
       subscriptions: {
         active: activeSubs,
@@ -83,12 +151,17 @@ export class AdminDashboardService {
       },
       payments: {
         totalTransactions: totalPaymentsCount,
-        verifiedCapturedCount: capturedPaymentsAgg._count.id || 0,
-        totalRevenueInrPaise: capturedPaymentsAgg._sum.amount || 0,
+        verifiedCapturedCount: capturedPayments.length,
+        failedCount: failedPaymentsCount,
+        refundedCount: refundedPaymentsCount,
+        totalRevenueInrPaise,
+        liveRevenueInrPaise,
+        testRevenueInrPaise,
       },
       activity: {
         aiRequests: aiUsageAgg._count.id || 0,
         aiTokens: aiUsageAgg._sum.totalTokens || 0,
+        avgLatencyMs: Math.round(aiUsageAgg._avg.latencyMs || 0),
         documentsUploaded: docsCount,
         repositoriesConnected: reposCount,
         assessmentsCompleted: assessmentsCount,
