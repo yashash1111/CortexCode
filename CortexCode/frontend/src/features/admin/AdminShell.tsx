@@ -452,8 +452,8 @@ export function AdminShell({
           </div>
         </header>
 
-        {/* Global Date Range Bar for Overview & Billing */}
-        {showDateFilter && (activeTab === 'overview' || activeTab === 'billing') && (
+        {/* Global Date Range Bar for Overview, Billing & Monitoring */}
+        {showDateFilter && (activeTab === 'overview' || activeTab === 'billing' || activeTab === 'monitoring') && (
           <div className="px-4 sm:px-6 py-2.5 bg-[var(--bg-secondary)]/40 border-b border-[var(--border-default)] flex items-center justify-between gap-3 flex-wrap">
             <div className="flex items-center gap-1.5 flex-wrap">
               <Calendar className="w-3.5 h-3.5 text-[var(--text-muted)] mr-1" />
@@ -474,7 +474,7 @@ export function AdminShell({
             </div>
 
             {dateRange === 'custom' && (
-              <div className="flex items-center gap-2 text-xs">
+              <div className="flex items-center gap-2 text-xs flex-wrap">
                 <input
                   type="date"
                   value={customFrom}
@@ -488,6 +488,11 @@ export function AdminShell({
                   onChange={(e) => onCustomToChange(e.target.value)}
                   className="px-2 py-1 rounded-lg bg-[var(--bg-card)] border border-[var(--border-default)] text-xs text-[var(--text-primary)]"
                 />
+                {customFrom && customTo && customFrom > customTo && (
+                  <span className="text-[11px] font-semibold text-rose-500">
+                    Start date must be on or before end date
+                  </span>
+                )}
               </div>
             )}
           </div>

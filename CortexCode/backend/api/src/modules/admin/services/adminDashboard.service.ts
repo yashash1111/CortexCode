@@ -68,41 +68,57 @@ export function buildGenuineUserWhere(): Prisma.UserWhereInput {
 function resolveDateBounds(range: OverviewDateRange = 'all', from?: string, to?: string): { gte?: Date; lte?: Date } {
   const now = new Date();
   if (range === 'today') {
-    const start = new Date(now);
-    start.setHours(0, 0, 0, 0);
+    const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0, 0));
     return { gte: start, lte: now };
   }
   if (range === 'yesterday') {
-    const start = new Date(now);
-    start.setDate(start.getDate() - 1);
-    start.setHours(0, 0, 0, 0);
-    const end = new Date(start);
-    end.setHours(23, 59, 59, 999);
+    const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - 1, 0, 0, 0, 0));
+    const end = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - 1, 23, 59, 59, 999));
     return { gte: start, lte: end };
   }
   if (range === '7d') {
-    return { gte: new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000), lte: now };
+    const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - 6, 0, 0, 0, 0));
+    return { gte: start, lte: now };
   }
   if (range === '30d') {
-    return { gte: new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000), lte: now };
+    const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - 29, 0, 0, 0, 0));
+    return { gte: start, lte: now };
   }
   if (range === 'custom') {
     const bounds: { gte?: Date; lte?: Date } = {};
     if (from) {
-      const d = new Date(from);
-      if (!Number.isNaN(d.getTime())) bounds.gte = d;
+      const parsedFrom = /^\d{4}-\d{2}-\d{2}$/.test(from.trim())
+        ? new Date(`${from.trim()}T00:00:00.000Z`)
+        : new Date(from);
+      if (Number.isNaN(parsedFrom.getTime())) {
+        const err = new Error('Invalid custom start date.');
+        (err as any).status = 400;
+        throw err;
+      }
+      bounds.gte = parsedFrom;
     }
     if (to) {
-      const d = new Date(to);
-      if (!Number.isNaN(d.getTime())) {
-        d.setHours(23, 59, 59, 999);
-        bounds.lte = d;
+      const parsedTo = /^\d{4}-\d{2}-\d{2}$/.test(to.trim())
+        ? new Date(`${to.trim()}T23:59:59.999Z`)
+        : new Date(to);
+      if (Number.isNaN(parsedTo.getTime())) {
+        const err = new Error('Invalid custom end date.');
+        (err as any).status = 400;
+        throw err;
       }
+      bounds.lte = parsedTo;
+    }
+    if (bounds.gte && bounds.lte && bounds.gte.getTime() > bounds.lte.getTime()) {
+      const err = new Error('Invalid custom date range: start date must be on or before end date.');
+      (err as any).status = 400;
+      throw err;
     }
     return bounds;
   }
   return {};
 }
+
+type ChartGranularity = 'hourly' | 'daily' | 'weekly' | 'monthly';
 
 function buildTimeSeriesBuckets(
   range: OverviewDateRange,
@@ -115,8 +131,9 @@ function buildTimeSeriesBuckets(
   const isHourly = range === 'today' || range === 'yesterday';
 
   if (isHourly) {
-    const baseDate = bounds.gte ? new Date(bounds.gte) : new Date(now);
-    baseDate.setHours(0, 0, 0, 0);
+    const baseDate = bounds.gte
+      ? new Date(Date.UTC(bounds.gte.getUTCFullYear(), bounds.gte.getUTCMonth(), bounds.gte.getUTCDate(), 0, 0, 0, 0))
+      : new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0, 0));
     const buckets = Array.from({ length: 24 }, (_, hour) => ({
       key: `${String(hour).padStart(2, '0')}:00`,
       label: `${String(hour).padStart(2, '0')}:00`,
@@ -131,12 +148,12 @@ function buildTimeSeriesBuckets(
     const dayEnd = dayStart + 24 * 60 * 60 * 1000;
     for (const u of users) {
       const t = u.createdAt.getTime();
-      if (t >= dayStart && t < dayEnd) buckets[u.createdAt.getHours()].signups += 1;
+      if (t >= dayStart && t < dayEnd) buckets[u.createdAt.getUTCHours()].signups += 1;
     }
     for (const p of payments) {
       const t = p.createdAt.getTime();
       if (t >= dayStart && t < dayEnd) {
-        const h = p.createdAt.getHours();
+        const h = p.createdAt.getUTCHours();
         buckets[h].revenuePaise += p.amount;
         const mode = (p.metadata as Record<string, unknown> | null)?.mode;
         if (mode === 'live') buckets[h].liveRevenuePaise += p.amount;
@@ -146,23 +163,46 @@ function buildTimeSeriesBuckets(
     for (const l of aiLogs) {
       const t = l.createdAt.getTime();
       if (t >= dayStart && t < dayEnd) {
-        const h = l.createdAt.getHours();
+        const h = l.createdAt.getUTCHours();
         buckets[h].aiRequests += 1;
         if (l.status !== 'success') buckets[h].aiErrors += 1;
       }
     }
-    return buckets;
+    return {
+      buckets,
+      granularity: 'hourly' as ChartGranularity,
+      startIso: baseDate.toISOString(),
+      endIso: (bounds.lte || now).toISOString(),
+    };
   }
 
-  const end = bounds.lte ? new Date(bounds.lte) : new Date(now);
-  end.setHours(23, 59, 59, 999);
-  const defaultDays = range === '7d' ? 7 : range === '30d' ? 30 : 14;
-  const start = bounds.gte
-    ? new Date(bounds.gte)
-    : new Date(end.getTime() - (defaultDays - 1) * 24 * 60 * 60 * 1000);
-  start.setHours(0, 0, 0, 0);
+  const end = bounds.lte
+    ? new Date(Date.UTC(bounds.lte.getUTCFullYear(), bounds.lte.getUTCMonth(), bounds.lte.getUTCDate(), 23, 59, 59, 999))
+    : new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 23, 59, 59, 999));
 
-  const dayMap = new Map<
+  let start: Date;
+  if (bounds.gte) {
+    start = new Date(Date.UTC(bounds.gte.getUTCFullYear(), bounds.gte.getUTCMonth(), bounds.gte.getUTCDate(), 0, 0, 0, 0));
+  } else if (range === 'all') {
+    // Derive earliest real record timestamp across users, payments, and AI logs (fallback: last 6 months)
+    const allDates = [
+      ...users.map((u) => u.createdAt.getTime()),
+      ...payments.map((p) => p.createdAt.getTime()),
+      ...aiLogs.map((l) => l.createdAt.getTime()),
+    ];
+    const earliest = allDates.length > 0 ? Math.min(...allDates) : Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 5, 1);
+    const earliestDate = new Date(earliest);
+    start = new Date(Date.UTC(earliestDate.getUTCFullYear(), earliestDate.getUTCMonth(), 1, 0, 0, 0, 0));
+  } else {
+    const defaultDays = range === '7d' ? 7 : 30;
+    start = new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth(), end.getUTCDate() - (defaultDays - 1), 0, 0, 0, 0));
+  }
+
+  const spanDays = Math.max(1, Math.ceil((end.getTime() - start.getTime()) / (24 * 60 * 60 * 1000)));
+  const granularity: ChartGranularity =
+    range === 'all' || spanDays > 180 ? 'monthly' : spanDays > 60 ? 'weekly' : 'daily';
+
+  const bucketMap = new Map<
     string,
     {
       key: string;
@@ -176,31 +216,84 @@ function buildTimeSeriesBuckets(
     }
   >();
 
-  const cursor = new Date(start);
-  let safety = 0;
-  while (cursor.getTime() <= end.getTime() && safety < 90) {
-    const key = cursor.toISOString().slice(0, 10);
-    const label = cursor.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
-    dayMap.set(key, {
-      key,
-      label,
-      signups: 0,
-      revenuePaise: 0,
-      liveRevenuePaise: 0,
-      testRevenuePaise: 0,
-      aiRequests: 0,
-      aiErrors: 0,
-    });
-    cursor.setDate(cursor.getDate() + 1);
-    safety += 1;
+  const getKeyForDate = (d: Date): string => {
+    if (granularity === 'monthly') {
+      return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+    }
+    if (granularity === 'weekly') {
+      const diffDays = Math.floor((d.getTime() - start.getTime()) / (24 * 60 * 60 * 1000));
+      const weekIdx = Math.max(0, Math.floor(diffDays / 7));
+      const weekStart = new Date(start.getTime() + weekIdx * 7 * 24 * 60 * 60 * 1000);
+      return weekStart.toISOString().slice(0, 10);
+    }
+    return d.toISOString().slice(0, 10);
+  };
+
+  if (granularity === 'monthly') {
+    const cursor = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), 1));
+    let safety = 0;
+    while (cursor.getTime() <= end.getTime() && safety < 24) {
+      const key = `${cursor.getUTCFullYear()}-${String(cursor.getUTCMonth() + 1).padStart(2, '0')}`;
+      const label = cursor.toLocaleDateString('en-IN', { month: 'short', year: '2-digit', timeZone: 'UTC' });
+      bucketMap.set(key, {
+        key,
+        label,
+        signups: 0,
+        revenuePaise: 0,
+        liveRevenuePaise: 0,
+        testRevenuePaise: 0,
+        aiRequests: 0,
+        aiErrors: 0,
+      });
+      cursor.setUTCMonth(cursor.getUTCMonth() + 1);
+      safety += 1;
+    }
+  } else if (granularity === 'weekly') {
+    const cursor = new Date(start);
+    let safety = 0;
+    while (cursor.getTime() <= end.getTime() && safety < 30) {
+      const key = cursor.toISOString().slice(0, 10);
+      const label = cursor.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', timeZone: 'UTC' });
+      bucketMap.set(key, {
+        key,
+        label,
+        signups: 0,
+        revenuePaise: 0,
+        liveRevenuePaise: 0,
+        testRevenuePaise: 0,
+        aiRequests: 0,
+        aiErrors: 0,
+      });
+      cursor.setUTCDate(cursor.getUTCDate() + 7);
+      safety += 1;
+    }
+  } else {
+    const cursor = new Date(start);
+    let safety = 0;
+    while (cursor.getTime() <= end.getTime() && safety < 65) {
+      const key = cursor.toISOString().slice(0, 10);
+      const label = cursor.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', timeZone: 'UTC' });
+      bucketMap.set(key, {
+        key,
+        label,
+        signups: 0,
+        revenuePaise: 0,
+        liveRevenuePaise: 0,
+        testRevenuePaise: 0,
+        aiRequests: 0,
+        aiErrors: 0,
+      });
+      cursor.setUTCDate(cursor.getUTCDate() + 1);
+      safety += 1;
+    }
   }
 
   for (const u of users) {
-    const b = dayMap.get(u.createdAt.toISOString().slice(0, 10));
+    const b = bucketMap.get(getKeyForDate(u.createdAt));
     if (b) b.signups += 1;
   }
   for (const p of payments) {
-    const b = dayMap.get(p.createdAt.toISOString().slice(0, 10));
+    const b = bucketMap.get(getKeyForDate(p.createdAt));
     if (b) {
       b.revenuePaise += p.amount;
       const mode = (p.metadata as Record<string, unknown> | null)?.mode;
@@ -209,31 +302,34 @@ function buildTimeSeriesBuckets(
     }
   }
   for (const l of aiLogs) {
-    const b = dayMap.get(l.createdAt.toISOString().slice(0, 10));
+    const b = bucketMap.get(getKeyForDate(l.createdAt));
     if (b) {
       b.aiRequests += 1;
       if (l.status !== 'success') b.aiErrors += 1;
     }
   }
 
-  return Array.from(dayMap.values());
+  return {
+    buckets: Array.from(bucketMap.values()),
+    granularity,
+    startIso: start.toISOString(),
+    endIso: end.toISOString(),
+  };
 }
 
 export class AdminDashboardService {
   static async getOverviewMetrics(params?: { range?: OverviewDateRange; from?: string; to?: string }) {
     const now = new Date();
-    const startOfToday = new Date(now);
-    startOfToday.setHours(0, 0, 0, 0);
-    const startOfWeek = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+    const startOfToday = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0, 0));
+    const startOfWeek = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - 6, 0, 0, 0, 0));
+    const startOfMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0, 0));
     const onlineCutoff = new Date(now.getTime() - 2 * 60 * 1000); // 2-minute heartbeat window
     const range = params?.range || 'all';
     const bounds = resolveDateBounds(range, params?.from, params?.to);
     const createdAtFilter = bounds.gte || bounds.lte ? { createdAt: bounds } : {};
     const startedAtFilter = bounds.gte || bounds.lte ? { startedAt: bounds } : {};
     const capturedAtFilter = bounds.gte || bounds.lte ? { createdAt: bounds } : {};
-    const seriesCutoff = bounds.gte || new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);
-    const seriesFilter = { createdAt: { gte: seriesCutoff, ...(bounds.lte ? { lte: bounds.lte } : {}) } };
+    const seriesFilter = bounds.gte || bounds.lte ? { createdAt: bounds } : {};
 
     const genuineWhere = buildGenuineUserWhere();
 
@@ -242,6 +338,7 @@ export class AdminDashboardService {
       activeUsers,
       suspendedUsers,
       onlineUsers,
+      newRegistrationsInRange,
       regToday,
       regWeek,
       regMonth,
@@ -251,6 +348,7 @@ export class AdminDashboardService {
       activeSubs,
       expiredSubs,
       cancelledSubs,
+      newSubsInRange,
       capturedPayments,
       failedPaymentsCount,
       refundedPaymentsCount,
@@ -260,7 +358,14 @@ export class AdminDashboardService {
       reposCount,
       assessmentsCount,
       mockInterviewsCount,
+      mockInterviewsCompletedCount,
       resumeAnalysesCount,
+      resumeAnalysesCompletedCount,
+      lifetimeDocsCount,
+      lifetimeReposCount,
+      lifetimeAssessmentsCount,
+      lifetimeMockInterviewsCompleted,
+      lifetimeResumeAnalysesCompleted,
       seriesUsers,
       seriesAiLogs,
       aiBreakdownRaw,
@@ -277,6 +382,7 @@ export class AdminDashboardService {
       prisma.userPresence.count({
         where: { status: 'online', lastHeartbeatAt: { gte: onlineCutoff }, user: genuineWhere },
       }),
+      prisma.user.count({ where: { AND: [genuineWhere, createdAtFilter] } }),
       prisma.user.count({ where: { AND: [genuineWhere, { createdAt: { gte: startOfToday } }] } }),
       prisma.user.count({ where: { AND: [genuineWhere, { createdAt: { gte: startOfWeek } }] } }),
       prisma.user.count({ where: { AND: [genuineWhere, { createdAt: { gte: startOfMonth } }] } }),
@@ -286,6 +392,7 @@ export class AdminDashboardService {
       prisma.subscription.count({ where: { status: 'active', user: genuineWhere } }),
       prisma.subscription.count({ where: { status: 'expired', user: genuineWhere } }),
       prisma.subscription.count({ where: { status: 'cancelled', user: genuineWhere } }),
+      prisma.subscription.count({ where: { user: genuineWhere, ...createdAtFilter } }),
       prisma.payment.findMany({
         where: { status: 'captured', user: genuineWhere, ...capturedAtFilter },
         select: { amount: true, metadata: true, createdAt: true },
@@ -301,11 +408,20 @@ export class AdminDashboardService {
       }),
       prisma.document.count({ where: createdAtFilter }),
       prisma.repository.count({ where: createdAtFilter }),
-      prisma.assessmentSession.count({ where: startedAtFilter }),
+      prisma.assessmentSession.count({
+        where: { submittedAt: { not: null }, ...startedAtFilter },
+      }),
       prisma.mockInterviewSession.count({ where: createdAtFilter }),
+      prisma.mockInterviewSession.count({ where: { status: 'completed', ...createdAtFilter } }),
       prisma.resumeAnalysis.count({ where: createdAtFilter }),
-      prisma.user.findMany({ where: { AND: [genuineWhere, seriesFilter] }, select: { createdAt: true }, take: 2000 }),
-      prisma.usageLog.findMany({ where: seriesFilter, select: { createdAt: true, status: true }, take: 5000 }),
+      prisma.resumeAnalysis.count({ where: { status: 'completed', ...createdAtFilter } }),
+      prisma.document.count(),
+      prisma.repository.count(),
+      prisma.assessmentSession.count({ where: { submittedAt: { not: null } } }),
+      prisma.mockInterviewSession.count({ where: { status: 'completed' } }),
+      prisma.resumeAnalysis.count({ where: { status: 'completed' } }),
+      prisma.user.findMany({ where: { AND: [genuineWhere, seriesFilter] }, select: { createdAt: true }, take: 5000 }),
+      prisma.usageLog.findMany({ where: seriesFilter, select: { createdAt: true, status: true }, take: 10000 }),
       prisma.usageLog.groupBy({
         by: ['provider', 'model', 'status'],
         where: createdAtFilter,
@@ -418,7 +534,7 @@ export class AdminDashboardService {
       .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
       .slice(0, 15);
 
-    const charts = buildTimeSeriesBuckets(range, bounds, seriesUsers, capturedPayments, seriesAiLogs);
+    const timeSeries = buildTimeSeriesBuckets(range, bounds, seriesUsers, capturedPayments, seriesAiLogs);
 
     let totalRevenueInrPaise = 0;
     let liveRevenueInrPaise = 0;
@@ -432,11 +548,19 @@ export class AdminDashboardService {
 
     return {
       range,
+      dateWindow: {
+        range,
+        startIso: timeSeries.startIso,
+        endIso: timeSeries.endIso,
+        granularity: timeSeries.granularity,
+        timezone: 'UTC',
+      },
       users: {
         total: totalUsers,
         active: activeUsers,
         suspended: suspendedUsers,
         onlineNow: onlineUsers,
+        newRegistrationsInRange,
         registrationsToday: regToday,
         registrationsWeek: regWeek,
         registrationsMonth: regMonth,
@@ -449,6 +573,7 @@ export class AdminDashboardService {
         active: activeSubs,
         expired: expiredSubs,
         cancelled: cancelledSubs,
+        newInRange: newSubsInRange,
       },
       payments: {
         totalTransactions: totalPaymentsCount,
@@ -468,9 +593,18 @@ export class AdminDashboardService {
         repositoriesConnected: reposCount,
         assessmentsCompleted: assessmentsCount,
         mockInterviews: mockInterviewsCount,
+        mockInterviewsCompleted: mockInterviewsCompletedCount,
         resumeAnalyses: resumeAnalysesCount,
+        resumeAnalysesCompleted: resumeAnalysesCompletedCount,
       },
-      charts,
+      lifetimeActivity: {
+        documentsUploaded: lifetimeDocsCount,
+        repositoriesConnected: lifetimeReposCount,
+        assessmentsCompleted: lifetimeAssessmentsCount,
+        mockInterviewsCompleted: lifetimeMockInterviewsCompleted,
+        resumeAnalysesCompleted: lifetimeResumeAnalysesCompleted,
+      },
+      charts: timeSeries.buckets,
       aiBreakdown,
       recentActivity,
       health: {

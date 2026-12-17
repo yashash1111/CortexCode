@@ -94,8 +94,12 @@ export class AdminControlController {
       const to = req.query.to ? String(req.query.to) : undefined;
       const data = await AdminDashboardService.getOverviewMetrics({ range, from, to });
       return res.json({ success: true, data });
-    } catch {
-      return res.status(500).json({ success: false, error: { message: 'Failed to load admin overview.' } });
+    } catch (err: any) {
+      const status = typeof err?.status === 'number' ? err.status : 500;
+      return res.status(status).json({
+        success: false,
+        error: { message: err?.message || 'Failed to load admin overview.' },
+      });
     }
   }
 
@@ -204,8 +208,12 @@ export class AdminControlController {
       const to = req.query.to ? String(req.query.to) : undefined;
       const data = await AdminDashboardService.getPlatformMonitoring({ range, from, to });
       return res.json({ success: true, data });
-    } catch {
-      return res.status(500).json({ success: false, error: { message: 'Failed to load monitoring data.' } });
+    } catch (err: any) {
+      const status = typeof err?.status === 'number' ? err.status : 500;
+      return res.status(status).json({
+        success: false,
+        error: { message: err?.message || 'Failed to load monitoring data.' },
+      });
     }
   }
 

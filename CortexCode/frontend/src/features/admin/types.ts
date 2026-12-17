@@ -54,11 +54,19 @@ export interface RecentActivityItem {
 
 export interface OverviewMetrics {
   range: DateRangeKey;
+  dateWindow?: {
+    range: DateRangeKey;
+    startIso: string;
+    endIso: string;
+    granularity: 'hourly' | 'daily' | 'weekly' | 'monthly';
+    timezone: string;
+  };
   users: {
     total: number;
     active: number;
     suspended: number;
     onlineNow: number;
+    newRegistrationsInRange?: number;
     registrationsToday: number;
     registrationsWeek: number;
     registrationsMonth: number;
@@ -71,6 +79,7 @@ export interface OverviewMetrics {
     active: number;
     expired: number;
     cancelled: number;
+    newInRange?: number;
   };
   payments: {
     totalTransactions: number;
@@ -90,7 +99,16 @@ export interface OverviewMetrics {
     repositoriesConnected: number;
     assessmentsCompleted: number;
     mockInterviews: number;
+    mockInterviewsCompleted?: number;
     resumeAnalyses: number;
+    resumeAnalysesCompleted?: number;
+  };
+  lifetimeActivity?: {
+    documentsUploaded: number;
+    repositoriesConnected: number;
+    assessmentsCompleted: number;
+    mockInterviewsCompleted: number;
+    resumeAnalysesCompleted: number;
   };
   charts: TimeSeriesBucket[];
   aiBreakdown: AiModelBreakdownRow[];

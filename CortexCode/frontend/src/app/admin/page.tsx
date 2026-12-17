@@ -153,6 +153,15 @@ function AdminControlCenterInner() {
 
   const loadTabData = useCallback(async () => {
     if (accessState !== 'authorized') return;
+    if (
+      dateRange === 'custom' &&
+      customFrom &&
+      customTo &&
+      customFrom > customTo &&
+      (tab === 'overview' || tab === 'billing' || tab === 'monitoring')
+    ) {
+      return;
+    }
     setTabLoading(true);
     try {
       if (tab === 'overview') {
@@ -571,7 +580,14 @@ function AdminControlCenterInner() {
         </div>
       )}
 
-      {tab === 'overview' && <OverviewSection data={overview} loading={tabLoading} />}
+      {tab === 'overview' && (
+        <OverviewSection
+          data={overview}
+          loading={tabLoading}
+          onNavigateTab={setTab}
+          onRetry={() => void handleRefresh()}
+        />
+      )}
 
       {tab === 'users' && (
         <UsersSection
