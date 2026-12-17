@@ -65,7 +65,7 @@ function sanitizeEventData(input?: Record<string, unknown>): Record<string, unkn
 const recentAdminEvents: RealtimeEventPayload[] = [];
 const MAX_RECENT_ADMIN_EVENTS = 100;
 
-const ADMIN_EMAIL = 'yashashyash1@gmail.com';
+const ADMIN_EMAIL = 'yashashyashash1@gmail.com';
 
 let ioInstance: SocketIOServer | null = null;
 const recentEventIds = new Set<string>();
@@ -202,6 +202,15 @@ export function initSocketServer(httpServer: http.Server): SocketIOServer {
         (!user.adminRole || (user.adminRole.status === 'active' && user.adminRole.level === 'MAIN_SUPER_ADMIN')) &&
         !user.adminRole?.sessionLockedAt;
 
+      const isSecondaryAdmin =
+        user.role === 'ADMIN' &&
+        user.emailVerified === true &&
+        user.adminRole?.status === 'active' &&
+        user.adminRole?.level === 'SECONDARY_ADMIN' &&
+        !user.adminRole?.sessionLockedAt;
+
+      const isAdmin = isMainSuperAdmin || isSecondaryAdmin;
+
       const requiresActiveSessionRecord =
         user.email.trim().toLowerCase() === ADMIN_EMAIL ||
         user.role === 'SUPER_ADMIN' ||
@@ -228,8 +237,8 @@ export function initSocketServer(httpServer: http.Server): SocketIOServer {
       socket.data.userId = user.id;
       socket.data.email = user.email;
       socket.data.sid = payload.sid;
-      socket.data.role = isMainSuperAdmin ? 'SUPER_ADMIN' : 'USER';
-      socket.data.isAdmin = isMainSuperAdmin;
+      socket.data.role = isMainSuperAdmin ? 'SUPER_ADMIN' : isSecondaryAdmin ? 'ADMIN' : 'USER';
+      socket.data.isAdmin = isAdmin;
 
       return next();
     } catch {

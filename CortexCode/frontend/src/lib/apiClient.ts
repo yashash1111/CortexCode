@@ -116,7 +116,7 @@ apiClient.interceptors.response.use(
         const newAccessToken = refreshRes.data?.data?.accessToken;
         const refreshedUser = refreshRes.data?.data?.user;
         const isMainAdmin =
-          String(refreshedUser?.email || '').trim().toLowerCase() === 'yashashyash1@gmail.com' ||
+          String(refreshedUser?.email || '').trim().toLowerCase() === 'yashashyashash1@gmail.com' ||
           Boolean(sessionStorage.getItem('accessToken') || sessionStorage.getItem('cortexcode_user'));
         if (typeof window !== 'undefined' && typeof newAccessToken === 'string' && newAccessToken.trim()) {
           if (isMainAdmin) {

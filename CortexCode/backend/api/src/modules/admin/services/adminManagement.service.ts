@@ -6,11 +6,12 @@ import { revokeUserSessions } from '../../users/services/securityService';
 import { AdminOtpService } from './adminOtp.service';
 import { EmailDispatcherService } from '../../notifications/services/emailDispatcher.service';
 import { NotificationService } from '../../notifications/services/notification.service';
-import { emitRealtimeEvent } from '../../realtime/socket.service';
+import { emitRealtimeEvent, disconnectUserSockets } from '../../realtime/socket.service';
 import {
   assertNotTargetingMainSuperAdmin,
   GRANULAR_ADMIN_PERMISSIONS,
   isMainSuperAdminEmail,
+  MAIN_SUPER_ADMIN_EMAIL,
   type AdminAuthContext,
 } from './adminHierarchy';
 
@@ -43,10 +44,6 @@ export async function recordAdminAuditLog(params: {
 export class AdminManagementService {
   static async listAdmins() {
     const roles = await prisma.adminRole.findMany({
-      where: {
-        level: 'MAIN_SUPER_ADMIN',
-        user: { email: { equals: 'yashashyash1@gmail.com', mode: 'insensitive' } },
-      },
       orderBy: { createdAt: 'asc' },
       include: {
         permissions: { select: { permission: true } },
@@ -65,7 +62,21 @@ export class AdminManagementService {
       },
     });
 
-    return { admins: roles, pendingInvitations: [] };
+    const invitations = await prisma.adminInvitation.findMany({
+      where: { usedAt: null, expiresAt: { gt: new Date() } },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true,
+        email: true,
+        name: true,
+        title: true,
+        permissions: true,
+        expiresAt: true,
+        createdAt: true,
+      },
+    });
+
+    return { admins: roles, pendingInvitations: invitations };
   }
 
   static async inviteSecondaryAdmin(
@@ -322,24 +333,36 @@ export class AdminManagementService {
   static async setAdminStatus(
     actor: AdminAuthContext,
     targetUserId: string,
-    status: 'active' | 'suspended' | 'revoked',
+    status: 'active' | 'suspended' | 'revoked' | 'banned',
     ipAddress?: string
   ) {
     await assertNotTargetingMainSuperAdmin(targetUserId);
 
+    const roleStatus = status === 'banned' ? 'revoked' : status;
+
     await prisma.$transaction([
       prisma.adminRole.update({
         where: { userId: targetUserId },
-        data: { status },
+        data: { status: roleStatus },
       }),
-      ...(status === 'revoked'
+      ...(status === 'revoked' || status === 'banned'
         ? [
             prisma.user.update({
               where: { id: targetUserId },
-              data: { role: 'USER' },
+              data: {
+                role: 'USER',
+                ...(status === 'banned' ? { accountStatus: 'banned', suspendedReason: 'Banned by Main Admin' } : {}),
+              },
             }),
           ]
-        : []),
+        : status === 'active'
+          ? [
+              prisma.user.update({
+                where: { id: targetUserId },
+                data: { role: 'ADMIN', accountStatus: 'active', suspendedReason: null },
+              }),
+            ]
+          : []),
       prisma.adminSession.updateMany({
         where: { userId: targetUserId, revokedAt: null },
         data: { revokedAt: new Date() },
@@ -348,6 +371,7 @@ export class AdminManagementService {
 
     if (status !== 'active') {
       await revokeUserSessions(targetUserId);
+      disconnectUserSockets(targetUserId, 'admin_access_revoked');
     }
 
     await recordAdminAuditLog({
@@ -378,6 +402,9 @@ export class AdminManagementService {
           data: { revokedAt: new Date() },
         }),
       ]);
+      for (const id of ids) {
+        disconnectUserSockets(id, 'admin_session_revoked');
+      }
     }
 
     await recordAdminAuditLog({
@@ -644,6 +671,7 @@ export class AdminManagementService {
     }
 
     await revokeUserSessions(targetUserId);
+    disconnectUserSockets(targetUserId, 'admin_access_revoked');
 
     await prisma.$transaction([
       prisma.adminPermission.deleteMany({ where: { adminRoleId: existing.id } }),
@@ -701,14 +729,18 @@ export class AdminManagementService {
     actor: AdminAuthContext,
     payload: { password: string; otpCode: string; ipAddress?: string }
   ) {
-    const user = await prisma.user.findUnique({ where: { id: actor.userId } });
-    if (!user?.passwordHash) {
-      const err = new Error('Password authentication is required to unlock.');
+    // Locked sessions always require the Main Admin password + a fresh 6-digit OTP
+    const mainAdmin = await prisma.user.findUnique({
+      where: { email: MAIN_SUPER_ADMIN_EMAIL },
+      select: { id: true, email: true, passwordHash: true },
+    });
+    if (!mainAdmin?.passwordHash) {
+      const err = new Error('Main Admin password authentication is required to unlock.');
       (err as any).status = 400;
       throw err;
     }
 
-    const pwValid = await verifyPassword(payload.password, user.passwordHash);
+    const pwValid = await verifyPassword(payload.password, mainAdmin.passwordHash);
     if (!pwValid) {
       await recordAdminAuditLog({
         actorId: actor.userId,
@@ -720,7 +752,7 @@ export class AdminManagementService {
         outcome: 'failure',
         ipAddress: payload.ipAddress,
       });
-      const err = new Error('Incorrect Super Admin password.');
+      const err = new Error('Incorrect Main Admin password.');
       (err as any).status = 401;
       throw err;
     }
@@ -764,5 +796,99 @@ export class AdminManagementService {
     });
 
     return { unlocked: true };
+  }
+
+  static async resetSecondaryAdminPassword(
+    actor: AdminAuthContext,
+    targetUserId: string,
+    ipAddress?: string
+  ) {
+    await assertNotTargetingMainSuperAdmin(targetUserId);
+
+    const existing = await prisma.adminRole.findUnique({
+      where: { userId: targetUserId },
+      include: { user: { select: { id: true, email: true, name: true } } },
+    });
+    if (!existing) {
+      const err = new Error('Secondary administrator record not found.');
+      (err as any).status = 404;
+      throw err;
+    }
+
+    const generatedPassword = AdminManagementService.generateStrongPassword(18);
+    const passwordHash = await hashPassword(generatedPassword);
+
+    await prisma.user.update({
+      where: { id: targetUserId },
+      data: { passwordHash, mustChangePassword: true },
+    });
+
+    await revokeUserSessions(targetUserId);
+    disconnectUserSockets(targetUserId, 'admin_password_reset');
+
+    await recordAdminAuditLog({
+      actorId: actor.userId,
+      actorEmail: actor.email,
+      actorLevel: actor.level,
+      action: 'admin.password_reset',
+      targetType: 'user',
+      targetId: targetUserId,
+      ipAddress,
+      metadata: { targetEmail: existing.user.email },
+    });
+
+    await EmailDispatcherService.sendEmail({
+      eventId: `admin_pw_reset_${targetUserId}_${Date.now()}`,
+      userId: targetUserId,
+      to: existing.user.email,
+      subject: 'CortexCode Secondary Admin Password Reset',
+      html: `<p>Hello ${existing.user.name},</p><p>The Main Admin has reset your Secondary Admin password. Please sign in with your new temporary password and update it immediately.</p>`,
+      text: `Hello ${existing.user.name},\n\nThe Main Admin has reset your Secondary Admin password. Please sign in with your new temporary password and update it immediately.`,
+    }).catch(console.error);
+
+    return { generatedPassword };
+  }
+
+  static async setSecondaryAdminSessionLock(
+    actor: AdminAuthContext,
+    targetUserId: string,
+    locked: boolean,
+    ipAddress?: string
+  ) {
+    await assertNotTargetingMainSuperAdmin(targetUserId);
+
+    const existing = await prisma.adminRole.findUnique({
+      where: { userId: targetUserId },
+      include: { user: { select: { email: true } } },
+    });
+    if (!existing) {
+      const err = new Error('Secondary administrator record not found.');
+      (err as any).status = 404;
+      throw err;
+    }
+
+    const lockedAt = locked ? new Date() : null;
+    await prisma.adminRole.update({
+      where: { userId: targetUserId },
+      data: { sessionLockedAt: lockedAt },
+    });
+
+    if (locked) {
+      await revokeUserSessions(targetUserId);
+      disconnectUserSockets(targetUserId, 'admin_session_locked');
+    }
+
+    await recordAdminAuditLog({
+      actorId: actor.userId,
+      actorEmail: actor.email,
+      actorLevel: actor.level,
+      action: locked ? 'admin.secondary_session_locked' : 'admin.secondary_session_unlocked',
+      targetType: 'admin_session',
+      targetId: targetUserId,
+      ipAddress,
+      metadata: { targetEmail: existing.user.email },
+    });
+
+    return { locked, lockedAt: lockedAt ? lockedAt.toISOString() : null };
   }
 }

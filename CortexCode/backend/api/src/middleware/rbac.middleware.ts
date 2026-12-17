@@ -30,8 +30,8 @@ export const requireAdmin = async (req: Request, res: Response, next: NextFuncti
       return res.status(401).json({ success: false, error: { message: 'Authentication required' } });
     }
     const ctx = await resolveAdminContext(userId);
-    if (!ctx || !ctx.isMainSuperAdmin) {
-      return res.status(403).json({ success: false, error: { message: 'Sole Main Admin authority required.' } });
+    if (!ctx) {
+      return res.status(403).json({ success: false, error: { message: 'Administrator access required.' } });
     }
     if (ctx.isLocked) {
       return res.status(423).json({ success: false, locked: true, error: { message: 'Admin session is locked.' } });

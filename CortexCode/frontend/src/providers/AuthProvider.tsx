@@ -45,7 +45,7 @@ interface AuthContextType {
 }
 
 const SESSION_ACTIVE_KEY = 'cortexcode_session_active';
-const MAIN_ADMIN_EMAIL = 'yashashyash1@gmail.com';
+const MAIN_ADMIN_EMAIL = 'yashashyashash1@gmail.com';
 
 function isMainAdminUser(u?: { email?: string | null } | null): boolean {
   return (u?.email || '').trim().toLowerCase() === MAIN_ADMIN_EMAIL;

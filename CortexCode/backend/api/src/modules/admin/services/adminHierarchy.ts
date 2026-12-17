@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import prisma from '../../../config/prisma';
 
-export const MAIN_SUPER_ADMIN_EMAIL = 'yashashyash1@gmail.com';
+export const MAIN_SUPER_ADMIN_EMAIL = 'yashashyashash1@gmail.com';
 
 export const GRANULAR_ADMIN_PERMISSIONS = [
   'overview.read',
@@ -56,6 +56,7 @@ export async function resolveAdminContext(userId: string): Promise<AdminAuthCont
           level: true,
           status: true,
           sessionLockedAt: true,
+          permissions: { select: { permission: true } },
         },
       },
     },
@@ -65,7 +66,7 @@ export async function resolveAdminContext(userId: string): Promise<AdminAuthCont
     return null;
   }
 
-  // Sole Permanent Main Admin check: ONLY yashashyash1@gmail.com may ever hold admin authority.
+  // Exclusive Permanent Main Admin check: ONLY yashashyashash1@gmail.com
   if (
     isMainSuperAdminEmail(user.email) &&
     user.role === 'SUPER_ADMIN' &&
@@ -81,6 +82,26 @@ export async function resolveAdminContext(userId: string): Promise<AdminAuthCont
       isLocked: Boolean(lockedAt),
       lockedAt: lockedAt ? lockedAt.toISOString() : null,
       permissions: new Set(['*', ...GRANULAR_ADMIN_PERMISSIONS]),
+    };
+  }
+
+  // Secondary Admin: must have active AdminRole and can never escalate to MAIN_SUPER_ADMIN
+  if (
+    user.role === 'ADMIN' &&
+    user.adminRole &&
+    user.adminRole.status === 'active' &&
+    user.adminRole.level === 'SECONDARY_ADMIN'
+  ) {
+    const lockedAt = user.adminRole.sessionLockedAt || null;
+    return {
+      userId: user.id,
+      email: user.email,
+      name: user.name,
+      level: 'SECONDARY_ADMIN',
+      isMainSuperAdmin: false,
+      isLocked: Boolean(lockedAt),
+      lockedAt: lockedAt ? lockedAt.toISOString() : null,
+      permissions: new Set(user.adminRole.permissions.map((p) => p.permission)),
     };
   }
 

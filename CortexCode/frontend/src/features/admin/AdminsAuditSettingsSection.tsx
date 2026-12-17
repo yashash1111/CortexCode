@@ -26,6 +26,7 @@ import {
   KeyRound,
 } from 'lucide-react';
 import { SixDigitOtpInput } from './SixDigitOtpInput';
+import { apiClient } from '@/lib/apiClient';
 
 const PERMISSION_META: Array<{ id: string; label: string; group: string }> = [
   { id: 'overview.read', label: 'View Overview', group: 'Core' },
@@ -118,6 +119,37 @@ export function AdminsSection({
     setTimeout(() => setCopiedSecret(false), 2000);
   };
 
+  const [resetPwResult, setResetPwResult] = useState<{ email: string; password: string } | null>(null);
+  const [actionBusyUserId, setActionBusyUserId] = useState<string | null>(null);
+
+  const handleResetSecondaryPassword = async (adminUserId: string, email: string) => {
+    setActionBusyUserId(adminUserId);
+    try {
+      const res = await apiClient.post(`/api/admin/control/admins/${encodeURIComponent(adminUserId)}/reset-password`);
+      const pw = res.data?.data?.generatedPassword as string | undefined;
+      if (pw) {
+        setResetPwResult({ email, password: pw });
+      }
+    } catch {
+      /* handled by global interceptor / toast */
+    } finally {
+      setActionBusyUserId(null);
+    }
+  };
+
+  const handleToggleSecondaryLock = async (adminUserId: string, currentlyLocked: boolean) => {
+    setActionBusyUserId(adminUserId);
+    try {
+      await apiClient.post(
+        `/api/admin/control/admins/${encodeURIComponent(adminUserId)}/${currentlyLocked ? 'unlock' : 'lock'}`
+      );
+    } catch {
+      /* ignore */
+    } finally {
+      setActionBusyUserId(null);
+    }
+  };
+
   return (
     <div className="space-y-6 animate-fade-in">
       {/* Top Summary Banner */}
@@ -163,31 +195,10 @@ export function AdminsSection({
       </div>
 
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-        {/* Left: Sole Permanent Main Admin Policy */}
-        <div className="xl:col-span-6 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] overflow-hidden shadow-sm">
-          <div className="h-1 w-full bg-gradient-to-r from-[#2563EB] via-[#38BDF8] to-indigo-500" />
-          <div className="p-6 space-y-4">
-            <div className="flex items-center gap-3">
-              <div className="p-2.5 rounded-xl bg-[#2563EB]/10 border border-[#2563EB]/25 text-[#2563EB]">
-                <ShieldCheck className="w-5 h-5" />
-              </div>
-              <div>
-                <h2 className="text-base font-bold text-[var(--text-primary)]">Sole Main Admin Policy</h2>
-                <p className="text-xs text-[var(--text-muted)]">
-                  Only <strong>yashashyash1@gmail.com</strong> holds administrative authority. Secondary admin creation and invitations are permanently disabled.
-                </p>
-              </div>
-            </div>
-            <div className="p-4 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] text-xs text-[var(--text-secondary)] space-y-1.5">
-              <div>• Exclusive Main Admin: <code>yashashyash1@gmail.com</code></div>
-              <div>• All admin endpoints, Socket.IO rooms, and admin notifications are restricted to this verified account.</div>
-            </div>
-          </div>
-        </div>
-
+        {/* Left: Guided Secondary Admin Creation / Invitation */}
         <form
           onSubmit={createMode === 'direct' ? onCreateDirect : onSubmitInvite}
-          className="hidden"
+          className="xl:col-span-6 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] overflow-hidden shadow-sm"
         >
           <div className="h-1 w-full bg-gradient-to-r from-[#2563EB] via-[#38BDF8] to-indigo-500" />
           <div className="p-6 space-y-5">
@@ -297,7 +308,38 @@ export function AdminsSection({
               <div className="grid grid-cols-2 gap-2">
                 {PERMISSION_META.map((p) => {
                   const checked = invitePerms.includes(p.id);
-                  return (
+                  const [resetPwResult, setResetPwResult] = useState<{ email: string; password: string } | null>(null);
+  const [actionBusyUserId, setActionBusyUserId] = useState<string | null>(null);
+
+  const handleResetSecondaryPassword = async (adminUserId: string, email: string) => {
+    setActionBusyUserId(adminUserId);
+    try {
+      const res = await apiClient.post(`/api/admin/control/admins/${encodeURIComponent(adminUserId)}/reset-password`);
+      const pw = res.data?.data?.generatedPassword as string | undefined;
+      if (pw) {
+        setResetPwResult({ email, password: pw });
+      }
+    } catch {
+      /* handled by global interceptor / toast */
+    } finally {
+      setActionBusyUserId(null);
+    }
+  };
+
+  const handleToggleSecondaryLock = async (adminUserId: string, currentlyLocked: boolean) => {
+    setActionBusyUserId(adminUserId);
+    try {
+      await apiClient.post(
+        `/api/admin/control/admins/${encodeURIComponent(adminUserId)}/${currentlyLocked ? 'unlock' : 'lock'}`
+      );
+    } catch {
+      /* ignore */
+    } finally {
+      setActionBusyUserId(null);
+    }
+  };
+
+  return (
                     <button
                       key={p.id}
                       type="button"
@@ -442,7 +484,38 @@ export function AdminsSection({
               {adminsList.admins.map((a) => {
                 const isMain = a.level === 'MAIN_SUPER_ADMIN';
                 const permsList: string[] = (a.permissions || []).map((p: any) => p.permission);
-                return (
+                const [resetPwResult, setResetPwResult] = useState<{ email: string; password: string } | null>(null);
+  const [actionBusyUserId, setActionBusyUserId] = useState<string | null>(null);
+
+  const handleResetSecondaryPassword = async (adminUserId: string, email: string) => {
+    setActionBusyUserId(adminUserId);
+    try {
+      const res = await apiClient.post(`/api/admin/control/admins/${encodeURIComponent(adminUserId)}/reset-password`);
+      const pw = res.data?.data?.generatedPassword as string | undefined;
+      if (pw) {
+        setResetPwResult({ email, password: pw });
+      }
+    } catch {
+      /* handled by global interceptor / toast */
+    } finally {
+      setActionBusyUserId(null);
+    }
+  };
+
+  const handleToggleSecondaryLock = async (adminUserId: string, currentlyLocked: boolean) => {
+    setActionBusyUserId(adminUserId);
+    try {
+      await apiClient.post(
+        `/api/admin/control/admins/${encodeURIComponent(adminUserId)}/${currentlyLocked ? 'unlock' : 'lock'}`
+      );
+    } catch {
+      /* ignore */
+    } finally {
+      setActionBusyUserId(null);
+    }
+  };
+
+  return (
                   <div
                     key={a.id}
                     className="p-4 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] space-y-2.5 transition-all hover:border-[#2563EB]/30"
@@ -482,6 +555,26 @@ export function AdminsSection({
 
                       {!isMain && (
                         <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            title="Reset Secondary Admin Password"
+                            disabled={actionBusyUserId === a.userId}
+                            onClick={() => handleResetSecondaryPassword(a.userId, a.user?.email || '')}
+                            className="p-1.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-default)] text-indigo-500 hover:bg-indigo-500/10 cursor-pointer disabled:opacity-50"
+                          >
+                            <KeyRound className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            title={a.sessionLockedAt ? 'Unlock admin session' : 'Lock admin session'}
+                            disabled={actionBusyUserId === a.userId}
+                            onClick={() => handleToggleSecondaryLock(a.userId, Boolean(a.sessionLockedAt))}
+                            className={`p-1.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-default)] cursor-pointer disabled:opacity-50 ${
+                              a.sessionLockedAt ? 'text-emerald-500 hover:bg-emerald-500/10' : 'text-amber-500 hover:bg-amber-500/10'
+                            }`}
+                          >
+                            <Lock className="w-3.5 h-3.5" />
+                          </button>
                           <button
                             type="button"
                             title="Edit permissions"
@@ -579,6 +672,40 @@ export function AdminsSection({
         </div>
       </div>
 
+      {/* Reset Password Result Modal */}
+      {resetPwResult && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="max-w-md w-full rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] p-6 space-y-4 shadow-2xl animate-fade-in">
+            <h3 className="text-sm font-bold text-[var(--text-primary)]">
+              Temporary Password Generated · {resetPwResult.email}
+            </h3>
+            <p className="text-xs text-[var(--text-muted)]">
+              Copy and share this password securely. It will not be shown again and the user will be prompted to change it on next login.
+            </p>
+            <div className="flex items-center gap-2 p-3 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] font-mono text-xs text-[var(--text-primary)]">
+              <span className="flex-1 truncate">{resetPwResult.password}</span>
+              <button
+                type="button"
+                onClick={() => copyText(resetPwResult.password)}
+                className="px-2.5 py-1 rounded-lg bg-[#2563EB] text-white text-[11px] font-semibold cursor-pointer flex items-center gap-1"
+              >
+                {copiedSecret ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                {copiedSecret ? 'Copied' : 'Copy'}
+              </button>
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => setResetPwResult(null)}
+                className="px-4 py-1.5 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-default)] text-xs font-semibold text-[var(--text-primary)] cursor-pointer"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Edit Permissions Modal */}
       {editingPermsAdmin && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
@@ -589,7 +716,38 @@ export function AdminsSection({
             <div className="grid grid-cols-2 gap-2">
               {PERMISSION_META.map((p) => {
                 const checked = editingPerms.includes(p.id);
-                return (
+                const [resetPwResult, setResetPwResult] = useState<{ email: string; password: string } | null>(null);
+  const [actionBusyUserId, setActionBusyUserId] = useState<string | null>(null);
+
+  const handleResetSecondaryPassword = async (adminUserId: string, email: string) => {
+    setActionBusyUserId(adminUserId);
+    try {
+      const res = await apiClient.post(`/api/admin/control/admins/${encodeURIComponent(adminUserId)}/reset-password`);
+      const pw = res.data?.data?.generatedPassword as string | undefined;
+      if (pw) {
+        setResetPwResult({ email, password: pw });
+      }
+    } catch {
+      /* handled by global interceptor / toast */
+    } finally {
+      setActionBusyUserId(null);
+    }
+  };
+
+  const handleToggleSecondaryLock = async (adminUserId: string, currentlyLocked: boolean) => {
+    setActionBusyUserId(adminUserId);
+    try {
+      await apiClient.post(
+        `/api/admin/control/admins/${encodeURIComponent(adminUserId)}/${currentlyLocked ? 'unlock' : 'lock'}`
+      );
+    } catch {
+      /* ignore */
+    } finally {
+      setActionBusyUserId(null);
+    }
+  };
+
+  return (
                   <button
                     key={p.id}
                     type="button"
@@ -764,6 +922,37 @@ export function AuditLogsSection({
 }) {
   const totalPages = Math.max(1, Math.ceil(total / limit));
 
+  const [resetPwResult, setResetPwResult] = useState<{ email: string; password: string } | null>(null);
+  const [actionBusyUserId, setActionBusyUserId] = useState<string | null>(null);
+
+  const handleResetSecondaryPassword = async (adminUserId: string, email: string) => {
+    setActionBusyUserId(adminUserId);
+    try {
+      const res = await apiClient.post(`/api/admin/control/admins/${encodeURIComponent(adminUserId)}/reset-password`);
+      const pw = res.data?.data?.generatedPassword as string | undefined;
+      if (pw) {
+        setResetPwResult({ email, password: pw });
+      }
+    } catch {
+      /* handled by global interceptor / toast */
+    } finally {
+      setActionBusyUserId(null);
+    }
+  };
+
+  const handleToggleSecondaryLock = async (adminUserId: string, currentlyLocked: boolean) => {
+    setActionBusyUserId(adminUserId);
+    try {
+      await apiClient.post(
+        `/api/admin/control/admins/${encodeURIComponent(adminUserId)}/${currentlyLocked ? 'unlock' : 'lock'}`
+      );
+    } catch {
+      /* ignore */
+    } finally {
+      setActionBusyUserId(null);
+    }
+  };
+
   return (
     <div className="space-y-4">
       <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] flex items-center justify-between gap-3 flex-wrap">
@@ -829,6 +1018,37 @@ export function AuditLogsSection({
 }
 
 export function SettingsSection() {
+  const [resetPwResult, setResetPwResult] = useState<{ email: string; password: string } | null>(null);
+  const [actionBusyUserId, setActionBusyUserId] = useState<string | null>(null);
+
+  const handleResetSecondaryPassword = async (adminUserId: string, email: string) => {
+    setActionBusyUserId(adminUserId);
+    try {
+      const res = await apiClient.post(`/api/admin/control/admins/${encodeURIComponent(adminUserId)}/reset-password`);
+      const pw = res.data?.data?.generatedPassword as string | undefined;
+      if (pw) {
+        setResetPwResult({ email, password: pw });
+      }
+    } catch {
+      /* handled by global interceptor / toast */
+    } finally {
+      setActionBusyUserId(null);
+    }
+  };
+
+  const handleToggleSecondaryLock = async (adminUserId: string, currentlyLocked: boolean) => {
+    setActionBusyUserId(adminUserId);
+    try {
+      await apiClient.post(
+        `/api/admin/control/admins/${encodeURIComponent(adminUserId)}/${currentlyLocked ? 'unlock' : 'lock'}`
+      );
+    } catch {
+      /* ignore */
+    } finally {
+      setActionBusyUserId(null);
+    }
+  };
+
   return (
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
       <div className="p-5 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] space-y-3">
@@ -837,9 +1057,9 @@ export function SettingsSection() {
           Hierarchical Governance Policy
         </div>
         <ul className="space-y-2 text-xs text-[var(--text-secondary)] leading-relaxed">
-          <li>• Sole Permanent Main Admin: <strong>yashashyash1@gmail.com</strong> (exclusive authority; secondary admins and admin invitations are permanently disabled).</li>
+          <li>• Permanent Main Admin: <strong>yashashyashash1@gmail.com</strong> (exclusive authority; cannot be modified, demoted, or deleted).</li>
           <li>• Every admin endpoint verifies JWT authentication + active <code>AdminContext</code> + unlocked session + RBAC permission server-side.</li>
-          <li>• Session unlock requires password re-verification + fresh 6-digit email OTP sent exclusively to <strong>yashashyash1@gmail.com</strong>.</li>
+          <li>• Secondary admin creation &amp; session unlock require Main Admin password verification + fresh 6-digit email OTP.</li>
           <li>• All user suspensions, session revocations, lock/unlock events, and role updates are recorded in <code>AdminAuditLog</code>.</li>
         </ul>
       </div>

@@ -394,7 +394,7 @@ export class AdminControlController {
   static async setAdminStatus(req: Request, res: Response) {
     try {
       const status = req.body?.status;
-      if (status !== 'active' && status !== 'suspended' && status !== 'revoked') {
+      if (status !== 'active' && status !== 'suspended' && status !== 'revoked' && status !== 'banned') {
         return res.status(400).json({ success: false, error: { message: 'Invalid admin status.' } });
       }
       await AdminManagementService.setAdminStatus(req.adminContext!, req.params.userId, status, req.ip);
@@ -402,6 +402,50 @@ export class AdminControlController {
     } catch (err: any) {
       const status = typeof err?.status === 'number' ? err.status : 500;
       return res.status(status).json({ success: false, error: { message: err?.message || 'Status update failed.' } });
+    }
+  }
+
+  static async resetSecondaryAdminPassword(req: Request, res: Response) {
+    try {
+      const result = await AdminManagementService.resetSecondaryAdminPassword(
+        req.adminContext!,
+        req.params.userId,
+        req.ip
+      );
+      return res.json({ success: true, data: result });
+    } catch (err: any) {
+      const status = typeof err?.status === 'number' ? err.status : 500;
+      return res.status(status).json({ success: false, error: { message: err?.message || 'Password reset failed.' } });
+    }
+  }
+
+  static async lockSecondaryAdmin(req: Request, res: Response) {
+    try {
+      const result = await AdminManagementService.setSecondaryAdminSessionLock(
+        req.adminContext!,
+        req.params.userId,
+        true,
+        req.ip
+      );
+      return res.json({ success: true, data: result });
+    } catch (err: any) {
+      const status = typeof err?.status === 'number' ? err.status : 500;
+      return res.status(status).json({ success: false, error: { message: err?.message || 'Lock failed.' } });
+    }
+  }
+
+  static async unlockSecondaryAdmin(req: Request, res: Response) {
+    try {
+      const result = await AdminManagementService.setSecondaryAdminSessionLock(
+        req.adminContext!,
+        req.params.userId,
+        false,
+        req.ip
+      );
+      return res.json({ success: true, data: result });
+    } catch (err: any) {
+      const status = typeof err?.status === 'number' ? err.status : 500;
+      return res.status(status).json({ success: false, error: { message: err?.message || 'Unlock failed.' } });
     }
   }
 
