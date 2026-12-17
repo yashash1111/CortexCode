@@ -53,7 +53,7 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   res.setHeader('X-Request-Id', requestId);
 
   const startedAt = Date.now();
-  const origWriteHead = res.writeHead.bind(res);
+  const origWriteHead = res.writeHead.bind(res) as (...a: any[]) => Response;
   (res as any).writeHead = (...args: any[]) => {
     if (!res.headersSent) {
       const totalMs = Date.now() - startedAt;
