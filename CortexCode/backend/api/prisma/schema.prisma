@@ -719,8 +719,10 @@ model AssessmentSession {
   currentSectionId     String?
   fullscreenExitCount  Int       @default(0)
   tabSwitchCount       Int       @default(0)
-  proctoringStatus     String    @default("ACTIVE")
-  terminationReason    String?
+  proctoringStatus         String    @default("ACTIVE")
+  terminationReason        String?
+  submissionLeaseToken     String?
+  submissionLeaseExpiresAt DateTime?
 
   user       User               @relation(fields: [userId], references: [id], onDelete: Cascade)
   assessment Assessment         @relation(fields: [assessmentId], references: [id], onDelete: Cascade)

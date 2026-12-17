@@ -1250,14 +1250,19 @@ export class AssessmentController {
         return res.status(409).json({ success: false, error: { message: 'Assessment session submission deadline has expired.' } });
       }
 
-      // Distributed DB-backed atomic claim with fencing token when session exists in PostgreSQL
+      // Distributed DB-backed atomic claim with dedicated fencing token & bounded lease when session exists in PostgreSQL
       let claimedInDb = false;
-      const leaseToken = `lease:${crypto.randomUUID()}`;
+      const leaseToken = crypto.randomUUID();
       if (dbSession) {
-        const leaseTimestamp = new Date();
+        const now = new Date();
+        const leaseExpiresAt = new Date(now.getTime() + SUBMISSION_LEASE_MS);
         const claimed = await prisma.assessmentSession.updateMany({
           where: { id: sessionId, status: 'ACTIVE' },
-          data: { status: 'SUBMITTING', submittedAt: leaseTimestamp, terminationReason: leaseToken }
+          data: {
+            status: 'SUBMITTING',
+            submissionLeaseToken: leaseToken,
+            submissionLeaseExpiresAt: leaseExpiresAt,
+          }
         });
         if (claimed.count === 0) {
           const existingDbResult = await prisma.assessmentResult.findUnique({ where: { sessionId } }).catch(() => null);
@@ -1265,7 +1270,11 @@ export class AssessmentController {
             // Heal session state if previous process crashed right after persisting AssessmentResult
             await prisma.assessmentSession.updateMany({
               where: { id: sessionId, status: 'SUBMITTING' },
-              data: { status: 'SUBMITTED', terminationReason: null }
+              data: {
+                status: 'SUBMITTED',
+                submissionLeaseToken: null,
+                submissionLeaseExpiresAt: null,
+              }
             }).catch(() => {});
             inMemoryResults.set(sessionId, existingDbResult);
             return res.status(200).json({
@@ -1275,15 +1284,18 @@ export class AssessmentController {
             });
           }
 
-          // Bounded lease crash recovery: reclaim stale SUBMITTING lease older than SUBMISSION_LEASE_MS
-          const staleCutoff = new Date(Date.now() - SUBMISSION_LEASE_MS);
+          // Bounded lease crash recovery: reclaim expired SUBMITTING lease
           const reclaimed = await prisma.assessmentSession.updateMany({
             where: {
               id: sessionId,
               status: 'SUBMITTING',
-              OR: [{ submittedAt: { lt: staleCutoff } }, { submittedAt: null }],
+              OR: [{ submissionLeaseExpiresAt: { lt: now } }, { submissionLeaseExpiresAt: null }],
             },
-            data: { status: 'SUBMITTING', submittedAt: leaseTimestamp, terminationReason: leaseToken }
+            data: {
+              status: 'SUBMITTING',
+              submissionLeaseToken: leaseToken,
+              submissionLeaseExpiresAt: leaseExpiresAt,
+            }
           });
           if (reclaimed.count === 0) {
             return res.status(409).json({
@@ -1354,8 +1366,17 @@ export class AssessmentController {
           await prisma.$transaction(async (tx) => {
             if (claimedInDb) {
               const finalized = await tx.assessmentSession.updateMany({
-                where: { id: sessionId, status: 'SUBMITTING', terminationReason: leaseToken },
-                data: { status: 'SUBMITTED', submittedAt: new Date(), terminationReason: null }
+                where: {
+                  id: sessionId,
+                  status: 'SUBMITTING',
+                  submissionLeaseToken: leaseToken,
+                },
+                data: {
+                  status: 'SUBMITTED',
+                  submittedAt: new Date(),
+                  submissionLeaseToken: null,
+                  submissionLeaseExpiresAt: null,
+                }
               });
               if (finalized.count === 0) {
                 const err = new Error('Submission lease was superseded by another process.');
@@ -1403,8 +1424,8 @@ export class AssessmentController {
           if (claimedInDb) {
             // Only roll back if THIS worker still owns the fencing token
             await prisma.assessmentSession.updateMany({
-              where: { id: sessionId, status: 'SUBMITTING', terminationReason: leaseToken },
-              data: { status: 'ACTIVE', terminationReason: null }
+              where: { id: sessionId, status: 'SUBMITTING', submissionLeaseToken: leaseToken },
+              data: { status: 'ACTIVE', submissionLeaseToken: null, submissionLeaseExpiresAt: null }
             }).catch(() => {});
             throw txErr;
           }
@@ -1430,8 +1451,8 @@ export class AssessmentController {
         if (session.status === 'SUBMITTING') session.status = 'ACTIVE';
         if (claimedInDb) {
           await prisma.assessmentSession.updateMany({
-            where: { id: sessionId, status: 'SUBMITTING', terminationReason: leaseToken },
-            data: { status: 'ACTIVE', terminationReason: null }
+            where: { id: sessionId, status: 'SUBMITTING', submissionLeaseToken: leaseToken },
+            data: { status: 'ACTIVE', submissionLeaseToken: null, submissionLeaseExpiresAt: null }
           }).catch(() => {});
         }
         if (err?.code === 'STALE_LEASE') {

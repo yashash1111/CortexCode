@@ -413,7 +413,7 @@ test('Crash recovery: stale SUBMITTING lease (>90s) is reclaimed, and existing A
   const sessId = `crash-sess-${Date.now()}`;
   const userId = 'crash-user-1';
   let dbStatus = 'SUBMITTING';
-  let dbSubmittedAt: Date | null = new Date(Date.now() - 120_000); // 120s ago (stale)
+  let dbLeaseExpiresAt: Date | null = new Date(Date.now() - 30_000); // expired 30s ago
   let dbResult: any = null;
   let evalCount = 0;
 
@@ -426,16 +426,16 @@ test('Crash recovery: stale SUBMITTING lease (>90s) is reclaimed, and existing A
   try {
     (prisma.assessmentSession as any).findUnique = async ({ where }: any) =>
       where.id === sessId
-        ? { id: sessId, userId, assessmentId: 'asm-101', status: dbStatus, submittedAt: dbSubmittedAt }
+        ? { id: sessId, userId, assessmentId: 'asm-101', status: dbStatus, submissionLeaseExpiresAt: dbLeaseExpiresAt }
         : null;
 
     (prisma.assessmentSession as any).updateMany = async ({ where, data }: any) => {
       if (where.id !== sessId || dbStatus !== where.status) return { count: 0 };
-      if (where.OR && dbSubmittedAt && dbSubmittedAt >= where.OR[0].submittedAt.lt) {
+      if (where.OR && dbLeaseExpiresAt && dbLeaseExpiresAt >= where.OR[0].submissionLeaseExpiresAt.lt) {
         return { count: 0 };
       }
       dbStatus = data.status;
-      if (data.submittedAt) dbSubmittedAt = data.submittedAt;
+      if (data.submissionLeaseExpiresAt !== undefined) dbLeaseExpiresAt = data.submissionLeaseExpiresAt;
       return { count: 1 };
     };
 
@@ -537,7 +537,7 @@ test('Fencing token prevents expired lease owner from finalizing or overwriting 
   const userId = 'fence-user-1';
   let dbStatus = 'ACTIVE';
   let dbLeaseToken: string | null = null;
-  let dbSubmittedAt: Date | null = null;
+  let dbLeaseExpiresAt: Date | null = null;
   let dbResult: any = null;
   let evalNumber = 0;
 
@@ -550,16 +550,16 @@ test('Fencing token prevents expired lease owner from finalizing or overwriting 
   try {
     (prisma.assessmentSession as any).findUnique = async ({ where }: any) =>
       where.id === sessId
-        ? { id: sessId, userId, assessmentId: 'asm-101', status: dbStatus, submittedAt: dbSubmittedAt, terminationReason: dbLeaseToken }
+        ? { id: sessId, userId, assessmentId: 'asm-101', status: dbStatus, submissionLeaseExpiresAt: dbLeaseExpiresAt, submissionLeaseToken: dbLeaseToken }
         : null;
 
     (prisma.assessmentSession as any).updateMany = async ({ where, data }: any) => {
       if (where.id !== sessId || dbStatus !== where.status) return { count: 0 };
-      if (where.terminationReason !== undefined && dbLeaseToken !== where.terminationReason) return { count: 0 };
-      if (where.OR && dbSubmittedAt && dbSubmittedAt >= where.OR[0].submittedAt.lt) return { count: 0 };
+      if (where.submissionLeaseToken !== undefined && dbLeaseToken !== where.submissionLeaseToken) return { count: 0 };
+      if (where.OR && dbLeaseExpiresAt && dbLeaseExpiresAt >= where.OR[0].submissionLeaseExpiresAt.lt) return { count: 0 };
       dbStatus = data.status;
-      if (data.submittedAt !== undefined) dbSubmittedAt = data.submittedAt;
-      if (data.terminationReason !== undefined) dbLeaseToken = data.terminationReason;
+      if (data.submissionLeaseExpiresAt !== undefined) dbLeaseExpiresAt = data.submissionLeaseExpiresAt;
+      if (data.submissionLeaseToken !== undefined) dbLeaseToken = data.submissionLeaseToken;
       return { count: 1 };
     };
 
@@ -571,10 +571,10 @@ test('Fencing token prevents expired lease owner from finalizing or overwriting 
         assessmentSession: {
           updateMany: async ({ where, data }: any) => {
             if (where.id !== sessId || dbStatus !== where.status) return { count: 0 };
-            if (where.terminationReason !== undefined && dbLeaseToken !== where.terminationReason) return { count: 0 };
+            if (where.submissionLeaseToken !== undefined && dbLeaseToken !== where.submissionLeaseToken) return { count: 0 };
             dbStatus = data.status;
-            if (data.submittedAt !== undefined) dbSubmittedAt = data.submittedAt;
-            if (data.terminationReason !== undefined) dbLeaseToken = data.terminationReason;
+            if (data.submissionLeaseExpiresAt !== undefined) dbLeaseExpiresAt = data.submissionLeaseExpiresAt;
+            if (data.submissionLeaseToken !== undefined) dbLeaseToken = data.submissionLeaseToken;
             return { count: 1 };
           },
         },
@@ -593,7 +593,7 @@ test('Fencing token prevents expired lease owner from finalizing or overwriting 
       const myRun = evalNumber;
       if (myRun === 1) {
         // Worker 1 stalls; simulate lease expiry and Worker 2 reclaiming
-        dbSubmittedAt = new Date(Date.now() - 120_000);
+        dbLeaseExpiresAt = new Date(Date.now() - 10_000);
         const r2 = createMockRes();
         await AssessmentController.submitAssessment({ user: { userId }, params: { sessionId: sessId }, body: {} } as any, r2);
         assert.equal(r2.statusCode, 200);
