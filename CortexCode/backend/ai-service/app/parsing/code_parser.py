@@ -2,7 +2,14 @@ import hashlib
 import re
 from typing import Any, Dict, List, Optional
 from pydantic import BaseModel
-from tree_sitter_language_pack import get_parser
+try:
+    from tree_sitter_language_pack import get_parser  # type: ignore
+except ImportError:
+    try:
+        import tree_sitter_language_pack as _ts_pack  # type: ignore
+        get_parser = getattr(_ts_pack, "get_parser", None)
+    except Exception:
+        get_parser = None
 
 
 EXT_TO_LANG = {
@@ -111,6 +118,8 @@ def parse_and_chunk_code(
     calls_set = set()
 
     try:
+        if get_parser is None:
+            raise RuntimeError("tree-sitter parser unavailable")
         parser = get_parser(lang)  # type: ignore[arg-type]
         tree = parser.parse(source_bytes)
         root = tree.root_node
