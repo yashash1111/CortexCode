@@ -316,11 +316,22 @@ function AdminControlCenterInner() {
         { timeout: 25000 }
       );
       setGeneratedPassword(res.data?.data?.generatedPassword || null);
+      const emailInfo = res.data?.data?.admin?.emailNotification;
       setInviteEmail('');
       setInviteName('');
       setSuperPassword('');
       setOtpCode('');
-      setStatusMsg({ type: 'success', text: 'Secondary administrator created with auto-generated password.' });
+      if (emailInfo?.sent) {
+        const msg = 'Secondary admin created and credential email with temporary password sent.';
+        setStatusMsg({ type: 'success', text: msg });
+        toast.showSuccess('Admin Created & Notified', msg);
+      } else {
+        const msg = emailInfo?.error
+          ? `Secondary admin created. Email delivery warning: ${emailInfo.error}`
+          : 'Secondary admin created with auto-generated password.';
+        setStatusMsg({ type: 'success', text: msg });
+        toast.showWarning('Admin Created', msg);
+      }
       void loadTabData();
     } catch (err: any) {
       setStatusMsg({ type: 'error', text: err?.response?.data?.error?.message || 'Admin creation failed.' });

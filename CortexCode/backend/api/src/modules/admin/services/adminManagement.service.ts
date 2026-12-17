@@ -4,6 +4,9 @@ import prisma from '../../../config/prisma';
 import { hashPassword, verifyPassword } from '../../../shared/utils/password';
 import { revokeUserSessions } from '../../users/services/securityService';
 import { AdminOtpService } from './adminOtp.service';
+import { EmailDispatcherService } from '../../notifications/services/emailDispatcher.service';
+import { NotificationService } from '../../notifications/services/notification.service';
+import { emitRealtimeEvent } from '../../realtime/socket.service';
 import {
   assertNotTargetingMainSuperAdmin,
   GRANULAR_ADMIN_PERMISSIONS,
@@ -551,6 +554,71 @@ export class AdminManagementService {
       metadata: { targetEmail, title: role.title, permissions: validPermissions },
     });
 
+    const clientUrl = (process.env.CLIENT_URL || 'https://cortexcode-frontend.vercel.app').replace(/\/$/, '');
+    const adminUrl = `${clientUrl}/admin`;
+    const settingsUrl = `${clientUrl}/settings`;
+    const safeName = (user.name || 'Admin').replace(/[<>]/g, '');
+    const permsSummary = validPermissions.length > 0 ? validPermissions.join(', ') : 'Standard Admin Access';
+    const eventId = `admin_created_${user.id}_${Date.now()}`;
+
+    const emailResult = await EmailDispatcherService.sendEmail({
+      eventId,
+      userId: user.id,
+      to: user.email,
+      subject: 'Your CortexCode Admin Access & Temporary Password',
+      html: `
+        <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#09090b;color:#fafafa;padding:32px;border-radius:16px;max-width:560px;margin:0 auto;border:1px solid #27272a;">
+          <h2 style="margin:0 0 12px;color:#fff;font-size:20px;">CortexCode Admin Access Granted</h2>
+          <p style="color:#d4d4d8;font-size:14px;line-height:1.6;">
+            Hi ${safeName}, you have been added as a <strong>${role.title}</strong> on CortexCode by <strong>${actor.email}</strong>.
+          </p>
+          <div style="margin:20px 0;padding:18px;background:#18181b;border:1px solid #27272a;border-radius:12px;">
+            <p style="margin:0 0 8px;font-size:12px;color:#a1a1aa;">Login Email</p>
+            <p style="margin:0 0 14px;font-size:14px;font-weight:600;color:#fff;">${user.email}</p>
+            <p style="margin:0 0 8px;font-size:12px;color:#a1a1aa;">Temporary Password</p>
+            <p style="margin:0;font-family:monospace;font-size:16px;font-weight:700;color:#38bdf8;letter-spacing:1px;">${generatedPassword}</p>
+          </div>
+          <p style="color:#fbbf24;font-size:13px;line-height:1.5;margin:0 0 16px;">
+            <strong>Security Action Required:</strong> Please sign in and change this temporary password immediately from your Account Settings.
+          </p>
+          <p style="color:#a1a1aa;font-size:12px;margin:0 0 20px;">
+            Assigned permissions: ${permsSummary}
+          </p>
+          <div style="display:flex;gap:12px;flex-wrap:wrap;">
+            <a href="${adminUrl}" style="display:inline-block;padding:11px 22px;background:#2563eb;color:#fff;text-decoration:none;border-radius:10px;font-weight:600;font-size:13px;">Open Admin Dashboard</a>
+            <a href="${settingsUrl}" style="display:inline-block;padding:11px 22px;background:#27272a;color:#fafafa;text-decoration:none;border-radius:10px;font-weight:600;font-size:13px;">Change Password</a>
+          </div>
+        </div>
+      `,
+      text: `Hi ${safeName},\n\nYou have been granted CortexCode Admin Access (${role.title}) by ${actor.email}.\n\nLogin Email: ${user.email}\nTemporary Password: ${generatedPassword}\nAssigned Permissions: ${permsSummary}\n\nIMPORTANT: Please sign in at ${adminUrl} and change your temporary password immediately at ${settingsUrl}.`,
+      tags: [{ name: 'category', value: 'admin_access' }],
+    }).catch((err: any) => ({
+      success: false,
+      provider: 'resend_api' as const,
+      error: err?.message || 'Email dispatch failed',
+    }));
+
+    void NotificationService.notify({
+      userId: user.id,
+      eventId: `${eventId}_inapp`,
+      type: 'security',
+      category: 'admin',
+      title: 'Admin Access Granted',
+      content: `You were added as ${role.title}. Please change your temporary password after signing in.`,
+      link: '/settings',
+      critical: true,
+      channels: { inApp: true, email: false, push: true },
+    }).catch(console.error);
+
+    emitRealtimeEvent({
+      eventId: `${eventId}_rt`,
+      type: 'admin_audit',
+      userId: user.id,
+      title: 'Secondary Admin Created',
+      summary: `${user.email} was granted ${role.title} access`,
+      data: { targetEmail: user.email, title: role.title, emailSent: emailResult.success },
+    });
+
     return {
       admin: {
         id: role.id,
@@ -558,6 +626,11 @@ export class AdminManagementService {
         email: user.email,
         name: user.name,
         title: role.title,
+        emailNotification: {
+          sent: emailResult.success,
+          provider: emailResult.provider,
+          error: emailResult.error,
+        },
         level: role.level,
         status: role.status,
         permissions: validPermissions,
