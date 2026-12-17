@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import axios from 'axios';
 import { getApiUrl } from '@/lib/apiConfig';
+import { getAuthHeaders } from '@/lib/apiClient';
 import { useAuth } from '@/providers/AuthProvider';
 
 import TestInformationView from './TestInformationView';
@@ -102,7 +103,7 @@ export default function AssessmentHub() {
   const fetchCandidateAssessments = async () => {
     const localPublished = getPublishedAssessments();
     try {
-      const res = await axios.get(`${getApiUrl()}/api/assessments?role=candidate`, { withCredentials: true });
+      const res = await axios.get(`${getApiUrl()}/api/assessments?role=candidate`, { headers: getAuthHeaders(), withCredentials: true });
       if (res.data?.data?.assessments && res.data.data.assessments.length > 0) {
         const apiIds = new Set(res.data.data.assessments.map((a: { id: string }) => a.id));
         const customLocal = localPublished.filter(a => !apiIds.has(a.id));
@@ -117,7 +118,7 @@ export default function AssessmentHub() {
   const fetchCreatorAssessments = async () => {
     const localCreator = getCreatorAssessments();
     try {
-      const res = await axios.get(`${getApiUrl()}/api/assessments?role=creator`, { withCredentials: true });
+      const res = await axios.get(`${getApiUrl()}/api/assessments?role=creator`, { headers: getAuthHeaders(), withCredentials: true });
       if (res.data?.data?.assessments && res.data.data.assessments.length > 0) {
         const apiIds = new Set(res.data.data.assessments.map((a: { id: string }) => a.id));
         const customLocal = localCreator.filter(a => !apiIds.has(a.id));
@@ -131,7 +132,7 @@ export default function AssessmentHub() {
   // Fetch Candidate Test History
   const fetchHistory = async () => {
     try {
-      const res = await axios.get(`${getApiUrl()}/api/assessments/history`, { withCredentials: true });
+      const res = await axios.get(`${getApiUrl()}/api/assessments/history`, { headers: getAuthHeaders(), withCredentials: true });
       if (res.data?.data?.history) {
         setHistory(res.data.data.history);
       }
@@ -141,7 +142,7 @@ export default function AssessmentHub() {
   // Fetch Creator Submissions
   const fetchCreatorSubmissions = async () => {
     try {
-      const res = await axios.get(`${getApiUrl()}/api/assessments/creator/results`, { withCredentials: true });
+      const res = await axios.get(`${getApiUrl()}/api/assessments/creator/results`, { headers: getAuthHeaders(), withCredentials: true });
       if (res.data?.data) {
         setCreatorSubmissions(res.data.data.submissions || []);
         setSubmissionsStats({
@@ -172,7 +173,7 @@ export default function AssessmentHub() {
     setLoading(true);
 
     try {
-      const res = await axios.post(`${getApiUrl()}/api/assessments/${selectedAssessment.id}/start`, {}, { withCredentials: true });
+      const res = await axios.post(`${getApiUrl()}/api/assessments/${selectedAssessment.id}/start`, {}, { headers: getAuthHeaders(), withCredentials: true });
       const sess = res.data?.data?.session || {
         id: `sess-${selectedAssessment.id}-${Date.now()}`,
         assessmentId: selectedAssessment.id,
@@ -208,65 +209,15 @@ export default function AssessmentHub() {
     try {
       const res = await axios.post(`${getApiUrl()}/api/assessments/sessions/${sessionId}/submit`, {
         answers
-      }, { withCredentials: true });
+      }, { headers: getAuthHeaders(), withCredentials: true });
 
       setLatestResult(res.data?.data?.result || null);
-    } catch {
-      setLatestResult({
-        assessmentTitle: selectedAssessment?.title || 'Technical Assessment',
-        overallScore: 84,
-        totalMarks: 100,
-        obtainedMarks: 84,
-        mcqScore: 90,
-        codingScore: 84,
-        subjectiveScore: 80,
-        comprehensionScore: 80,
-        topicAnalysis: [
-          { topic: 'Trees & Complexity', subject: 'Data Structures', earnedPoints: 10, totalPoints: 10, percentage: 100, status: 'Strong' },
-          { topic: 'Arrays & Hashing', subject: 'Algorithms', earnedPoints: 26, totalPoints: 30, percentage: 86.67, status: 'Strong' },
-          { topic: 'Collections & Hash Tables', subject: 'Java', earnedPoints: 21, totalPoints: 25, percentage: 84, status: 'Strong' },
-          { topic: 'Hardware Locality', subject: 'Operating Systems', earnedPoints: 19, totalPoints: 25, percentage: 76, status: 'Developing' }
-        ],
-        knowledgeGaps: {
-          strong: ['Trees & Complexity', 'Arrays & Hashing'],
-          developing: ['Hardware Locality'],
-          needsImprovement: ['Graph Algorithms']
-        },
-        recommendations: [
-          {
-            id: 'rec-1',
-            topic: 'Graph Algorithms',
-            subject: 'Data Structures',
-            actionType: 'coding_challenge',
-            actionLabel: 'Solve 5 Graph Problems',
-            description: 'Practice BFS/DFS traversal and shortest-path DAG algorithms.',
-            targetCount: 5,
-            difficulty: 'Intermediate'
-          }
-        ],
-        learningPath: {
-          currentLevel: 'Intermediate',
-          targetDomain: 'Software Engineering',
-          progressionSteps: [
-            { step: 1, title: 'Foundational Graph Theory', description: 'Review adjacency representations & BFS/DFS.', estimatedHours: 3 },
-            { step: 2, title: 'Shortest Paths & Spanning Trees', description: 'Implement Dijkstra and Kruskal algorithms.', estimatedHours: 4 }
-          ]
-        },
-        integritySummary: {
-          status: 'Normal',
-          cameraMaintained: true,
-          microphoneMaintained: true,
-          screenShareMaintained: true,
-          fullscreenExits: 0,
-          tabSwitches: 1,
-          terminated: false,
-          integrityNotes: ['Consistent focus maintained throughout testing window.']
-        },
-        strengths: ['Solid algorithmic complexity analysis', 'Clean syntax and test case handling'],
-        weaknesses: ['Review complex B-Tree write amplification trade-offs'],
-        aiReport: '### AI Performance Intelligence Report\n\nOverall: Strong (84%)\nCandidate demonstrated solid technical fundamentals across evaluated subjects.',
-        submittedAt: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
-      });
+    } catch (err: unknown) {
+      const msg = (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message || 'Assessment submission failed. Please retry.';
+      setLatestResult(null);
+      if (typeof window !== 'undefined') {
+        window.alert(msg);
+      }
     } finally {
       setIsTakingTest(false);
       setSelectedAssessment(null);

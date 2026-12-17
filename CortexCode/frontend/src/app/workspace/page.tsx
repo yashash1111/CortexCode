@@ -499,7 +499,16 @@ function WorkspaceContent() {
   // Handle Select Conversation
   const handleSelectConversation = async (id: string) => {
     setActiveConvId(id);
-    if (typeof window !== 'undefined' && id && id !== DEFAULT_CONV_ID) {
+    if (id === DEFAULT_CONV_ID || id.startsWith('conv-')) {
+      try {
+        const raw = localStorage.getItem(`cortexcode_msgs_${id}`);
+        setMessages(raw ? JSON.parse(raw) : []);
+      } catch {
+        setMessages([]);
+      }
+      return;
+    }
+    if (typeof window !== 'undefined' && id) {
       window.history.replaceState(null, '', `/workspace?chat=${encodeURIComponent(id)}`);
     }
     try {
@@ -652,12 +661,12 @@ function WorkspaceContent() {
 
     let resolvedConvId = activeConvId;
 
-    if (!backendOfflineRef.current && (!resolvedConvId || resolvedConvId === DEFAULT_CONV_ID || resolvedConvId.startsWith('conv-'))) {
+    if (!resolvedConvId || resolvedConvId === DEFAULT_CONV_ID || resolvedConvId.startsWith('conv-')) {
       try {
         const res = await apiClient.post('/api/conversations', {
           title: 'New Conversation',
           model: selectedModel,
-        }, { timeout: 1200 });
+        }, { timeout: 15000 });
         const created = res.data?.data as WorkspaceConversation | undefined;
         if (created?.id) {
           const prevId = resolvedConvId;
@@ -667,10 +676,11 @@ function WorkspaceContent() {
           }));
           setActiveConvId(created.id);
           resolvedConvId = created.id;
+          if (typeof window !== 'undefined') {
+            window.history.replaceState(null, '', `/workspace?chat=${encodeURIComponent(created.id)}`);
+          }
         }
       } catch {
-        backendOfflineRef.current = true;
-        try { sessionStorage.setItem('cortexcode_backend_offline', '1'); } catch { /* ignore */ }
         if (!resolvedConvId) {
           const newId = createId('conv');
           setConversations(prev => ({
@@ -1239,8 +1249,8 @@ function WorkspaceContent() {
       <main className="flex-1 flex flex-col h-full cortex-ambient-bg relative overflow-hidden">
 
         {/* TOP NAVIGATION BAR */}
-        <header className="h-14 border-b border-[var(--border-default)] bg-[var(--header-bg)] backdrop-blur-xl px-3 sm:px-6 flex items-center justify-between gap-3 z-50 shrink-0">
-          <div className="flex items-center gap-2.5 flex-1 min-w-0">
+        <header className="h-14 border-b border-[var(--border-default)] bg-[var(--header-bg)] backdrop-blur-xl px-2.5 sm:px-6 flex items-center justify-between gap-2 sm:gap-3 z-50 shrink-0 overflow-hidden">
+          <div className="flex items-center gap-2 flex-1 min-w-0">
             {/* Mobile Menu Button */}
             <button
               onClick={() => setIsMobileOpen(true)}
@@ -1250,13 +1260,13 @@ function WorkspaceContent() {
               <Menu size={18} />
             </button>
 
-            {/* Centered Global Search Pill (matches reference) */}
+            {/* Centered Global Search Pill */}
             <button
               onClick={() => setShowCmdPalette(true)}
-              className="flex items-center justify-between gap-3 w-full max-w-md px-3.5 py-2 bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] hover:border-[var(--accent-border)] rounded-full text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-all shadow-sm cursor-pointer"
+              className="flex items-center justify-between gap-2 w-full max-w-md min-w-0 overflow-hidden px-2.5 sm:px-3.5 py-2 bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] hover:border-[var(--accent-border)] rounded-full text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-all shadow-sm cursor-pointer"
               title="Global Command Palette (Cmd+K)"
             >
-              <span className="flex items-center gap-2 truncate">
+              <span className="flex items-center gap-2 min-w-0 truncate">
                 <Search size={14} className="text-[var(--accent-primary)] shrink-0" />
                 <span className="truncate">Search anything in CortexCode...</span>
               </span>
@@ -1266,7 +1276,7 @@ function WorkspaceContent() {
             </button>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
             {activeWorkspaceTab === 'chat' && activeConvId && activeConvId !== DEFAULT_CONV_ID && (
               <button
                 type="button"

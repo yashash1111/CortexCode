@@ -86,7 +86,7 @@ export default function TestTakingWorkbench({
   const [filterMode, setFilterMode] = useState<'ALL' | 'UNANSWERED' | 'MARKED'>('ALL');
   const [showSubmitModal, setShowSubmitModal] = useState(false);
   const [autoSubmitted, setAutoSubmitted] = useState(false);
-  const [saveStatus, setSaveStatus] = useState<'saved' | 'saving'>('saved');
+  const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'error'>('saved');
 
   // Strict Real-Time Proctoring State
   const [fullscreenExitCount, setFullscreenExitCount] = useState(0);
@@ -150,7 +150,7 @@ export default function TestTakingWorkbench({
   useEffect(() => {
     const restoreSession = async () => {
       try {
-        const res = await axios.get(`${getApiUrl()}/api/assessments/sessions/${sessionId}`, { withCredentials: true });
+        const res = await axios.get(`${getApiUrl()}/api/assessments/sessions/${sessionId}`, { headers: getAuthHeaders(), withCredentials: true });
         if (res.data?.data) {
           const { session, answers: recoveredAnswers, remainingSeconds: sRemaining, isExpired } = res.data.data;
           if (recoveredAnswers && Object.keys(recoveredAnswers).length > 0) {
@@ -213,7 +213,7 @@ export default function TestTakingWorkbench({
       const res = await axios.post(`${getApiUrl()}/api/assessments/sessions/${sessionId}/violations`, {
         type,
         details: `${type === 'FULLSCREEN_EXIT' ? 'Exited browser fullscreen' : 'Switched away from browser tab'}.`
-      }, { withCredentials: true });
+      }, { headers: getAuthHeaders(), withCredentials: true });
 
       if (res.data?.data?.terminated) {
         setIsTerminated(true);
@@ -295,9 +295,9 @@ export default function TestTakingWorkbench({
       currentQuestionIndex: currentIndex,
       currentSectionId: currentQ?.sectionId || 'sec-1',
       ...updated
-    }, { withCredentials: true })
+    }, { headers: getAuthHeaders(), withCredentials: true })
       .then(() => setSaveStatus('saved'))
-      .catch(() => setSaveStatus('saved'));
+      .catch(() => setSaveStatus('error'));
   };
 
   // Run Code in Sandbox
