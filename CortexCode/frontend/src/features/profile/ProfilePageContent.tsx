@@ -657,7 +657,7 @@ export function ProfilePageContent() {
                     className="group relative h-12 overflow-hidden rounded-xl border border-white/15 text-left transition hover:scale-[1.01] cursor-pointer"
                     style={{ backgroundImage: preset.value }}
                   >
-                    <span className="absolute inset-x-0 bottom-0 bg-black/50 px-2 py-0.5 text-[11px] font-medium text-white">
+                    <span className="absolute inset-x-0 bottom-0 px-2 py-0.5 text-[11px] font-medium text-white" style={{ backgroundColor: 'rgba(0, 0, 0, 0.58)' }}>
                       {preset.label}
                     </span>
                   </button>
@@ -716,16 +716,16 @@ export function ProfilePageContent() {
             <button
               type="button"
               onClick={() => setShowCoverPicker(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-black/50 px-3 py-1.5 text-xs font-medium text-white backdrop-blur-md transition hover:bg-black/70 cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--bg-card)]/92 hover:bg-[var(--bg-card)] border border-[var(--border-default)] px-3 py-1.5 text-xs font-semibold text-[var(--text-primary)] shadow-sm backdrop-blur-md transition cursor-pointer"
             >
-              <Sparkles className="h-3.5 w-3.5" />
+              <Sparkles className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
               Customize Cover
             </button>
             <Link
               href="/settings"
-              className="inline-flex items-center gap-1.5 rounded-xl bg-black/50 px-3 py-1.5 text-xs font-medium text-white backdrop-blur-md transition hover:bg-black/70"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--bg-card)]/92 hover:bg-[var(--bg-card)] border border-[var(--border-default)] px-3 py-1.5 text-xs font-semibold text-[var(--text-primary)] shadow-sm backdrop-blur-md transition"
             >
-              <Settings className="h-3.5 w-3.5" />
+              <Settings className="h-3.5 w-3.5 text-[var(--accent-primary)]" />
               Settings
             </Link>
           </div>
