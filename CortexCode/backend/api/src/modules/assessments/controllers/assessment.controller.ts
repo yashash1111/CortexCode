@@ -9,6 +9,7 @@ import {
 } from '../services/aiAssessmentService';
 import { executeCandidateCode } from '../services/codeExecutionService';
 import { EvaluationService, EvaluationResultPayload } from '../services/evaluationService';
+import { resolveAdminContext } from '../../admin/services/adminHierarchy';
 
 
 
@@ -18,7 +19,44 @@ const inMemorySessions = new Map<string, any>();
 const inMemoryAnswers = new Map<string, Map<string, any>>();
 const inMemoryResults = new Map<string, any>();
 const inMemoryQuestionBank = new Map<string, GeneratedQuestion>();
+const inFlightSubmissions = new Map<string, Promise<any>>();
 const codeRunRateLimits = new Map<string, { count: number; resetAt: number }>();
+
+const ALLOWED_PROCTOR_EVENT_TYPES = new Set([
+  'FULLSCREEN_EXIT',
+  'TAB_SWITCH',
+  'COPY_PASTE',
+  'DEVTOOLS_OPEN',
+  'CAMERA_LOST',
+  'SECURITY_EVENT',
+]);
+
+function sanitizeQuestionsForCandidate(questions: any[] = []) {
+  return questions.map((q: any) => {
+    const { correctAnswer, hiddenTests, rubric, ...safeQ } = q;
+    return safeQ;
+  });
+}
+
+function sanitizeCandidateAnswerPayload(raw: any) {
+  if (!raw || typeof raw !== 'object') return {};
+  return {
+    ...(typeof raw.questionId === 'string' ? { questionId: raw.questionId } : {}),
+    ...(typeof raw.selectedOption === 'string' ? { selectedOption: raw.selectedOption.slice(0, 64) } : {}),
+    ...(Array.isArray(raw.selectedOptions)
+      ? { selectedOptions: raw.selectedOptions.filter((x: any) => typeof x === 'string').slice(0, 20) }
+      : {}),
+    ...(typeof raw.subjectiveAnswer === 'string' ? { subjectiveAnswer: raw.subjectiveAnswer.slice(0, 50_000) } : {}),
+    ...(typeof raw.codeAnswer === 'string' ? { codeAnswer: raw.codeAnswer.slice(0, 100_000) } : {}),
+    ...(typeof raw.codeLanguage === 'string' ? { codeLanguage: raw.codeLanguage.slice(0, 32) } : {}),
+    ...(raw.isMarkedForReview !== undefined ? { isMarkedForReview: !!raw.isMarkedForReview } : {}),
+  };
+}
+
+function isSessionExpired(session: any, graceMs = 0): boolean {
+  if (!session?.expiresAt) return false;
+  return Date.now() > new Date(session.expiresAt).getTime() + graceMs;
+}
 
 function checkCodeRunQuota(userId: string): boolean {
   const now = Date.now();
@@ -32,10 +70,20 @@ function checkCodeRunQuota(userId: string): boolean {
   return true;
 }
 
-function isSessionOwnerOrAdmin(session: any, req: Request): boolean {
+async function isSessionOwnerOrAdmin(session: any, req: Request): Promise<boolean> {
   const userId = req.user?.userId;
   if (!userId) return false;
-  return !session?.userId || session.userId === userId;
+  if (!session?.userId || session.userId === userId) return true;
+  const adminCtx = await resolveAdminContext(userId).catch(() => null);
+  return !!adminCtx;
+}
+
+async function isAssessmentCreatorOrAdmin(assessment: any, req: Request): Promise<boolean> {
+  const userId = req.user?.userId;
+  if (!userId) return false;
+  if (assessment?.createdBy === userId) return true;
+  const adminCtx = await resolveAdminContext(userId).catch(() => null);
+  return !!adminCtx;
 }
 
 // Seed default Question Bank into memory
@@ -299,9 +347,19 @@ export class AssessmentController {
       let filtered = allAssessments;
 
       if (role === 'candidate') {
-        filtered = allAssessments.filter(a => a.status === 'PUBLISHED' || a.status === 'ACTIVE' || !a.status);
-      } else if (statusFilter && statusFilter !== 'ALL') {
-        filtered = allAssessments.filter(a => (a.status || 'PUBLISHED').toUpperCase() === statusFilter.toUpperCase());
+        filtered = allAssessments
+          .filter(a => a.status === 'PUBLISHED' || a.status === 'ACTIVE' || !a.status)
+          .map(a => ({ ...a, questions: sanitizeQuestionsForCandidate(a.questions || []) }));
+      } else {
+        if (statusFilter && statusFilter !== 'ALL') {
+          filtered = allAssessments.filter(a => (a.status || 'PUBLISHED').toUpperCase() === statusFilter.toUpperCase());
+        }
+        const adminCtx = req.user?.userId ? await resolveAdminContext(req.user.userId).catch(() => null) : null;
+        filtered = filtered.map(a =>
+          adminCtx || a.createdBy === req.user?.userId
+            ? a
+            : { ...a, questions: sanitizeQuestionsForCandidate(a.questions || []) }
+        );
       }
 
       return res.status(200).json({
@@ -311,7 +369,12 @@ export class AssessmentController {
     } catch {
       return res.status(200).json({
         success: true,
-        data: { assessments: SEED_ASSESSMENTS }
+        data: {
+          assessments: SEED_ASSESSMENTS.map(a => ({
+            ...a,
+            questions: sanitizeQuestionsForCandidate(a.questions || [])
+          }))
+        }
       });
     }
   }
@@ -343,8 +406,14 @@ export class AssessmentController {
         assessment = SEED_ASSESSMENTS.find(a => a.id === id) || SEED_ASSESSMENTS[0];
       }
 
-      // If creator view requested, return un-sanitized questions for editing
+      // If creator view requested, verify creator or admin ownership before returning answers/hidden tests
       if (view === 'creator') {
+        if (!(await isAssessmentCreatorOrAdmin(assessment, req))) {
+          return res.status(403).json({
+            success: false,
+            error: { message: 'Creator or Admin authorization required for un-sanitized assessment view.' }
+          });
+        }
         return res.status(200).json({
           success: true,
           data: { assessment }
@@ -352,10 +421,7 @@ export class AssessmentController {
       }
 
       // Candidate view: Sanitize questions (strip correct answers & hidden test cases)
-      const sanitizedQuestions = (assessment.questions || []).map((q: any) => {
-        const { correctAnswer, hiddenTests, rubric, ...safeQ } = q;
-        return safeQ;
-      });
+      const sanitizedQuestions = sanitizeQuestionsForCandidate(assessment.questions || []);
 
       return res.status(200).json({
         success: true,
@@ -561,6 +627,9 @@ export class AssessmentController {
       if (!existing) {
         return res.status(404).json({ success: false, error: { message: 'Assessment not found.' } });
       }
+      if (!(await isAssessmentCreatorOrAdmin(existing, req))) {
+        return res.status(403).json({ success: false, error: { message: 'Not authorized to modify this assessment.' } });
+      }
 
       const normalizedQuestions = questions ? questions.map((q: any, idx: number) => ({
         ...q,
@@ -608,6 +677,9 @@ export class AssessmentController {
       if (!assessment) {
         return res.status(404).json({ success: false, error: { message: 'Assessment not found.' } });
       }
+      if (!(await isAssessmentCreatorOrAdmin(assessment, req))) {
+        return res.status(403).json({ success: false, error: { message: 'Not authorized to publish this assessment.' } });
+      }
 
       if (!assessment.questions || assessment.questions.length === 0) {
         return res.status(400).json({ success: false, error: { message: 'Cannot publish assessment with 0 questions.' } });
@@ -633,12 +705,16 @@ export class AssessmentController {
   static async archive(req: Request, res: Response) {
     try {
       const { id } = req.params;
-      let assessment = inMemoryAssessments.get(id);
-      if (assessment) {
-        assessment.status = 'ARCHIVED';
-        assessment.updatedAt = new Date().toISOString();
-        inMemoryAssessments.set(id, assessment);
+      let assessment = inMemoryAssessments.get(id) || SEED_ASSESSMENTS.find(a => a.id === id);
+      if (!assessment) {
+        return res.status(404).json({ success: false, error: { message: 'Assessment not found.' } });
       }
+      if (!(await isAssessmentCreatorOrAdmin(assessment, req))) {
+        return res.status(403).json({ success: false, error: { message: 'Not authorized to archive this assessment.' } });
+      }
+      assessment.status = 'ARCHIVED';
+      assessment.updatedAt = new Date().toISOString();
+      inMemoryAssessments.set(id, assessment);
       return res.status(200).json({ success: true, message: 'Assessment archived successfully.' });
     } catch {
       return res.status(500).json({ success: false, error: { message: 'Failed to archive assessment.' } });
@@ -651,6 +727,13 @@ export class AssessmentController {
   static async delete(req: Request, res: Response) {
     try {
       const { id } = req.params;
+      const existing = inMemoryAssessments.get(id);
+      if (!existing) {
+        return res.status(404).json({ success: false, error: { message: 'Assessment not found.' } });
+      }
+      if (!(await isAssessmentCreatorOrAdmin(existing, req))) {
+        return res.status(403).json({ success: false, error: { message: 'Not authorized to delete this assessment.' } });
+      }
       inMemoryAssessments.delete(id);
       return res.status(200).json({ success: true, message: 'Assessment deleted successfully.' });
     } catch {
@@ -799,7 +882,7 @@ export class AssessmentController {
       if (!session) {
         return res.status(404).json({ success: false, error: { message: 'Active session not found.' } });
       }
-      if (!isSessionOwnerOrAdmin(session, req)) {
+      if (!(await isSessionOwnerOrAdmin(session, req))) {
         return res.status(403).json({ success: false, error: { message: 'Access denied to this assessment session.' } });
       }
 
@@ -861,10 +944,23 @@ export class AssessmentController {
         currentSectionId
       } = req.body;
 
+      if (!questionId || typeof questionId !== 'string') {
+        return res.status(400).json({ success: false, error: { message: 'questionId is required.' } });
+      }
+
       const session = inMemorySessions.get(sessionId);
       if (session) {
-        if (!isSessionOwnerOrAdmin(session, req)) {
+        if (!(await isSessionOwnerOrAdmin(session, req))) {
           return res.status(403).json({ success: false, error: { message: 'Access denied to this assessment session.' } });
+        }
+        if (session.status === 'SUBMITTED' || session.status === 'TERMINATED' || session.status === 'EXPIRED' || isSessionExpired(session)) {
+          if (session.status === 'ACTIVE' && isSessionExpired(session)) {
+            session.status = 'EXPIRED';
+          }
+          return res.status(409).json({
+            success: false,
+            error: { message: `Cannot save answers for a ${session.status.toLowerCase()} session.` }
+          });
         }
         if (currentQuestionIndex !== undefined) session.currentQuestionIndex = currentQuestionIndex;
         if (currentSectionId !== undefined) session.currentSectionId = currentSectionId;
@@ -876,21 +972,30 @@ export class AssessmentController {
       }
 
       const prev = inMemoryAnswers.get(sessionId)!.get(questionId) || {};
+      const clean = sanitizeCandidateAnswerPayload({
+        questionId,
+        selectedOption,
+        selectedOptions,
+        subjectiveAnswer,
+        codeAnswer,
+        codeLanguage,
+        isMarkedForReview,
+      });
 
       inMemoryAnswers.get(sessionId)!.set(questionId, {
         questionId,
-        selectedOption: selectedOption !== undefined ? selectedOption : prev.selectedOption,
-        selectedOptions: selectedOptions !== undefined ? selectedOptions : prev.selectedOptions,
-        subjectiveAnswer: subjectiveAnswer !== undefined ? subjectiveAnswer : prev.subjectiveAnswer,
-        codeAnswer: codeAnswer !== undefined ? codeAnswer : prev.codeAnswer,
-        codeLanguage: codeLanguage !== undefined ? codeLanguage : prev.codeLanguage,
-        isMarkedForReview: isMarkedForReview !== undefined ? !!isMarkedForReview : prev.isMarkedForReview,
+        selectedOption: clean.selectedOption !== undefined ? clean.selectedOption : prev.selectedOption,
+        selectedOptions: clean.selectedOptions !== undefined ? clean.selectedOptions : prev.selectedOptions,
+        subjectiveAnswer: clean.subjectiveAnswer !== undefined ? clean.subjectiveAnswer : prev.subjectiveAnswer,
+        codeAnswer: clean.codeAnswer !== undefined ? clean.codeAnswer : prev.codeAnswer,
+        codeLanguage: clean.codeLanguage !== undefined ? clean.codeLanguage : prev.codeLanguage,
+        isMarkedForReview: clean.isMarkedForReview !== undefined ? clean.isMarkedForReview : prev.isMarkedForReview,
         savedAt: new Date().toISOString()
       });
 
       return res.status(200).json({ success: true, message: 'Answer auto-saved.' });
     } catch {
-      return res.status(200).json({ success: true });
+      return res.status(500).json({ success: false, error: { message: 'Failed to save answer.' } });
     }
   }
 
@@ -912,11 +1017,22 @@ export class AssessmentController {
 
       const { sessionId } = req.params;
       const existingSession = inMemorySessions.get(sessionId);
-      if (existingSession && !isSessionOwnerOrAdmin(existingSession, req)) {
-        return res.status(403).json({
-          success: false,
-          error: { message: 'Access denied to this assessment session.' },
-        });
+      if (existingSession) {
+        if (!(await isSessionOwnerOrAdmin(existingSession, req))) {
+          return res.status(403).json({
+            success: false,
+            error: { message: 'Access denied to this assessment session.' },
+          });
+        }
+        if (existingSession.status === 'SUBMITTED' || existingSession.status === 'TERMINATED' || existingSession.status === 'EXPIRED' || isSessionExpired(existingSession)) {
+          if (existingSession.status === 'ACTIVE' && isSessionExpired(existingSession)) {
+            existingSession.status = 'EXPIRED';
+          }
+          return res.status(409).json({
+            success: false,
+            error: { message: `Cannot execute code for a ${existingSession.status.toLowerCase()} session.` },
+          });
+        }
       }
 
       const { code, language, testCases, questionId } = req.body;
@@ -973,7 +1089,7 @@ export class AssessmentController {
       const { answers } = req.body;
 
       let session = inMemorySessions.get(sessionId);
-      if (session && !isSessionOwnerOrAdmin(session, req)) {
+      if (session && !(await isSessionOwnerOrAdmin(session, req))) {
         return res.status(403).json({ success: false, error: { message: 'Access denied to this assessment session.' } });
       }
       if (!session) {
@@ -981,7 +1097,7 @@ export class AssessmentController {
         inMemorySessions.set(sessionId, session);
       }
 
-      // Duplicate prevention
+      // Idempotent return if already submitted
       if (session.status === 'SUBMITTED' && inMemoryResults.has(sessionId)) {
         return res.status(200).json({
           success: true,
@@ -989,89 +1105,127 @@ export class AssessmentController {
           data: { result: inMemoryResults.get(sessionId) }
         });
       }
-
-      session.status = 'SUBMITTED';
-      session.submittedAt = new Date().toISOString();
-
-      const assessment = inMemoryAssessments.get(session.assessmentId) || SEED_ASSESSMENTS[0];
-
-      // Collect answers
-      const answersList: any[] = [];
-      if (inMemoryAnswers.has(sessionId)) {
-        inMemoryAnswers.get(sessionId)!.forEach((v, k) => {
-          answersList.push({ questionId: k, ...v });
-        });
+      if (session.status === 'SUBMITTED') {
+        return res.status(409).json({ success: false, error: { message: 'Assessment session was already submitted.' } });
       }
-      if (Array.isArray(answers)) {
-        answers.forEach((a: any) => {
-          const idx = answersList.findIndex(item => item.questionId === a.questionId);
-          if (idx >= 0) answersList[idx] = { ...answersList[idx], ...a };
-          else answersList.push(a);
-        });
+      if (session.status === 'TERMINATED') {
+        return res.status(409).json({ success: false, error: { message: 'Assessment session was terminated due to proctoring violations.' } });
+      }
+      // Allow 60s grace window for auto-submit at timer expiration
+      if (session.status === 'EXPIRED' || isSessionExpired(session, 60_000)) {
+        session.status = 'EXPIRED';
+        return res.status(409).json({ success: false, error: { message: 'Assessment session submission deadline has expired.' } });
       }
 
-      // Execute Centralized Evaluation Architecture
-      const evaluatedPayload: EvaluationResultPayload = await EvaluationService.evaluateAssessmentSubmission(
-        assessment,
-        session,
-        answersList
-      );
+      // Prevent concurrent duplicate evaluations for the same sessionId
+      if (inFlightSubmissions.has(sessionId)) {
+        const resultData = await inFlightSubmissions.get(sessionId);
+        return res.status(200).json({
+          success: true,
+          message: 'Assessment was already submitted.',
+          data: { result: resultData }
+        });
+      }
 
-      const resultData = {
-        id: `res-${sessionId}`,
-        sessionId,
-        userId: session.userId || 'usr-candidate',
-        assessmentId: assessment.id,
-        assessmentTitle: assessment.title,
-        ...evaluatedPayload,
-        status: 'COMPLETED',
-        submittedAt: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
-      };
+      const submissionPromise = (async () => {
+        session.status = 'SUBMITTING';
+        const assessment = inMemoryAssessments.get(session.assessmentId) || SEED_ASSESSMENTS[0];
 
-      inMemoryResults.set(sessionId, resultData);
+        // Collect answers (strip any client-injected marks/scores)
+        const answersList: any[] = [];
+        if (inMemoryAnswers.has(sessionId)) {
+          inMemoryAnswers.get(sessionId)!.forEach((v, k) => {
+            answersList.push({ ...sanitizeCandidateAnswerPayload(v), questionId: k });
+          });
+        }
+        if (Array.isArray(answers)) {
+          answers.forEach((rawA: any) => {
+            const cleanA = sanitizeCandidateAnswerPayload(rawA);
+            if (!cleanA.questionId) return;
+            const idx = answersList.findIndex(item => item.questionId === cleanA.questionId);
+            if (idx >= 0) answersList[idx] = { ...answersList[idx], ...cleanA };
+            else answersList.push(cleanA);
+          });
+        }
 
-      // Async DB write if DB available
+        const evaluatedPayload: EvaluationResultPayload = await EvaluationService.evaluateAssessmentSubmission(
+          assessment,
+          session,
+          answersList
+        );
+
+        const resultData = {
+          id: `res-${sessionId}`,
+          sessionId,
+          userId: session.userId,
+          assessmentId: assessment.id,
+          assessmentTitle: assessment.title,
+          ...evaluatedPayload,
+          status: 'COMPLETED',
+          submittedAt: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+        };
+
+        session.status = 'SUBMITTED';
+        session.submittedAt = new Date().toISOString();
+        inMemoryResults.set(sessionId, resultData);
+
+        try {
+          await prisma.$transaction(async (tx) => {
+            await tx.assessmentResult.upsert({
+              where: { sessionId },
+              create: {
+                id: resultData.id,
+                sessionId,
+                userId: resultData.userId,
+                assessmentId: resultData.assessmentId,
+                assessmentTitle: resultData.assessmentTitle,
+                overallScore: resultData.overallScore,
+                totalMarks: resultData.totalMarks,
+                obtainedMarks: resultData.obtainedMarks,
+                mcqScore: resultData.mcqScore,
+                codingScore: resultData.codingScore,
+                subjectiveScore: resultData.subjectiveScore,
+                comprehensionScore: resultData.comprehensionScore,
+                sectionScores: resultData.sectionScores as any,
+                questionScores: resultData.questionScores as any,
+                subjectBreakdown: resultData.subjectBreakdown as any,
+                codingResults: resultData.codingResults as any,
+                subjectiveEvaluations: resultData.subjectiveEvaluations as any,
+                comprehensionEvaluations: resultData.comprehensionEvaluations as any,
+                topicAnalysis: resultData.topicAnalysis as any,
+                knowledgeGaps: resultData.knowledgeGaps as any,
+                recommendations: resultData.recommendations as any,
+                learningPath: resultData.learningPath as any,
+                integritySummary: resultData.integritySummary as any,
+                strengths: resultData.strengths as any,
+                weaknesses: resultData.weaknesses as any,
+                aiReport: resultData.aiReport,
+                auditTrail: resultData.auditTrail as any,
+                evaluationStatus: resultData.evaluationStatus,
+                evaluatorVersion: resultData.evaluatorVersion
+              },
+              update: {}
+            });
+          });
+        } catch { /* memory store serves request when seed assessment is not persisted in DB */ }
+
+        return resultData;
+      })();
+
+      inFlightSubmissions.set(sessionId, submissionPromise);
       try {
-        await prisma.assessmentResult.create({
-          data: {
-            id: resultData.id,
-            sessionId,
-            userId: session.userId || 'usr-candidate',
-            assessmentId: assessment.id,
-            assessmentTitle: assessment.title,
-            overallScore: resultData.overallScore,
-            totalMarks: resultData.totalMarks,
-            obtainedMarks: resultData.obtainedMarks,
-            mcqScore: resultData.mcqScore,
-            codingScore: resultData.codingScore,
-            subjectiveScore: resultData.subjectiveScore,
-            comprehensionScore: resultData.comprehensionScore,
-            sectionScores: resultData.sectionScores as any,
-            questionScores: resultData.questionScores as any,
-            subjectBreakdown: resultData.subjectBreakdown as any,
-            codingResults: resultData.codingResults as any,
-            subjectiveEvaluations: resultData.subjectiveEvaluations as any,
-            comprehensionEvaluations: resultData.comprehensionEvaluations as any,
-            topicAnalysis: resultData.topicAnalysis as any,
-            knowledgeGaps: resultData.knowledgeGaps as any,
-            recommendations: resultData.recommendations as any,
-            learningPath: resultData.learningPath as any,
-            integritySummary: resultData.integritySummary as any,
-            strengths: resultData.strengths as any,
-            weaknesses: resultData.weaknesses as any,
-            aiReport: resultData.aiReport,
-            auditTrail: resultData.auditTrail as any,
-            evaluationStatus: resultData.evaluationStatus,
-            evaluatorVersion: resultData.evaluatorVersion
-          }
+        const resultData = await submissionPromise;
+        return res.status(200).json({
+          success: true,
+          message: 'Assessment evaluated successfully.',
+          data: { result: resultData }
         });
-      } catch { /* memory store serves request */ }
-
-      return res.status(200).json({
-        success: true,
-        message: 'Assessment evaluated successfully.',
-        data: { result: resultData }
-      });
+      } catch (err) {
+        if (session.status === 'SUBMITTING') session.status = 'ACTIVE';
+        throw err;
+      } finally {
+        inFlightSubmissions.delete(sessionId);
+      }
     } catch (err: any) {
       return res.status(500).json({ success: false, error: { message: 'Failed to evaluate assessment submission.' } });
     }
@@ -1084,10 +1238,18 @@ export class AssessmentController {
     try {
       const { sessionId } = req.params;
       const { type, details } = req.body;
+      const eventType = typeof type === 'string' && ALLOWED_PROCTOR_EVENT_TYPES.has(type) ? type : null;
+      if (!eventType) {
+        return res.status(400).json({ success: false, error: { message: 'Invalid proctoring event type.' } });
+      }
+      const safeDetails = typeof details === 'string' ? details.slice(0, 500) : 'Proctoring event logged.';
 
       let session = inMemorySessions.get(sessionId);
-      if (session && !isSessionOwnerOrAdmin(session, req)) {
+      if (session && !(await isSessionOwnerOrAdmin(session, req))) {
         return res.status(403).json({ success: false, error: { message: 'Access denied to this assessment session.' } });
+      }
+      if (session && session.status === 'SUBMITTED') {
+        return res.status(409).json({ success: false, error: { message: 'Cannot record proctoring events after submission.' } });
       }
       if (!session) {
         session = {
@@ -1104,18 +1266,19 @@ export class AssessmentController {
 
       if (!session.proctoringEvents) session.proctoringEvents = [];
 
-      if (type === 'FULLSCREEN_EXIT') {
+      if (eventType === 'FULLSCREEN_EXIT') {
         session.fullscreenExitCount = (session.fullscreenExitCount || 0) + 1;
-      } else if (type === 'TAB_SWITCH') {
+      } else if (eventType === 'TAB_SWITCH') {
         session.tabSwitchCount = (session.tabSwitchCount || 0) + 1;
       }
 
       const totalViolations = (session.fullscreenExitCount || 0) + (session.tabSwitchCount || 0);
 
       session.proctoringEvents.push({
-        type: type || 'SECURITY_EVENT',
+        type: eventType,
+        userId: req.user!.userId,
         timestamp: new Date().toISOString(),
-        details: details || 'Proctoring event logged.',
+        details: safeDetails,
         totalViolations
       });
 
@@ -1126,6 +1289,19 @@ export class AssessmentController {
       }
 
       inMemorySessions.set(sessionId, session);
+
+      try {
+        await prisma.proctorEvent.create({
+          data: {
+            sessionId,
+            userId: req.user!.userId,
+            assessmentId: session.assessmentId || 'asm-101',
+            type: eventType,
+            severity: totalViolations >= 3 ? 'CRITICAL' : 'WARNING',
+            metadata: { details: safeDetails, totalViolations } as any
+          }
+        });
+      } catch { /* memory store serves request when seed session is not persisted in DB */ }
 
       return res.status(200).json({
         success: true,
@@ -1150,11 +1326,11 @@ export class AssessmentController {
     try {
       const { sessionId } = req.params;
       const session = inMemorySessions.get(sessionId);
-      if (session && !isSessionOwnerOrAdmin(session, req)) {
+      if (session && !(await isSessionOwnerOrAdmin(session, req))) {
         return res.status(403).json({ success: false, error: { message: 'Access denied to this assessment session.' } });
       }
       const result = inMemoryResults.get(sessionId);
-      if (result && result.userId && result.userId !== req.user?.userId) {
+      if (result && result.userId && !(await isSessionOwnerOrAdmin({ userId: result.userId }, req))) {
         return res.status(403).json({ success: false, error: { message: 'Access denied to this assessment result.' } });
       }
 
@@ -1198,11 +1374,11 @@ export class AssessmentController {
     try {
       const { sessionId } = req.params;
       const session = inMemorySessions.get(sessionId);
-      if (session && !isSessionOwnerOrAdmin(session, req)) {
+      if (session && !(await isSessionOwnerOrAdmin(session, req))) {
         return res.status(403).json({ success: false, error: { message: 'Access denied to this assessment result.' } });
       }
       const result = inMemoryResults.get(sessionId);
-      if (result && result.userId && result.userId !== req.user?.userId) {
+      if (result && result.userId && !(await isSessionOwnerOrAdmin({ userId: result.userId }, req))) {
         return res.status(403).json({ success: false, error: { message: 'Access denied to this assessment result.' } });
       }
 
@@ -1234,8 +1410,20 @@ export class AssessmentController {
         return res.status(404).json({ success: false, error: { message: 'Assessment result not found.' } });
       }
 
+      const assessment = inMemoryAssessments.get(result.assessmentId) || SEED_ASSESSMENTS.find(a => a.id === result.assessmentId);
+      if (!(await isAssessmentCreatorOrAdmin(assessment, req))) {
+        return res.status(403).json({ success: false, error: { message: 'Creator or Admin authorization required to review scores.' } });
+      }
+
       const previousScore = result.overallScore;
-      const adjustedScore = newScore !== undefined ? EvaluationService.formatScore(parseFloat(newScore)) : previousScore;
+      let adjustedScore = previousScore;
+      if (newScore !== undefined) {
+        const parsed = parseFloat(newScore);
+        if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100) {
+          return res.status(400).json({ success: false, error: { message: 'newScore must be between 0 and 100.' } });
+        }
+        adjustedScore = EvaluationService.formatScore(parsed);
+      }
 
       const reviewRecord = {
         reviewerId,
@@ -1281,26 +1469,32 @@ export class AssessmentController {
   static async getAssessmentAnalytics(req: Request, res: Response) {
     try {
       const { id } = req.params;
-      const assessment = inMemoryAssessments.get(id) || SEED_ASSESSMENTS.find(a => a.id === id) || SEED_ASSESSMENTS[0];
+      const assessment = inMemoryAssessments.get(id) || SEED_ASSESSMENTS.find(a => a.id === id);
+      if (!assessment) {
+        return res.status(404).json({ success: false, error: { message: 'Assessment not found.' } });
+      }
+      if (!(await isAssessmentCreatorOrAdmin(assessment, req))) {
+        return res.status(403).json({ success: false, error: { message: 'Creator or Admin authorization required for analytics.' } });
+      }
 
       const allResults = Array.from(inMemoryResults.values()).filter(r => r.assessmentId === id);
-      const totalCandidates = allResults.length > 0 ? allResults.length : 18;
-      const completedCount = allResults.length > 0 ? allResults.length : 16;
+      const totalCandidates = allResults.length;
+      const completedCount = allResults.length;
       const averageScore = allResults.length > 0
         ? EvaluationService.formatScore(allResults.reduce((a, b) => a + (b.overallScore || 0), 0) / allResults.length)
-        : 81.5;
+        : 0;
 
-      // Question-by-question analytics
+      // Question-by-question analytics from genuine results only
       const questionAnalytics = (assessment.questions || []).map((q: any, idx: number) => {
-        const attempts = totalCandidates;
-        const correctRate = idx === 0 ? 92 : idx === 1 ? 88 : idx === 2 ? 76 : idx === 3 ? 80 : 68;
-        const correctCount = Math.round((correctRate / 100) * attempts);
-        const incorrectCount = attempts - correctCount;
-        const avgTimeSeconds = idx === 2 ? 340 : idx === 3 ? 210 : 75;
+        const attempts = allResults.filter(r => r.questionScores && r.questionScores[q.id] !== undefined).length;
+        const maxPts = q.points || 10;
+        const correctCount = allResults.filter(r => (r.questionScores?.[q.id] || 0) >= maxPts * 0.6).length;
+        const incorrectCount = Math.max(0, attempts - correctCount);
+        const successRate = attempts > 0 ? Math.round((correctCount / attempts) * 100) : 0;
 
         let qualityFlag: string | null = null;
-        if (correctRate < 40) qualityFlag = 'High difficulty rate detected';
-        else if (correctRate > 95) qualityFlag = 'High success baseline';
+        if (attempts > 0 && successRate < 40) qualityFlag = 'High difficulty rate detected';
+        else if (attempts > 0 && successRate > 95) qualityFlag = 'High success baseline';
 
         return {
           questionId: q.id,
@@ -1309,12 +1503,12 @@ export class AssessmentController {
           subject: q.subject,
           topic: q.topic || 'General',
           promptExcerpt: q.prompt ? q.prompt.slice(0, 80) + '...' : 'Question',
-          points: q.points || 10,
+          points: maxPts,
           attempts,
           correctCount,
           incorrectCount,
-          successRate: correctRate,
-          avgTimeSeconds,
+          successRate,
+          avgTimeSeconds: 0,
           qualityFlag
         };
       });
@@ -1326,15 +1520,11 @@ export class AssessmentController {
           assessmentTitle: assessment.title,
           totalCandidates,
           completedCount,
-          completionRate: Math.round((completedCount / totalCandidates) * 100),
+          completionRate: totalCandidates > 0 ? Math.round((completedCount / totalCandidates) * 100) : 0,
           averageScore,
-          averageTimeMinutes: 46,
+          averageTimeMinutes: 0,
           questionAnalytics,
-          sectionBreakdown: {
-            'Core Computer Science': 88,
-            'Algorithmic Coding': 81,
-            'System Architecture': 76
-          }
+          sectionBreakdown: {}
         }
       });
     } catch {
@@ -1348,6 +1538,10 @@ export class AssessmentController {
   static async exportResults(req: Request, res: Response) {
     try {
       const { id } = req.params;
+      const assessment = inMemoryAssessments.get(id) || SEED_ASSESSMENTS.find(a => a.id === id);
+      if (!(await isAssessmentCreatorOrAdmin(assessment, req))) {
+        return res.status(403).json({ success: false, error: { message: 'Creator or Admin authorization required to export results.' } });
+      }
       const format = (req.query.format as string) || 'json';
       const results = Array.from(inMemoryResults.values()).filter(r => r.assessmentId === id);
 
@@ -1376,35 +1570,17 @@ export class AssessmentController {
    */
   static async getHistory(req: Request, res: Response) {
     try {
-      const historyList = [
-        {
-          id: 'sess-asm-101-usr-1',
-          sessionId: 'sess-asm-101-usr-1',
-          assessmentTitle: 'Data Structures & Algorithms Screening',
-          date: 'Aug 17, 2026',
-          score: 84,
-          status: 'Completed',
-          durationMinutes: 60
-        },
-        {
-          id: 'sess-asm-102-usr-1',
-          sessionId: 'sess-asm-102-usr-1',
-          assessmentTitle: 'Full Stack & Database Engineering Assessment',
-          date: 'Aug 14, 2026',
-          score: 91,
-          status: 'Completed',
-          durationMinutes: 75
-        }
-      ];
+      const userId = req.user!.userId;
+      const historyList: any[] = [];
 
-      inMemoryResults.forEach((res, sId) => {
-        if (!historyList.some(h => h.sessionId === sId)) {
+      inMemoryResults.forEach((resItem, sId) => {
+        if (resItem.userId === userId) {
           historyList.unshift({
             id: sId,
             sessionId: sId,
-            assessmentTitle: res.assessmentTitle || 'Technical Assessment',
-            date: res.submittedAt || 'Today',
-            score: res.overallScore,
+            assessmentTitle: resItem.assessmentTitle || 'Technical Assessment',
+            date: resItem.submittedAt || 'Today',
+            score: resItem.overallScore,
             status: 'Completed',
             durationMinutes: 60
           });
@@ -1425,7 +1601,13 @@ export class AssessmentController {
    */
   static async getCreatorResults(req: Request, res: Response) {
     try {
-      const resultsList = Array.from(inMemoryResults.values());
+      const userId = req.user!.userId;
+      const adminCtx = await resolveAdminContext(userId).catch(() => null);
+      const resultsList = Array.from(inMemoryResults.values()).filter(r => {
+        if (adminCtx) return true;
+        const asm = inMemoryAssessments.get(r.assessmentId);
+        return asm?.createdBy === userId;
+      });
       return res.status(200).json({
         success: true,
         data: {
