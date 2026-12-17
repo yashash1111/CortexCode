@@ -26,6 +26,7 @@ function AdminControlCenterInner() {
   const [tab, setTab] = useState<AdminTab>('overview');
   const [adminMe, setAdminMe] = useState<AdminMe | null>(null);
   const [accessState, setAccessState] = useState<'loading' | 'authorized' | 'forbidden' | 'backend_offline'>('loading');
+  const [backendErrorDetail, setBackendErrorDetail] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // Shared polling & date filters
@@ -81,6 +82,7 @@ function AdminControlCenterInner() {
 
   const loadAdminContext = useCallback(async () => {
     setAccessState('loading');
+    setBackendErrorDetail(null);
     try {
       const res = await apiClient.get('/api/admin/control/me', { timeout: 25000 });
       if (res.data?.success && res.data?.data) {
@@ -94,6 +96,8 @@ function AdminControlCenterInner() {
       if (code === 401 || code === 403) {
         setAccessState('forbidden');
       } else {
+        const msg = err?.response?.data?.error?.message || err?.message || 'Connection failed';
+        setBackendErrorDetail(code ? `HTTP ${code}: ${msg}` : msg);
         setAccessState('backend_offline');
       }
     }
@@ -313,6 +317,11 @@ function AdminControlCenterInner() {
             The CortexCode Admin Dashboard never displays mock users or fabricated metrics. Ensure PostgreSQL and the
             Express API server are running, then retry.
           </p>
+          {backendErrorDetail && (
+            <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-[11px] font-mono text-amber-500 break-all">
+              Diagnostic: {backendErrorDetail}
+            </div>
+          )}
           <button
             type="button"
             onClick={() => void loadAdminContext()}
