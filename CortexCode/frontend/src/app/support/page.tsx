@@ -258,7 +258,7 @@ function UserSupportCenterInner() {
     <div className="min-h-screen bg-[var(--bg-primary)] text-[var(--text-primary)] flex flex-col">
       {/* Top Navbar */}
       <header className="sticky top-0 z-30 min-h-16 py-2 px-3 sm:px-6 bg-[var(--bg-card)]/90 backdrop-blur border-b border-[var(--border-default)] flex items-center justify-between gap-2 sm:gap-3">
-        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0 overflow-hidden">
           <Link
             href="/workspace"
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] shrink-0"
@@ -267,7 +267,7 @@ function UserSupportCenterInner() {
             <span className="hidden sm:inline">Workspace</span>
           </Link>
           <div className="flex items-center gap-2 min-w-0">
-            <div className="w-8 h-8 rounded-xl bg-[#2563EB]/15 border border-[#2563EB]/30 flex items-center justify-center shrink-0">
+            <div className="hidden sm:flex w-8 h-8 rounded-xl bg-[#2563EB]/15 border border-[#2563EB]/30 items-center justify-center shrink-0">
               <LifeBuoy className="w-4 h-4 text-[#2563EB]" />
             </div>
             <div className="min-w-0">
