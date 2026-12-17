@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
   Plus, Search, MessageSquare, MoreVertical, Edit2, Trash2, Archive,
-  Settings, LogOut, ChevronLeft, ChevronRight, X, Home,
+  Settings, LogOut, PanelLeftClose, PanelLeftOpen, X, Home,
   Target, Bot, ShieldCheck, Briefcase, Shield, User, FileText
 } from 'lucide-react';
 import { useToast } from '@/providers/ToastProvider';
@@ -120,7 +120,10 @@ export default function Sidebar({
         <div className="p-3.5 flex flex-col flex-1 min-h-0 overflow-hidden">
           {/* Logo & Application Identity */}
           <div className="flex items-center justify-between mb-3.5 shrink-0">
-            <Link href="/workspace" className="flex items-center gap-2.5 group px-1 py-0.5 min-w-0">
+            <Link
+              href="/workspace"
+              className={`flex items-center gap-2.5 group px-1 py-0.5 min-w-0 ${isCollapsed ? 'mx-auto' : ''}`}
+            >
               <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-violet-600 to-indigo-600 p-[1px] shadow-md shadow-violet-600/25 shrink-0">
                 <img
                   src="/logo.jpg"
@@ -142,13 +145,17 @@ export default function Sidebar({
               )}
             </Link>
 
-            <button
-              onClick={onToggleCollapse}
-              className="hidden md:flex p-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--sidebar-item-hover)] rounded-lg transition-colors shrink-0 cursor-pointer"
-              title={isCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            >
-              {isCollapsed ? <ChevronRight size={16} /> : <ChevronLeft size={16} />}
-            </button>
+            {!isCollapsed && (
+              <button
+                type="button"
+                onClick={onToggleCollapse}
+                className="hidden md:flex p-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--sidebar-item-hover)] rounded-lg transition-colors shrink-0 cursor-pointer"
+                title="Collapse sidebar"
+                aria-label="Collapse sidebar"
+              >
+                <PanelLeftClose size={16} />
+              </button>
+            )}
 
             <button
               onClick={onMobileClose}
@@ -158,6 +165,20 @@ export default function Sidebar({
               <X size={18} />
             </button>
           </div>
+
+          {isCollapsed && (
+            <div className="hidden md:flex justify-center mb-3 shrink-0">
+              <button
+                type="button"
+                onClick={onToggleCollapse}
+                className="p-2 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--sidebar-item-hover)] rounded-xl transition-colors cursor-pointer"
+                title="Expand sidebar"
+                aria-label="Expand sidebar"
+              >
+                <PanelLeftOpen size={16} />
+              </button>
+            </div>
+          )}
 
           {/* Search Conversations Input (above New Chat) */}
           {!isCollapsed && (
