@@ -11,7 +11,7 @@ import { assertNotTargetingMainSuperAdmin, type AdminAuthContext } from './admin
 import { recordAdminAuditLog } from './adminManagement.service';
 import { NotificationService } from '../../notifications/services/notification.service';
 import { buildSecurityEventEmail } from '../../notifications/services/emailTemplates';
-import { emitRealtimeEvent, getActiveSocketCountForUser } from '../../realtime/socket.service';
+import { emitRealtimeEvent, getActiveSocketCountForUser, registerRealtimeCacheInvalidator } from '../../realtime/socket.service';
 
 export type OverviewDateRange = 'all' | 'today' | 'yesterday' | '7d' | '30d' | 'custom';
 
@@ -1831,3 +1831,7 @@ export class AdminDashboardService {
     };
   }
 }
+
+registerRealtimeCacheInvalidator(() => {
+  AdminDashboardService.invalidateOverviewCache();
+});

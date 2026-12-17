@@ -41,32 +41,24 @@ export function isMainSuperAdminEmail(email?: string | null): boolean {
   return (email || '').trim().toLowerCase() === MAIN_SUPER_ADMIN_EMAIL;
 }
 
-export async function resolveAdminContext(userId: string): Promise<AdminAuthContext | null> {
-  const user = await prisma.user.findUnique({
-    where: { id: userId },
-    select: {
-      id: true,
-      email: true,
-      name: true,
-      role: true,
-      emailVerified: true,
-      accountStatus: true,
-      adminRole: {
-        select: {
-          level: true,
-          status: true,
-          sessionLockedAt: true,
-          permissions: { select: { permission: true } },
-        },
-      },
-    },
-  });
-
+export function buildAdminContextFromUser(user: {
+  id: string;
+  email: string;
+  name: string;
+  role: string;
+  emailVerified: boolean;
+  accountStatus: string;
+  adminRole?: {
+    level: string;
+    status: string;
+    sessionLockedAt: Date | null;
+    permissions: Array<{ permission: string }>;
+  } | null;
+} | null): AdminAuthContext | null {
   if (!user || !user.emailVerified || user.accountStatus !== 'active') {
     return null;
   }
 
-  // Exclusive Permanent Main Admin check: ONLY yashashyashash1@gmail.com
   if (
     isMainSuperAdminEmail(user.email) &&
     user.role === 'SUPER_ADMIN' &&
@@ -85,7 +77,6 @@ export async function resolveAdminContext(userId: string): Promise<AdminAuthCont
     };
   }
 
-  // Secondary Admin: must have active AdminRole and can never escalate to MAIN_SUPER_ADMIN
   if (
     user.role === 'ADMIN' &&
     user.adminRole &&
@@ -108,13 +99,37 @@ export async function resolveAdminContext(userId: string): Promise<AdminAuthCont
   return null;
 }
 
+export async function resolveAdminContext(userId: string): Promise<AdminAuthContext | null> {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: {
+      id: true,
+      email: true,
+      name: true,
+      role: true,
+      emailVerified: true,
+      accountStatus: true,
+      adminRole: {
+        select: {
+          level: true,
+          status: true,
+          sessionLockedAt: true,
+          permissions: { select: { permission: true } },
+        },
+      },
+    },
+  });
+
+  return buildAdminContextFromUser(user);
+}
+
 export const requireAdminContext = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const userId = req.user?.userId;
     if (!userId) {
       return res.status(401).json({ success: false, error: { message: 'Authentication required.' } });
     }
-    const ctx = await resolveAdminContext(userId);
+    const ctx = req.adminContext ?? (await resolveAdminContext(userId));
     if (!ctx) {
       return res.status(403).json({
         success: false,

@@ -77,6 +77,15 @@ import type {
   OverviewMetrics,
 } from '@/features/admin/types';
 
+function useDebouncedValue<T>(value: T, delayMs = 300): T {
+  const [debounced, setDebounced] = useState(value);
+  useEffect(() => {
+    const t = setTimeout(() => setDebounced(value), delayMs);
+    return () => clearTimeout(t);
+  }, [value, delayMs]);
+  return debounced;
+}
+
 function AdminControlCenterInner() {
   const { user, loading: authLoading } = useAuth();
   const toast = useToast();
@@ -103,6 +112,7 @@ function AdminControlCenterInner() {
   const [overview, setOverview] = useState<OverviewMetrics | null>(null);
   const [usersData, setUsersData] = useState<{ users: AdminUserRow[]; total: number }>({ users: [], total: 0 });
   const [userSearch, setUserSearch] = useState('');
+  const debouncedUserSearch = useDebouncedValue(userSearch, 300);
   const [userTier, setUserTier] = useState('all');
   const [userStatus, setUserStatus] = useState('all');
   const [userVerified, setUserVerified] = useState('all');
@@ -131,6 +141,7 @@ function AdminControlCenterInner() {
 
   const [billingData, setBillingData] = useState<any>({ subscriptions: [], payments: [], totalPayments: 0 });
   const [billingSearch, setBillingSearch] = useState('');
+  const debouncedBillingSearch = useDebouncedValue(billingSearch, 300);
   const [billingStatus, setBillingStatus] = useState('all');
   const [billingMode, setBillingMode] = useState('all');
   const [billingPage, setBillingPage] = useState(1);
@@ -153,6 +164,7 @@ function AdminControlCenterInner() {
     assignableAdmins: [],
   });
   const [supportSearch, setSupportSearch] = useState('');
+  const debouncedSupportSearch = useDebouncedValue(supportSearch, 300);
   const [supportStatus, setSupportStatus] = useState('all');
   const [supportPriority, setSupportPriority] = useState('all');
   const [supportCategory, setSupportCategory] = useState('all');
@@ -282,7 +294,7 @@ function AdminControlCenterInner() {
         const res = await apiClient.get('/api/admin/control/users', {
           signal: controller.signal,
           params: {
-            search: userSearch,
+            search: debouncedUserSearch,
             tier: userTier,
             status: userStatus,
             verified: userVerified,
@@ -315,7 +327,7 @@ function AdminControlCenterInner() {
             ...(dateRange === 'custom' && customTo ? { to: customTo } : {}),
             status: billingStatus,
             mode: billingMode,
-            search: billingSearch,
+            search: debouncedBillingSearch,
             page: billingPage,
             limit: 25,
           },
@@ -363,7 +375,7 @@ function AdminControlCenterInner() {
         const res = await apiClient.get('/api/support/admin/tickets', {
           signal: controller.signal,
           params: {
-            search: supportSearch,
+            search: debouncedSupportSearch,
             status: supportStatus,
             priority: supportPriority,
             category: supportCategory,
@@ -418,7 +430,7 @@ function AdminControlCenterInner() {
     dateRange,
     customFrom,
     customTo,
-    userSearch,
+    debouncedUserSearch,
     userTier,
     userStatus,
     userVerified,
@@ -427,11 +439,11 @@ function AdminControlCenterInner() {
     userPage,
     billingStatus,
     billingMode,
-    billingSearch,
+    debouncedBillingSearch,
     billingPage,
     auditPage,
     auditAction,
-    supportSearch,
+    debouncedSupportSearch,
     supportStatus,
     supportPriority,
     supportCategory,

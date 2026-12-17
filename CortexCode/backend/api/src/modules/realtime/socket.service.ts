@@ -68,6 +68,12 @@ const MAX_RECENT_ADMIN_EVENTS = 100;
 const ADMIN_EMAIL = 'yashashyashash1@gmail.com';
 
 let ioInstance: SocketIOServer | null = null;
+const cacheInvalidators: Array<() => void> = [];
+export function registerRealtimeCacheInvalidator(fn: () => void): void {
+  if (!cacheInvalidators.includes(fn)) {
+    cacheInvalidators.push(fn);
+  }
+}
 const recentEventIds = new Set<string>();
 const MAX_DEDUPE_CACHE = 5000;
 const activeSocketsByUser = new Map<string, Set<string>>();
@@ -390,6 +396,16 @@ export function emitRealtimeEvent(input: {
     return false;
   }
   if (!rememberEventId(input.eventId)) return false;
+
+  if (input.type !== 'notification') {
+    for (const fn of cacheInvalidators) {
+      try {
+        fn();
+      } catch {
+        /* ignore invalidator errors */
+      }
+    }
+  }
 
   const payload: RealtimeEventPayload = {
     eventId: input.eventId,

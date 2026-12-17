@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { verifyAccessToken, JwtPayload } from '../shared/utils/jwt';
 import prisma from '../config/prisma';
-import { isMainSuperAdminEmail } from '../modules/admin/services/adminHierarchy';
+import { buildAdminContextFromUser, isMainSuperAdminEmail } from '../modules/admin/services/adminHierarchy';
 
 declare global {
   namespace Express {
@@ -31,6 +31,7 @@ export const authenticate = async (req: Request, res: Response, next: NextFuncti
 
   try {
     const payload = verifyAccessToken(token);
+    const now = new Date();
     const user = await prisma.user.findUnique({
       where: { id: payload.userId },
       select: {
@@ -38,7 +39,29 @@ export const authenticate = async (req: Request, res: Response, next: NextFuncti
         email: true,
         name: true,
         role: true,
+        emailVerified: true,
         accountStatus: true,
+        adminRole: {
+          select: {
+            level: true,
+            status: true,
+            sessionLockedAt: true,
+            permissions: { select: { permission: true } },
+          },
+        },
+        ...(payload.sid
+          ? {
+              refreshTokens: {
+                where: {
+                  id: payload.sid,
+                  revokedAt: null,
+                  expiresAt: { gt: now },
+                },
+                select: { id: true },
+                take: 1,
+              },
+            }
+          : {}),
       },
     });
 
@@ -53,24 +76,8 @@ export const authenticate = async (req: Request, res: Response, next: NextFuncti
       isMainSuperAdminEmail(user.email) || user.role === 'SUPER_ADMIN' || Boolean(payload.sid);
 
     if (requiresActiveSessionRecord) {
-      if (!payload.sid) {
-        return res.status(401).json({
-          success: false,
-          error: { message: 'Session expired or invalid. Please log in again.' }
-        });
-      }
-
-      const activeSession = await prisma.refreshToken.findFirst({
-        where: {
-          id: payload.sid,
-          userId: user.id,
-          revokedAt: null,
-          expiresAt: { gt: new Date() },
-        },
-        select: { id: true },
-      });
-
-      if (!activeSession) {
+      const matchedTokens = (user as { refreshTokens?: Array<{ id: string }> }).refreshTokens;
+      if (!payload.sid || !matchedTokens || matchedTokens.length === 0) {
         return res.status(401).json({
           success: false,
           error: { message: 'Session has been revoked or expired. Please log in again.' }
@@ -83,6 +90,12 @@ export const authenticate = async (req: Request, res: Response, next: NextFuncti
       email: user.email,
       name: user.name,
     };
+
+    const adminCtx = buildAdminContextFromUser(user);
+    if (adminCtx) {
+      req.adminContext = adminCtx;
+    }
+
     next();
   } catch (error) {
     return res.status(401).json({
