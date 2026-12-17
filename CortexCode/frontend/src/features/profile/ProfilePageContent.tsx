@@ -39,6 +39,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiClient } from '@/lib/apiClient';
+import { useToast } from '@/providers/ToastProvider';
 import { ActivityHeatmap } from './ActivityHeatmap';
 import {
   fetchComprehensiveActivity,
@@ -63,24 +64,44 @@ import type {
 
 const COVER_PRESETS = [
   {
-    id: 'aurora',
-    label: 'Aurora Indigo',
-    value: 'linear-gradient(135deg, #4f46e5 0%, #7c3aed 45%, #0ea5e9 100%)',
+    id: 'indigo',
+    label: 'Indigo Horizon',
+    value: 'linear-gradient(135deg, #3730a3 0%, #4f46e5 50%, #0284c7 100%)',
   },
   {
-    id: 'obsidian',
-    label: 'Obsidian Slate',
-    value: 'linear-gradient(135deg, #0f172a 0%, #1e293b 50%, #334155 100%)',
+    id: 'carbon',
+    label: 'Midnight Carbon',
+    value: 'linear-gradient(135deg, #09090b 0%, #18181b 50%, #27272a 100%)',
   },
   {
     id: 'emerald',
-    label: 'Emerald Matrix',
-    value: 'linear-gradient(135deg, #065f46 0%, #059669 50%, #0d9488 100%)',
+    label: 'Emerald Pine',
+    value: 'linear-gradient(135deg, #064e3b 0%, #059669 50%, #0d9488 100%)',
   },
   {
-    id: 'sunset',
-    label: 'Crimson Dusk',
-    value: 'linear-gradient(135deg, #9f1239 0%, #e11d48 50%, #f59e0b 100%)',
+    id: 'ocean',
+    label: 'Ocean Cobalt',
+    value: 'linear-gradient(135deg, #1e3a8a 0%, #2563eb 50%, #06b6d4 100%)',
+  },
+  {
+    id: 'amber',
+    label: 'Warm Amber',
+    value: 'linear-gradient(135deg, #78350f 0%, #d97706 50%, #f59e0b 100%)',
+  },
+  {
+    id: 'rose',
+    label: 'Rose Velvet',
+    value: 'linear-gradient(135deg, #881337 0%, #e11d48 50%, #fb7185 100%)',
+  },
+  {
+    id: 'slate',
+    label: 'Graphite Slate',
+    value: 'linear-gradient(135deg, #1f2937 0%, #374151 50%, #4b5563 100%)',
+  },
+  {
+    id: 'violet',
+    label: 'Violet Dusk',
+    value: 'linear-gradient(135deg, #4c1d95 0%, #7c3aed 50%, #a855f7 100%)',
   },
 ];
 
@@ -99,7 +120,9 @@ const SKILL_LEVELS: ProfileSkill['level'][] = [
 ];
 
 export function ProfilePageContent() {
+  const globalToast = useToast();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const coverFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -110,7 +133,6 @@ export function ProfilePageContent() {
   const [connected, setConnected] = useState<ConnectedAccountsData | null>(null);
   const [billing, setBilling] = useState<any | null>(null);
 
-  const [toast, setToast] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [showCoverPicker, setShowCoverPicker] = useState(false);
   const [customCoverUrl, setCustomCoverUrl] = useState('');
@@ -152,11 +174,29 @@ export function ProfilePageContent() {
   const [publicFields, setPublicFields] = useState<Record<string, boolean>>({});
 
   const showNotice = useCallback((type: 'success' | 'error', text: string) => {
-    setToast({ type, text });
-    window.setTimeout(() => {
-      setToast((prev) => (prev?.text === text ? null : prev));
-    }, 3500);
-  }, []);
+    if (type === 'success') {
+      globalToast.showSuccess('Profile Updated', text);
+    } else {
+      globalToast.showError('Profile Error', text);
+    }
+  }, [globalToast]);
+
+  const handleCoverFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 3 * 1024 * 1024) {
+      showNotice('error', 'Cover image must be 3 MB or smaller.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        void handleSaveCover(reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
+    e.target.value = '';
+  };
 
   const hydrateFromUser = useCallback((u: ProfileUser) => {
     setProfile(u);
@@ -236,9 +276,9 @@ export function ProfilePageContent() {
 
   const coverStyle = useMemo(() => {
     const raw = (profile?.preferences as any)?.coverImageUrl || customCoverUrl || COVER_PRESETS[0].value;
-    if (raw.startsWith('http://') || raw.startsWith('https://') || raw.startsWith('/')) {
+    if (raw.startsWith('http://') || raw.startsWith('https://') || raw.startsWith('/') || raw.startsWith('data:image/')) {
       return {
-        backgroundImage: `linear-gradient(to bottom, rgba(15,23,42,0.15), rgba(15,23,42,0.55)), url(${raw})`,
+        backgroundImage: `linear-gradient(to bottom, rgba(0,0,0,0.12), rgba(0,0,0,0.45)), url(${raw})`,
         backgroundSize: 'cover',
         backgroundPosition: 'center',
       };
@@ -480,15 +520,15 @@ export function ProfilePageContent() {
   if (loading) {
     return (
       <div className="mx-auto max-w-6xl space-y-6 animate-pulse">
-        <div className="h-56 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)]" />
+        <div className="h-56 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-card)]" />
         <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
           {[1, 2, 3, 4].map((i) => (
-            <div key={i} className="h-24 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)]" />
+            <div key={i} className="h-24 rounded-xl border border-[var(--border-default)] bg-[var(--bg-card)]" />
           ))}
         </div>
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-          <div className="h-80 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] lg:col-span-2" />
-          <div className="h-80 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)]" />
+          <div className="h-80 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-card)] lg:col-span-2" />
+          <div className="h-80 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-card)]" />
         </div>
       </div>
     );
@@ -522,85 +562,122 @@ export function ProfilePageContent() {
 
   return (
     <div className="mx-auto max-w-6xl space-y-6 pb-12">
-      {/* Toast Feedback */}
-      {toast && (
+      {/* Cover Customizer Modal (never clipped by header overflow) */}
+      {showCoverPicker && (
         <div
-          className={`fixed bottom-5 right-5 z-50 flex items-center gap-2 rounded-xl border px-4 py-2.5 text-sm shadow-lg backdrop-blur-md transition-all ${
-            toast.type === 'success'
-              ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-              : 'border-rose-500/40 bg-rose-500/15 text-rose-300'
-          }`}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Customize profile cover"
+          onClick={() => setShowCoverPicker(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-xs"
         >
-          {toast.type === 'success' ? <CheckCircle2 className="h-4 w-4" /> : <X className="h-4 w-4" />}
-          <span>{toast.text}</span>
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl border border-[var(--border-default)] bg-[var(--modal-bg)] p-5 shadow-2xl space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-[var(--text-primary)]">Customize Profile Cover</h3>
+              <button
+                type="button"
+                onClick={() => setShowCoverPicker(false)}
+                className="rounded-lg p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                aria-label="Close cover customizer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div>
+              <p className="mb-2 text-xs font-medium text-[var(--text-secondary)]">Color &amp; Gradient Presets</p>
+              <div className="grid grid-cols-2 gap-2.5">
+                {COVER_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => void handleSaveCover(preset.value)}
+                    disabled={savingSection === 'cover'}
+                    className="group relative h-12 overflow-hidden rounded-xl border border-white/15 text-left transition hover:scale-[1.01] cursor-pointer"
+                    style={{ backgroundImage: preset.value }}
+                  >
+                    <span className="absolute inset-x-0 bottom-0 bg-black/50 px-2 py-0.5 text-[11px] font-medium text-white">
+                      {preset.label}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2 border-t border-[var(--border-default)] pt-3">
+              <p className="text-xs font-medium text-[var(--text-secondary)]">Upload Custom Background Image</p>
+              <button
+                type="button"
+                onClick={() => coverFileInputRef.current?.click()}
+                disabled={savingSection === 'cover'}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-secondary)] px-3 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
+              >
+                <Camera className="h-3.5 w-3.5" />
+                Upload Image (PNG, JPG, WebP — max 3 MB)
+              </button>
+              <input
+                ref={coverFileInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                onChange={handleCoverFileUpload}
+                className="hidden"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <p className="text-xs font-medium text-[var(--text-secondary)]">Or Paste Image URL</p>
+              <div className="flex gap-2">
+                <input
+                  type="url"
+                  value={customCoverUrl}
+                  onChange={(e) => setCustomCoverUrl(e.target.value)}
+                  placeholder="https://example.com/banner.jpg"
+                  className="w-full rounded-xl border border-[var(--border-default)] bg-[var(--input-bg)] px-3 py-2 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleSaveCover(customCoverUrl.trim())}
+                  disabled={!customCoverUrl.trim() || savingSection === 'cover'}
+                  className="rounded-xl bg-[var(--btn-primary-bg)] hover:bg-[var(--btn-primary-hover)] px-3.5 py-2 text-xs font-semibold text-white disabled:opacity-50 cursor-pointer"
+                >
+                  Apply
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 
       {/* Profile Header Card with Cover & Avatar */}
-      <section className="overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-sm">
+      <section className="overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-card)] shadow-[var(--shadow-sm)]">
         <div className="relative h-40 w-full sm:h-48" style={coverStyle}>
           <div className="absolute right-4 top-4 flex items-center gap-2">
             <button
               type="button"
-              onClick={() => setShowCoverPicker((v) => !v)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-black/40 px-3 py-1.5 text-xs font-medium text-white backdrop-blur-md transition hover:bg-black/60"
+              onClick={() => setShowCoverPicker(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-black/50 px-3 py-1.5 text-xs font-medium text-white backdrop-blur-md transition hover:bg-black/70 cursor-pointer"
             >
               <Sparkles className="h-3.5 w-3.5" />
               Customize Cover
             </button>
             <Link
               href="/settings"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-black/40 px-3 py-1.5 text-xs font-medium text-white backdrop-blur-md transition hover:bg-black/60"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-black/50 px-3 py-1.5 text-xs font-medium text-white backdrop-blur-md transition hover:bg-black/70"
             >
               <Settings className="h-3.5 w-3.5" />
               Settings
             </Link>
           </div>
-
-          {showCoverPicker && (
-            <div className="absolute right-4 top-14 z-20 w-72 rounded-xl border border-[var(--border-default)] bg-[var(--bg-elevated)] p-3 shadow-xl">
-              <p className="mb-2 text-xs font-semibold text-[var(--text-primary)]">Cover Theme</p>
-              <div className="grid grid-cols-2 gap-2">
-                {COVER_PRESETS.map((preset) => (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    onClick={() => handleSaveCover(preset.value)}
-                    className="group relative h-10 overflow-hidden rounded-lg border border-white/10 text-left"
-                    style={{ backgroundImage: preset.value }}
-                  >
-                    <span className="absolute inset-x-0 bottom-0 bg-black/45 px-1.5 py-0.5 text-[10px] font-medium text-white">
-                      {preset.label}
-                    </span>
-                  </button>
-                ))}
-              </div>
-              <div className="mt-3 flex gap-1.5">
-                <input
-                  type="url"
-                  value={customCoverUrl}
-                  onChange={(e) => setCustomCoverUrl(e.target.value)}
-                  placeholder="Or paste cover image URL..."
-                  className="w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
-                />
-                <button
-                  type="button"
-                  onClick={() => handleSaveCover(customCoverUrl.trim())}
-                  disabled={!customCoverUrl.trim() || savingSection === 'cover'}
-                  className="rounded-lg bg-[var(--accent)] px-2.5 py-1.5 text-xs font-medium text-white disabled:opacity-50"
-                >
-                  Apply
-                </button>
-              </div>
-            </div>
-          )}
         </div>
 
         <div className="px-6 pb-6">
           <div className="-mt-12 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
             <div className="flex flex-col gap-4 sm:flex-row sm:items-end">
               {/* Avatar */}
-              <div className="relative h-24 w-24 shrink-0 overflow-hidden rounded-2xl border-4 border-[var(--bg-surface)] bg-[var(--bg-elevated)] shadow-md">
+              <div className="relative h-24 w-24 shrink-0 overflow-hidden rounded-2xl border-4 border-[var(--bg-card)] bg-[var(--bg-elevated)] shadow-md">
                 {profile.avatarUrl ? (
                   <img
                     src={profile.avatarUrl}
@@ -754,7 +831,7 @@ export function ProfilePageContent() {
         {/* Left 2 Columns */}
         <div className="space-y-6 lg:col-span-2">
           {/* Personal Details Form / Card */}
-          <section className="rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-6">
+          <section className="rounded-2xl border border-[var(--border-default)] bg-[var(--bg-card)] p-6">
             <div className="mb-4 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <UserIcon className="h-4 w-4 text-[var(--accent)]" />
@@ -819,7 +896,7 @@ export function ProfilePageContent() {
           </section>
 
           {/* Academic & Professional Info */}
-          <section className="rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-6">
+          <section className="rounded-2xl border border-[var(--border-default)] bg-[var(--bg-card)] p-6">
             <div className="mb-4 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <GraduationCap className="h-4 w-4 text-[var(--accent)]" />
@@ -966,7 +1043,7 @@ export function ProfilePageContent() {
           </section>
 
           {/* Skills & Technologies */}
-          <section className="rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-6">
+          <section className="rounded-2xl border border-[var(--border-default)] bg-[var(--bg-card)] p-6">
             <div className="mb-4 flex items-center gap-2">
               <Code2 className="h-4 w-4 text-[var(--accent)]" />
               <h2 className="text-base font-semibold text-[var(--text-primary)]">Skills & Technologies</h2>
@@ -1026,7 +1103,7 @@ export function ProfilePageContent() {
                     className="inline-flex items-center gap-2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-1.5 text-xs"
                   >
                     <span className="font-medium text-[var(--text-primary)]">{skill.name}</span>
-                    <span className="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] capitalize text-[var(--text-muted)]">
+                    <span className="rounded bg-[var(--bg-card)] px-1.5 py-0.5 text-[10px] capitalize text-[var(--text-muted)]">
                       {skill.level}
                     </span>
                     <button
@@ -1044,7 +1121,7 @@ export function ProfilePageContent() {
           </section>
 
           {/* Coding & Workspace Activity Heatmap */}
-          <section className="rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-6">
+          <section className="rounded-2xl border border-[var(--border-default)] bg-[var(--bg-card)] p-6">
             <div className="mb-4 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <BookOpen className="h-4 w-4 text-[var(--accent)]" />
@@ -1067,7 +1144,7 @@ export function ProfilePageContent() {
         {/* Right Column */}
         <div className="space-y-6">
           {/* Subscription Summary */}
-          <section className="rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-6">
+          <section className="rounded-2xl border border-[var(--border-default)] bg-[var(--bg-card)] p-6">
             <div className="mb-3 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <CreditCard className="h-4 w-4 text-[var(--accent)]" />
@@ -1092,7 +1169,7 @@ export function ProfilePageContent() {
           </section>
 
           {/* Social & Connected Links */}
-          <section className="rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-6">
+          <section className="rounded-2xl border border-[var(--border-default)] bg-[var(--bg-card)] p-6">
             <div className="mb-4 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Globe className="h-4 w-4 text-[var(--accent)]" />
@@ -1136,7 +1213,7 @@ export function ProfilePageContent() {
           </section>
 
           {/* Profile Visibility Controls */}
-          <section className="rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-6">
+          <section className="rounded-2xl border border-[var(--border-default)] bg-[var(--bg-card)] p-6">
             <div className="mb-3 flex items-center gap-2">
               <Shield className="h-4 w-4 text-[var(--accent)]" />
               <h2 className="text-base font-semibold text-[var(--text-primary)]">Profile Visibility</h2>
@@ -1196,7 +1273,7 @@ export function ProfilePageContent() {
           </section>
 
           {/* Recent Activity Timeline */}
-          <section className="rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-6">
+          <section className="rounded-2xl border border-[var(--border-default)] bg-[var(--bg-card)] p-6">
             <div className="mb-4 flex items-center gap-2">
               <Briefcase className="h-4 w-4 text-[var(--accent)]" />
               <h2 className="text-base font-semibold text-[var(--text-primary)]">Recent Activity</h2>
@@ -1242,7 +1319,7 @@ function StatCard({
   sub: string;
 }) {
   return (
-    <div className="rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-4 transition hover:border-[var(--accent)]/40">
+    <div className="rounded-2xl border border-[var(--border-default)] bg-[var(--bg-card)] p-4 transition hover:border-[var(--accent)]/40">
       <div className="flex items-center justify-between">
         <span className="text-xs font-medium text-[var(--text-muted)]">{label}</span>
         <Icon className="h-4 w-4 text-[var(--accent)]" />
