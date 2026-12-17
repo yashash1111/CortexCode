@@ -62,7 +62,7 @@ export async function checkRedisHealthDetailed(): Promise<RedisHealthDetail> {
 
     const ok = await Promise.race([
       pingPromise,
-      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 2500)),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 5500)),
     ]);
 
     return {
