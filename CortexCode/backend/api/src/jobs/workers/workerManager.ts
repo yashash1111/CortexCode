@@ -16,6 +16,7 @@ let initializingPromise: Promise<boolean> | null = null;
 const activeWorkers: Worker[] = [];
 const registeredQueues: Queue[] = [];
 let lastJobCompletedAt: string | null = null;
+let stalledJobsCount = 0;
 
 export async function initBackgroundWorkers(): Promise<boolean> {
   if (workersInitialized) return true;
@@ -57,6 +58,13 @@ export async function initBackgroundWorkers(): Promise<boolean> {
       if (!activeWorkers.includes(w)) {
         w.on('completed', () => {
           lastJobCompletedAt = new Date().toISOString();
+        });
+        w.on('stalled', (jobId) => {
+          stalledJobsCount += 1;
+          console.warn(`[Workers:${w.name}] Job stalled: ${jobId}`);
+        });
+        w.on('failed', (job, err) => {
+          console.error(`[Workers:${w.name}] Job failed (${job?.id}): ${err?.message}`);
         });
         activeWorkers.push(w);
       }
@@ -102,6 +110,7 @@ export async function shutdownBackgroundWorkers(): Promise<void> {
 export async function getRedisQueueMetrics(): Promise<{
   workersActive: number;
   lastJobCompletedAt: string | null;
+  stalledJobs: number;
   totals: {
     waiting: number;
     active: number;
@@ -116,6 +125,7 @@ export async function getRedisQueueMetrics(): Promise<{
     return {
       workersActive: 0,
       lastJobCompletedAt,
+      stalledJobs: stalledJobsCount,
       totals: { waiting: 0, active: 0, completed: 0, failed: 0, delayed: 0 },
       queues: [],
     };
@@ -178,6 +188,7 @@ export async function getRedisQueueMetrics(): Promise<{
   return {
     workersActive: workersInitialized ? activeWorkers.length : 0,
     lastJobCompletedAt,
+    stalledJobs: stalledJobsCount,
     totals,
     queues,
   };

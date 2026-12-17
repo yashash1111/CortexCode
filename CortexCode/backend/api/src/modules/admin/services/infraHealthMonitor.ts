@@ -17,11 +17,14 @@ async function notifyMainAdminInfraEvent(params: {
   detail?: string;
 }) {
   try {
-    const mainAdmin = await prisma.user.findUnique({
-      where: { email: MAIN_SUPER_ADMIN_EMAIL },
+    const alertEmails = Array.from(
+      new Set(['yashashyash1@gmail.com', MAIN_SUPER_ADMIN_EMAIL.toLowerCase()])
+    );
+    const admins = await prisma.user.findMany({
+      where: { email: { in: alertEmails } },
       select: { id: true, email: true, name: true },
     });
-    if (!mainAdmin) return;
+    if (admins.length === 0) return;
 
     const statusWord = params.healthy ? 'Recovered (HEALTHY)' : 'Degraded (UNHEALTHY)';
     const title = `Infrastructure Alert: ${params.serviceName} ${statusWord}`;
@@ -31,21 +34,25 @@ async function notifyMainAdminInfraEvent(params: {
 
     const eventId = `infra_${params.serviceKey}_${params.healthy ? 'up' : 'down'}_${Date.now()}`;
 
-    await NotificationService.notify({
-      eventId,
-      userId: mainAdmin.id,
-      type: 'system',
-      category: 'system',
-      title,
-      content: message,
-      critical: !params.healthy,
-      channels: { inApp: true, email: true, push: true },
-    }).catch(() => {});
+    await Promise.all(
+      admins.map((admin) =>
+        NotificationService.notify({
+          eventId: `${eventId}_${admin.id}`,
+          userId: admin.id,
+          type: 'system',
+          category: 'system',
+          title,
+          content: message,
+          critical: !params.healthy,
+          channels: { inApp: true, email: true, push: true },
+        }).catch(() => {})
+      )
+    );
 
     emitRealtimeEvent({
       eventId: `${eventId}_rt`,
       type: 'notification',
-      userId: mainAdmin.id,
+      userId: admins[0].id,
       title,
       summary: message,
       data: { service: params.serviceKey, healthy: params.healthy },
