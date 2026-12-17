@@ -14,20 +14,23 @@ export const connection = new Redis(REDIS_URL, {
     if (!EXPLICIT_REDIS_URL && times > 2) {
       return null;
     }
-    return Math.min(times * 500, 15_000);
+    return Math.min(times * 500, 5_000);
   },
 });
 
 let lastErrorLog = 0;
+let lastRedisError: string | null = null;
 connection.on('error', (err) => {
+  lastRedisError = err?.message || 'Redis connection error';
   const now = Date.now();
   if (now - lastErrorLog > 60_000) {
-    console.warn('[Redis] Connection unavailable:', err.message || 'ECONNREFUSED');
+    console.warn('[Redis] Connection unavailable:', lastRedisError);
     lastErrorLog = now;
   }
 });
 
 connection.on('ready', () => {
+  lastRedisError = null;
   console.log('[Redis] Authenticated connection ready.');
 });
 
@@ -69,7 +72,13 @@ export async function checkRedisHealthDetailed(): Promise<RedisHealthDetail> {
       healthy: ok,
       latencyMs: ok ? Date.now() - startedAt : null,
       status: connection.status,
-      ...(ok ? {} : { error: 'Redis PING timed out or failed' }),
+      ...(ok
+        ? {}
+        : {
+            error: lastRedisError
+              ? `${lastRedisError} (status: ${connection.status})`
+              : `Redis PING timed out (status: ${connection.status})`,
+          }),
     };
   } catch (err: any) {
     return {
