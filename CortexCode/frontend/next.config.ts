@@ -4,7 +4,11 @@ const nextConfig: NextConfig = {
   devIndicators: false,
   serverExternalPackages: ['pdf-parse'],
   async rewrites() {
-    const rawBackendUrl = (process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001')
+    const defaultBackendUrl =
+      process.env.VERCEL === '1'
+        ? 'https://cortexcode-api-8t3c.onrender.com'
+        : 'http://localhost:3001';
+    const rawBackendUrl = (process.env.NEXT_PUBLIC_API_URL || defaultBackendUrl)
       .trim()
       .replace(/^["']|["']$/g, '')
       .replace(/\/+$/, '');
