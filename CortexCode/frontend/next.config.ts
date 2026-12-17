@@ -74,6 +74,10 @@ const nextConfig: NextConfig = {
         destination: `${backendUrl}/api/mock-interviews/:path*`,
       },
       {
+        source: '/api/resume-analyzer/:path*',
+        destination: `${backendUrl}/api/resume-analyzer/:path*`,
+      },
+      {
         source: '/api/admin/:path*',
         destination: `${backendUrl}/api/admin/:path*`,
       },
