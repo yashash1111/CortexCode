@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useRef, useMemo } from 'react';
+import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import {
   Bot,
   Plus,
@@ -10,7 +10,6 @@ import {
   Search,
   Send,
   Square,
-  Sparkles,
   Cpu,
   BookOpen,
   ShieldCheck,
@@ -18,7 +17,60 @@ import {
   Copy,
   RotateCcw,
   Wrench,
+  Paperclip,
+  FolderOpen,
 } from 'lucide-react';
+import { useToast } from '@/providers/ToastProvider';
+import FileAttachments from '@/features/chat/FileAttachments';
+import VoiceInput from '@/features/chat/VoiceInput';
+import {
+  detectFileType,
+  readFileAsText,
+  readFileAsDataURL,
+  isTextReadable,
+  generateFileId,
+  IGNORED_FOLDERS,
+  type AttachedFile,
+  type FolderFile,
+} from '@/features/chat/types';
+
+const MAX_AGENT_FILES = 10;
+const MAX_AGENT_FILE_SIZE = 15 * 1024 * 1024;
+const AGENT_SUPPORTED_ACCEPT = [
+  '.js', '.ts', '.jsx', '.tsx', '.py', '.java', '.c', '.cpp', '.cs', '.go',
+  '.rs', '.php', '.rb', '.html', '.css', '.scss', '.sql', '.sh', '.yaml', '.yml',
+  '.json', '.xml', '.csv', '.md', '.txt', '.log', '.env', '.toml', '.ini',
+  '.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg', '.avif', '.heic',
+  '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.zip',
+].join(',');
+
+/**
+ * Capitalizes the first letter of the prompt and after sentence-ending punctuation (. ? !)
+ * while preserving fenced/inline code, URLs, paths, and filenames.
+ */
+function smartCapitalizePrompt(input: string): string {
+  if (!input) return input;
+  const codeSegments = input.split(/(```[\s\S]*?```|`[^`\n]+`)/g);
+  return codeSegments
+    .map((segment, idx) => {
+      // Odd indices are code blocks/inline code -> leave untouched
+      if (idx % 2 === 1) return segment;
+
+      let out = segment;
+      // Capitalize very first letter of prompt if it's a normal word (not URL/path/filename)
+      if (idx === 0) {
+        out = out.replace(/^(\s*)([a-z])(?![\w.-]*\/|[\w-]*\.[a-z0-9]{1,6}\b|:\/\/)/, (_, lead: string, ch: string) => {
+          return `${lead}${ch.toUpperCase()}`;
+        });
+      }
+      // Capitalize first letter after sentence-ending punctuation + whitespace
+      out = out.replace(/([.!?]\s+)([a-z])(?![\w-]*\.[a-z0-9]{1,6}\b)/g, (_, sep: string, ch: string) => {
+        return `${sep}${ch.toUpperCase()}`;
+      });
+      return out;
+    })
+    .join('');
+}
 
 export interface AgentItem {
   id: string;
@@ -35,6 +87,7 @@ interface AgentMessage {
   role: 'user' | 'assistant';
   content: string;
   timestamp: string;
+  attachments?: Array<{ name: string; type: string; size: number; isFolder?: boolean; fileCount?: number }>;
   isThinking?: boolean;
   isStreaming?: boolean;
 }
@@ -163,6 +216,7 @@ function renderFormattedAgentText(text: string) {
 }
 
 export default function MultiAgentView() {
+  const toast = useToast();
   const [agents, setAgents] = useState<AgentItem[]>(BUILTIN_AGENTS);
   const [selectedAgentId, setSelectedAgentId] = useState<string>(BUILTIN_AGENTS[0].id);
   const [agentFilter, setAgentFilter] = useState<AgentFilter>('all');
@@ -179,10 +233,16 @@ export default function MultiAgentView() {
   // Real-time Agent Runner state
   const [runsByAgent, setRunsByAgent] = useState<Record<string, AgentMessage[]>>({});
   const [promptInput, setPromptInput] = useState('');
+  const [attachedFiles, setAttachedFiles] = useState<AttachedFile[]>([]);
+  const [isDragOver, setIsDragOver] = useState(false);
   const [isRunning, setIsRunning] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const runnerEndRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const folderInputRef = useRef<HTMLInputElement>(null);
+  const dragCounterRef = useRef(0);
 
   useEffect(() => {
     queueMicrotask(() => {
@@ -294,16 +354,145 @@ export default function MultiAgentView() {
     persistRuns(next);
   };
 
+  useEffect(() => {
+    if (textareaRef.current) {
+      textareaRef.current.style.height = 'auto';
+      textareaRef.current.style.height = `${Math.min(textareaRef.current.scrollHeight, 180)}px`;
+    }
+  }, [promptInput]);
+
+  const processSingleFile = useCallback(async (file: File): Promise<AttachedFile | null> => {
+    if (file.size > MAX_AGENT_FILE_SIZE) {
+      toast.showError('File Too Large', `${file.name} exceeds the 15MB limit.`);
+      return null;
+    }
+
+    const type = detectFileType(file.name, file.type);
+    const attached: AttachedFile = {
+      id: generateFileId(),
+      file,
+      name: file.name,
+      type,
+      mimeType: file.type || 'application/octet-stream',
+      size: file.size,
+    };
+
+    if (type === 'image') {
+      try {
+        attached.preview = await readFileAsDataURL(file);
+      } catch { /* skip preview */ }
+    } else if (isTextReadable(type) && !file.name.toLowerCase().endsWith('.zip')) {
+      try {
+        attached.extractedText = await readFileAsText(file);
+      } catch { /* skip */ }
+    } else {
+      try {
+        const form = new FormData();
+        form.append('file', file);
+        const ingestRes = await fetch('/api/ingest', { method: 'POST', body: form });
+        const ingestJson = await ingestRes.json().catch(() => ({}));
+        if (ingestRes.ok && ingestJson?.success && ingestJson?.data) {
+          if (typeof ingestJson.data.extractedText === 'string') {
+            attached.extractedText = ingestJson.data.extractedText;
+          }
+          if (ingestJson.data.mediaPart?.data && ingestJson.data.mediaPart?.mimeType) {
+            attached.preview = `data:${ingestJson.data.mediaPart.mimeType};base64,${ingestJson.data.mediaPart.data}`;
+          }
+        }
+      } catch { /* fall back to metadata */ }
+    }
+
+    return attached;
+  }, [toast]);
+
+  const processFiles = useCallback(async (fileList: FileList | File[]) => {
+    const incoming = Array.from(fileList);
+    if (attachedFiles.length + incoming.length > MAX_AGENT_FILES) {
+      toast.showWarning('Attachment Limit', `Up to ${MAX_AGENT_FILES} attachments per run.`);
+      return;
+    }
+    const processed: AttachedFile[] = [];
+    for (const file of incoming) {
+      const item = await processSingleFile(file);
+      if (item) processed.push(item);
+    }
+    if (processed.length > 0) {
+      setAttachedFiles((prev) => [...prev, ...processed]);
+      toast.showSuccess(
+        processed.length === 1 ? 'File Attached' : `${processed.length} Files Attached`,
+        processed.map((f) => f.name).join(', ')
+      );
+      requestAnimationFrame(() => textareaRef.current?.focus());
+    }
+  }, [attachedFiles.length, processSingleFile, toast]);
+
+  const processFolderFiles = useCallback(async (fileList: FileList) => {
+    const files = Array.from(fileList);
+    const validFiles = files.filter((file) => {
+      const parts = (file as File & { webkitRelativePath?: string }).webkitRelativePath?.split('/') || [];
+      return !parts.some((p) => IGNORED_FOLDERS.has(p));
+    });
+    if (validFiles.length === 0) {
+      toast.showInfo('Empty Folder', 'No supported source files found in that folder.');
+      return;
+    }
+    const folderName =
+      (validFiles[0] as File & { webkitRelativePath?: string }).webkitRelativePath?.split('/')[0] || 'Folder';
+    const folderContents: FolderFile[] = [];
+    for (const file of validFiles) {
+      const relativePath = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
+      const type = detectFileType(file.name, file.type);
+      const item: FolderFile = {
+        path: relativePath,
+        name: file.name,
+        size: file.size,
+        mimeType: file.type || 'application/octet-stream',
+        type: type === 'folder' ? 'code' : (type as FolderFile['type']),
+      };
+      if (isTextReadable(type) && file.size < 500 * 1024) {
+        try {
+          item.extractedText = await readFileAsText(file);
+        } catch { /* skip */ }
+      }
+      folderContents.push(item);
+    }
+    const totalSize = validFiles.reduce((sum, f) => sum + f.size, 0);
+    const folderAttachment: AttachedFile = {
+      id: generateFileId(),
+      file: validFiles[0],
+      name: folderName,
+      type: 'folder',
+      mimeType: 'inode/directory',
+      size: totalSize,
+      isFolder: true,
+      folderName,
+      folderContents,
+    };
+    setAttachedFiles((prev) => [...prev, folderAttachment]);
+    toast.showSuccess('Folder Attached', `${folderName} (${validFiles.length} files)`);
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  }, [toast]);
+
   const handleRunAgent = async (customPrompt?: string) => {
-    const text = (customPrompt ?? promptInput).trim();
-    if (!text || !selectedAgent || isRunning) return;
+    const rawText = (customPrompt ?? promptInput).trim();
+    if ((!rawText && attachedFiles.length === 0) || !selectedAgent || isRunning) return;
+
+    const text = smartCapitalizePrompt(rawText);
+    const filesSnapshot = [...attachedFiles];
 
     const agentId = selectedAgent.id;
     const userMsg: AgentMessage = {
       id: `am-${Date.now()}`,
       role: 'user',
-      content: text,
+      content: text || (filesSnapshot.length > 0 ? `Analyze ${filesSnapshot.length} attachment(s)` : ''),
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      attachments: filesSnapshot.map((f) => ({
+        name: f.name,
+        type: f.type,
+        size: f.size,
+        isFolder: f.isFolder,
+        fileCount: f.folderContents?.length,
+      })),
     };
     const aiMsgId = `am-ai-${Date.now()}`;
     const thinkingMsg: AgentMessage = {
@@ -319,10 +508,46 @@ export default function MultiAgentView() {
     const withPending = [...prevMsgs, userMsg, thinkingMsg];
     setRunsByAgent((prev) => ({ ...prev, [agentId]: withPending }));
     if (!customPrompt) setPromptInput('');
+    setAttachedFiles([]);
     setIsRunning(true);
 
     const controller = new AbortController();
     abortRef.current = controller;
+
+    const attachmentContextParts: string[] = [];
+    const mediaParts: Array<{ mimeType: string; data: string }> = [];
+
+    for (const f of filesSnapshot) {
+      if (f.isFolder && f.folderContents) {
+        const tree = f.folderContents
+          .slice(0, 40)
+          .map((fc) =>
+            fc.extractedText
+              ? `--- ${fc.path} (${fc.size} B) ---\n${fc.extractedText.slice(0, 8000)}`
+              : `--- ${fc.path} (${fc.size} B, ${fc.mimeType}) ---`
+          )
+          .join('\n\n');
+        attachmentContextParts.push(
+          `[Attached Folder: ${f.folderName || f.name} | ${f.folderContents.length} files | ${f.size} B]\n${tree}`
+        );
+      } else if (f.type === 'image' && f.preview?.includes(',')) {
+        const [meta, base64] = f.preview.split(',');
+        const mime = meta.match(/data:([^;]+)/)?.[1] || f.mimeType || 'image/png';
+        if (base64) mediaParts.push({ mimeType: mime, data: base64 });
+        attachmentContextParts.push(`[Attached Image: ${f.name} (${f.size} B)]`);
+      } else if (f.extractedText) {
+        attachmentContextParts.push(
+          `[Attached File: ${f.name} (${f.type}, ${f.size} B)]\n${f.extractedText.slice(0, 20000)}`
+        );
+      } else {
+        attachmentContextParts.push(`[Attached File: ${f.name} (${f.mimeType}, ${f.size} B)]`);
+      }
+    }
+
+    const combinedMessage =
+      attachmentContextParts.length > 0
+        ? `${attachmentContextParts.join('\n\n')}\n\nUser Prompt:\n${text || 'Analyze the attached files.'}`
+        : text;
 
     const agentSystemContext =
       `Act strictly as "${selectedAgent.name}" (${selectedAgent.role}). ` +
@@ -343,8 +568,9 @@ export default function MultiAgentView() {
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
         body: JSON.stringify({
-          message: text,
+          message: combinedMessage,
           history: historyPayload,
+          mediaParts: mediaParts.length > 0 ? mediaParts : undefined,
           mode: 'chat',
           stream: true,
         }),
@@ -595,7 +821,31 @@ export default function MultiAgentView() {
         </div>
 
         {/* Right: Active Agent Live Runner */}
-        <div className="flex-1 flex flex-col overflow-hidden bg-[var(--bg-main)]/30">
+        <div
+          className="flex-1 flex flex-col overflow-hidden bg-[var(--bg-main)]"
+          onDragEnter={(e) => {
+            e.preventDefault();
+            dragCounterRef.current += 1;
+            if (dragCounterRef.current === 1) setIsDragOver(true);
+          }}
+          onDragLeave={(e) => {
+            e.preventDefault();
+            dragCounterRef.current -= 1;
+            if (dragCounterRef.current <= 0) {
+              dragCounterRef.current = 0;
+              setIsDragOver(false);
+            }
+          }}
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={(e) => {
+            e.preventDefault();
+            dragCounterRef.current = 0;
+            setIsDragOver(false);
+            if (e.dataTransfer.files?.length > 0) {
+              void processFiles(e.dataTransfer.files);
+            }
+          }}
+        >
           {/* Active Agent Profile Banner */}
           <div className="px-5 py-3.5 border-b border-[var(--border-default)] bg-[var(--bg-card)]/70 flex flex-wrap items-center justify-between gap-3 shrink-0">
             <div className="flex items-center gap-3 min-w-0">
@@ -633,35 +883,13 @@ export default function MultiAgentView() {
           {/* Agent Output Feed */}
           <div className="flex-1 overflow-y-auto p-5 space-y-4 custom-scrollbar">
             {activeMessages.length === 0 ? (
-              <div className="max-w-xl mx-auto my-8 text-center space-y-4 animate-auth-card">
-                <div className="w-12 h-12 rounded-2xl bg-[#2563EB]/15 border border-[#38BDF8]/30 flex items-center justify-center mx-auto text-[#38BDF8]">
-                  <Sparkles size={22} />
-                </div>
-                <div>
-                  <h4 className="text-base font-bold text-[var(--text-primary)]">
-                    Run {selectedAgent.name}
-                  </h4>
-                  <p className="text-xs text-[var(--text-muted)] mt-1 leading-relaxed">
-                    {selectedAgent.instructions}
-                  </p>
-                </div>
-
-                <div className="flex flex-wrap justify-center gap-2 pt-1">
-                  {[
-                    `Give me a quick 3-step plan as ${selectedAgent.name}`,
-                    'Audit a TypeScript async API handler for common bugs',
-                    'Explain clean architecture in 3 bullet points',
-                  ].map((sample) => (
-                    <button
-                      key={sample}
-                      type="button"
-                      onClick={() => handleRunAgent(sample)}
-                      className="px-3 py-1.5 rounded-xl bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] hover:border-[#38BDF8]/40 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-all cursor-pointer"
-                    >
-                      &quot;{sample}&quot;
-                    </button>
-                  ))}
-                </div>
+              <div className="h-full flex flex-col items-center justify-center text-center px-4">
+                <h4 className="text-lg font-semibold text-[var(--text-primary)] tracking-tight">
+                  {selectedAgent.name}
+                </h4>
+                <p className="text-xs text-[var(--text-muted)] mt-1 max-w-md">
+                  {selectedAgent.role}
+                </p>
               </div>
             ) : (
               <div className="max-w-3xl mx-auto space-y-4">
@@ -671,8 +899,22 @@ export default function MultiAgentView() {
                     className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'} animate-fade-in-up`}
                   >
                     {msg.role === 'user' ? (
-                      <div className="max-w-lg px-4 py-2.5 rounded-2xl rounded-tr-sm bg-[#2563EB] text-white text-xs font-medium shadow-md">
-                        {msg.content}
+                      <div className="max-w-lg space-y-1.5">
+                        {msg.attachments && msg.attachments.length > 0 && (
+                          <div className="flex flex-wrap justify-end gap-1.5">
+                            {msg.attachments.map((att, idx) => (
+                              <span
+                                key={`${att.name}-${idx}`}
+                                className="px-2.5 py-1 rounded-lg bg-[var(--bg-secondary)] text-[11px] text-[var(--text-secondary)]"
+                              >
+                                {att.isFolder ? `${att.name} (${att.fileCount ?? 0} files)` : att.name}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                        <div className="px-4 py-2.5 rounded-2xl rounded-tr-sm bg-[#2563EB] text-white text-xs font-medium shadow-md whitespace-pre-wrap">
+                          {msg.content}
+                        </div>
                       </div>
                     ) : (
                       <div className="w-full rounded-2xl rounded-tl-sm bg-[var(--bg-card)] border border-[var(--border-default)] p-4 shadow-md space-y-2.5">
@@ -730,44 +972,121 @@ export default function MultiAgentView() {
           </div>
 
           {/* Agent Prompt Bar */}
-          <div className="p-4 border-t border-[var(--border-default)] bg-[var(--bg-card)]/70 shrink-0">
-            <div className="max-w-3xl mx-auto flex items-center gap-2 bg-[var(--input-bg)] border border-[var(--border-default)] focus-within:border-[#38BDF8] rounded-2xl px-3.5 py-2 transition-colors">
-              <input
-                type="text"
+          <div className="px-4 pb-4 pt-2 shrink-0">
+            <div
+              className={`max-w-3xl mx-auto bg-[var(--bg-card)] rounded-3xl transition-all shadow-[0_4px_24px_rgba(0,0,0,0.12)] ${
+                isDragOver
+                  ? 'ring-2 ring-[var(--accent-primary)] bg-[var(--accent-soft)]/15'
+                  : 'ring-1 ring-black/5 dark:ring-white/10 focus-within:ring-[var(--accent-primary)]/40'
+              }`}
+            >
+              <FileAttachments
+                files={attachedFiles}
+                onRemove={(id) => setAttachedFiles((prev) => prev.filter((f) => f.id !== id))}
+                onClearAll={() => setAttachedFiles([])}
+              />
+
+              <textarea
+                ref={textareaRef}
+                rows={1}
                 value={promptInput}
-                onChange={(e) => setPromptInput(e.target.value)}
+                onChange={(e) => setPromptInput(smartCapitalizePrompt(e.target.value))}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
+                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                     e.preventDefault();
-                    handleRunAgent();
+                    void handleRunAgent();
                   }
                 }}
-                placeholder={`Ask ${selectedAgent.name} to execute a task...`}
-                className="flex-1 bg-transparent text-xs sm:text-sm text-[var(--text-primary)] placeholder-[var(--input-placeholder)] outline-none"
+                onPaste={(e) => {
+                  const files = e.clipboardData?.files;
+                  if (files && files.length > 0) {
+                    e.preventDefault();
+                    void processFiles(files);
+                  }
+                }}
+                placeholder={`Ask ${selectedAgent.name}...`}
+                aria-label={`Prompt for ${selectedAgent.name}`}
+                className="w-full px-4 pt-3.5 pb-1.5 bg-transparent border-0 text-sm text-[var(--text-primary)] placeholder-[var(--input-placeholder)] outline-none resize-none overflow-y-auto max-h-44 font-sans"
               />
-              {isRunning ? (
-                <button
-                  type="button"
-                  onClick={handleStopRun}
-                  aria-label="Stop agent"
-                  title="Stop agent"
-                  className="p-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white transition-colors cursor-pointer"
-                >
-                  <Square size={14} className="fill-current" />
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => handleRunAgent()}
-                  disabled={!promptInput.trim()}
-                  aria-label="Run agent"
-                  title="Run agent"
-                  className="p-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-35 text-white transition-colors cursor-pointer"
-                >
-                  <Send size={14} />
-                </button>
-              )}
+
+              <div className="flex items-center justify-between px-3 pb-2.5 pt-1 gap-2 flex-wrap">
+                <div className="flex items-center gap-1 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    title="Attach files (images, PDF, DOC/DOCX, TXT, CSV, XLS/XLSX, PPT/PPTX, ZIP, code)"
+                    aria-label="Attach files"
+                    className="p-2 rounded-xl text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                  >
+                    <Paperclip size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => folderInputRef.current?.click()}
+                    title="Attach folder"
+                    aria-label="Attach folder"
+                    className="p-2 rounded-xl text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors cursor-pointer"
+                  >
+                    <FolderOpen size={15} />
+                  </button>
+                  <VoiceInput
+                    currentInput={promptInput}
+                    onLiveTranscript={(val) => setPromptInput(smartCapitalizePrompt(val))}
+                    onSubmitVoice={(val) => void handleRunAgent(smartCapitalizePrompt(val))}
+                  />
+                </div>
+
+                {isRunning ? (
+                  <button
+                    type="button"
+                    onClick={handleStopRun}
+                    aria-label="Stop agent"
+                    title="Stop agent"
+                    className="p-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white transition-colors cursor-pointer"
+                  >
+                    <Square size={14} className="fill-current" />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void handleRunAgent()}
+                    disabled={!promptInput.trim() && attachedFiles.length === 0}
+                    aria-label="Run agent"
+                    title="Run agent"
+                    className="p-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-35 text-white transition-colors cursor-pointer"
+                  >
+                    <Send size={14} />
+                  </button>
+                )}
+              </div>
             </div>
+
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept={AGENT_SUPPORTED_ACCEPT}
+              onChange={(e) => {
+                if (e.target.files?.length) {
+                  void processFiles(e.target.files);
+                  e.target.value = '';
+                }
+              }}
+              className="hidden"
+            />
+            <input
+              ref={folderInputRef}
+              type="file"
+              multiple
+              {...({ webkitdirectory: '', directory: '' } as React.InputHTMLAttributes<HTMLInputElement>)}
+              onChange={(e) => {
+                if (e.target.files?.length) {
+                  void processFolderFiles(e.target.files);
+                  e.target.value = '';
+                }
+              }}
+              className="hidden"
+            />
           </div>
         </div>
       </div>
