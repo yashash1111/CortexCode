@@ -8,6 +8,7 @@ import {
 import { redactSecrets } from '../../ai/services/secretRedactor';
 import { ActivityService } from '../../profile/services/activity.service';
 import { EntitlementService } from '../../billing/entitlement.service';
+import { emitRealtimeEvent } from '../../realtime/socket.service';
 
 function writeSseEvent(res: Response, event: string, data: unknown) {
   if (res.writableEnded) return;
@@ -32,6 +33,14 @@ export class MockInterviewController {
       }
       const input = validateCreateSessionInput(req.body);
       const session = await MockInterviewService.createSession(userId, input);
+      emitRealtimeEvent({
+        eventId: `mi_created_${session.id}`,
+        type: 'activity',
+        userId,
+        title: 'Mock Interview Started',
+        summary: `${session.role} (${session.interviewType})`,
+        data: { sessionId: session.id, role: session.role, difficulty: session.difficulty },
+      });
       res.status(201).json({ success: true, data: session });
     } catch (err: any) {
       const status = typeof err?.status === 'number' ? err.status : 500;
@@ -281,6 +290,20 @@ export class MockInterviewController {
       res.status(status).json({
         success: false,
         error: { message: redactSecrets(err?.message || 'Failed to retrieve interview report') },
+      });
+    }
+  }
+
+  static async deleteSession(req: Request, res: Response) {
+    try {
+      const userId = req.user!.userId;
+      const result = await MockInterviewService.deleteSession(userId, req.params.id);
+      res.json({ success: true, data: result });
+    } catch (err: any) {
+      const status = typeof err?.status === 'number' ? err.status : 500;
+      res.status(status).json({
+        success: false,
+        error: { message: redactSecrets(err?.message || 'Failed to delete interview session') },
       });
     }
   }

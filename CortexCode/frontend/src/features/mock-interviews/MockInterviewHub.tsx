@@ -22,6 +22,7 @@ import {
 import { InterviewSetup } from './InterviewSetup';
 import { InterviewWorkbench } from './InterviewWorkbench';
 import { InterviewReport } from './InterviewReport';
+import { useToast } from '@/providers/ToastProvider';
 import {
   createInterviewSession,
   deleteInterviewSession,
@@ -68,6 +69,7 @@ const QUICK_TRACKS = [
 ];
 
 export default function MockInterviewHub() {
+  const toast = useToast();
   const [view, setView] = useState<HubView>('hub');
   const [sessions, setSessions] = useState<MockInterviewSession[]>([]);
   const [loading, setLoading] = useState(true);
@@ -80,11 +82,13 @@ export default function MockInterviewHub() {
   const [searchQuery, setSearchQuery] = useState('');
 
   const loadSessions = async () => {
+    setStatusError(null);
     try {
       const list = await listInterviewSessions();
       setSessions(list);
-    } catch {
-      // ignore storage errors
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to load interview sessions.';
+      setStatusError(msg);
     } finally {
       setLoading(false);
     }

@@ -20,8 +20,9 @@ import {
   advanceToNextQuestion,
   finishInterviewSession,
   skipInterviewQuestion,
-  submitAndEvaluateAnswer,
+  streamInterviewAnswer,
 } from './interview.api';
+import { useToast } from '@/providers/ToastProvider';
 import type {
   MockInterviewMessage,
   MockInterviewReportData,
@@ -37,8 +38,10 @@ export function InterviewWorkbench({
   onBack: () => void;
   onCompleted: (session: MockInterviewSession, report: MockInterviewReportData) => void;
 }) {
+  const toast = useToast();
   const [session, setSession] = useState<MockInterviewSession>(initialSession);
   const [messages, setMessages] = useState<MockInterviewMessage[]>(initialSession.messages || []);
+  const [streamingContent, setStreamingContent] = useState<string>('');
   const [isEvaluating, setIsEvaluating] = useState(false);
   const [isAdvancing, setIsAdvancing] = useState(false);
   const [activityText, setActivityText] = useState<string>('');
@@ -48,10 +51,11 @@ export function InterviewWorkbench({
   const [voiceEnabled, setVoiceEnabled] = useState(false);
   const [showDrawer, setShowDrawer] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const streamAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, activityText]);
+  }, [messages, activityText, streamingContent]);
 
   const currentQuestionEvaluated = (session.evaluations || []).some(
     (e) => e.questionNumber === (session.questionsAsked || 1)
@@ -66,22 +70,54 @@ export function InterviewWorkbench({
     action: 'answer' | 'clarification';
   }) => {
     if (isEvaluating || isAdvancing || isCompleted) return;
-    if (payload.action === 'answer' && currentQuestionEvaluated) return;
     setErrorBanner(null);
     setIsEvaluating(true);
+    setStreamingContent('');
     setActivityText(
       payload.action === 'clarification'
         ? 'Preparing clarification...'
-        : 'Running sandbox code validation & strict rubric evaluation...'
+        : 'Evaluating answer & streaming interviewer response...'
     );
 
+    const optimisticCandidate: MockInterviewMessage = {
+      id: `opt-${Date.now()}`,
+      sessionId: session.id,
+      role: 'candidate',
+      content: payload.code
+        ? `${payload.answer}\n\n\`\`\`${payload.language || 'javascript'}\n${payload.code}\n\`\`\``
+        : payload.answer,
+      questionNumber: session.questionsAsked || 1,
+      topic: session.currentTopic,
+      createdAt: new Date().toISOString(),
+    };
+    setMessages((prev) => [...prev, optimisticCandidate]);
+
+    const controller = new AbortController();
+    streamAbortRef.current = controller;
+
     try {
-      const res = await submitAndEvaluateAnswer(session.id, payload);
-      setSession(res.session);
-      setMessages(res.session.messages || []);
+      await streamInterviewAnswer(session.id, payload, {
+        signal: controller.signal,
+        onActivity: (_stage, detail) => setActivityText(detail),
+        onToken: (chunk) => setStreamingContent((prev) => prev + chunk),
+        onComplete: (completedPayload) => {
+          setSession(completedPayload.session);
+          setMessages(completedPayload.session.messages || []);
+          setStreamingContent('');
+          if (completedPayload.codeExecutionSummary) {
+            toast.showInfo('Code Execution Complete', 'Sandbox results included in evaluation.');
+          }
+        },
+      });
     } catch (err: unknown) {
-      setErrorBanner(err instanceof Error ? err.message : 'Unable to evaluate answer.');
+      if ((err as { name?: string })?.name !== 'AbortError') {
+        const msg = err instanceof Error ? err.message : 'Unable to evaluate answer.';
+        setErrorBanner(msg);
+        toast.showError('Interview Error', msg);
+      }
+      setStreamingContent('');
     } finally {
+      streamAbortRef.current = null;
       setIsEvaluating(false);
       setActivityText('');
     }
@@ -249,10 +285,29 @@ export function InterviewWorkbench({
               <InterviewMessage key={msg.id} message={msg} voiceEnabled={voiceEnabled} />
             ))}
 
+            {streamingContent && (
+              <div className="pl-11">
+                <div className="rounded-2xl border border-[var(--border-default)] bg-[var(--bg-card)] p-4 text-sm text-[var(--text-primary)] whitespace-pre-wrap leading-relaxed shadow-sm">
+                  {streamingContent}
+                </div>
+              </div>
+            )}
+
             {activityText && (
-              <div className="flex items-center gap-2.5 text-xs text-[#38BDF8] pl-11 animate-pulse">
-                <Sparkles className="w-3.5 h-3.5" />
-                <span>{activityText}</span>
+              <div className="flex items-center justify-between gap-2.5 text-xs text-[var(--accent-primary)] pl-11">
+                <span className="inline-flex items-center gap-2">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>{activityText}</span>
+                </span>
+                {isEvaluating && streamAbortRef.current && (
+                  <button
+                    type="button"
+                    onClick={() => streamAbortRef.current?.abort()}
+                    className="px-2.5 py-1 rounded-lg border border-rose-500/35 bg-rose-500/10 text-rose-600 dark:text-rose-400 text-[11px] font-medium hover:bg-rose-500/20 cursor-pointer"
+                  >
+                    Stop
+                  </button>
+                )}
               </div>
             )}
 

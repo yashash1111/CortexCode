@@ -1,98 +1,112 @@
+import { apiClient } from '@/lib/apiClient';
 import type {
   ResumeAnalysisRecord,
   ResumeJobMatchItem,
-  ResumeParsedProfile,
 } from './resume.types';
 
-const STORAGE_KEY = 'cortexcode_resume_analyses_v1';
+function extractErr(err: any, fallback: string): Error {
+  const msg = err?.response?.data?.error?.message || err?.message || fallback;
+  return new Error(msg);
+}
 
-export function listSavedResumeAnalyses(): ResumeAnalysisRecord[] {
-  if (typeof window === 'undefined') return [];
+export async function listSavedResumeAnalyses(): Promise<ResumeAnalysisRecord[]> {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
+    const res = await apiClient.get('/api/resume-analyzer/analyses');
+    return Array.isArray(res.data?.data) ? res.data.data : [];
+  } catch (err) {
+    throw extractErr(err, 'Failed to load saved resume analyses.');
   }
 }
 
-export function saveResumeAnalysis(record: ResumeAnalysisRecord): ResumeAnalysisRecord[] {
-  const existing = listSavedResumeAnalyses().filter((r) => r.id !== record.id);
-  const next = [record, ...existing].slice(0, 20);
-  if (typeof window !== 'undefined') {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // ignore quota error
-    }
+export async function getResumeAnalysisById(id: string): Promise<ResumeAnalysisRecord> {
+  try {
+    const res = await apiClient.get(`/api/resume-analyzer/analyses/${id}`);
+    return res.data?.data;
+  } catch (err) {
+    throw extractErr(err, 'Failed to load resume analysis.');
   }
-  return next;
 }
 
-export function deleteSavedResumeAnalysis(id: string): ResumeAnalysisRecord[] {
-  const next = listSavedResumeAnalyses().filter((r) => r.id !== id);
-  if (typeof window !== 'undefined') {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // ignore quota error
-    }
+export async function deleteSavedResumeAnalysis(id: string): Promise<void> {
+  try {
+    await apiClient.delete(`/api/resume-analyzer/analyses/${id}`);
+  } catch (err) {
+    throw extractErr(err, 'Failed to delete resume analysis.');
   }
-  return next;
+}
+
+export async function refreshLiveJobsForAnalysis(id: string): Promise<{
+  jobMatches: ResumeJobMatchItem[];
+  sourcesQueried?: Array<{ name: string; count: number }>;
+}> {
+  try {
+    const res = await apiClient.post(`/api/resume-analyzer/analyses/${id}/refresh-jobs`, {}, { timeout: 60000 });
+    const data = res.data?.data;
+    return {
+      jobMatches: Array.isArray(data?.jobMatches) ? data.jobMatches : Array.isArray(data) ? data : [],
+      sourcesQueried: data?.sourcesQueried,
+    };
+  } catch (err) {
+    throw extractErr(err, 'Failed to refresh live job matches.');
+  }
 }
 
 export async function uploadAndAnalyzeResume(
   file: File,
-  onStage?: (stage: { progress: number; label: string }) => void
+  onStage?: (stage: { progress: number; label: string; status?: string }) => void,
+  signal?: AbortSignal
 ): Promise<ResumeAnalysisRecord> {
-  onStage?.({ progress: 15, label: 'Validating PDF & extracting text (with OCR fallback for scanned PDFs)...' });
+  onStage?.({ progress: 5, label: 'Uploading PDF to secure analysis pipeline...', status: 'queued' });
 
   const formData = new FormData();
   formData.append('resume', file);
 
-  const analyzeRes = await fetch('/api/resume-analyzer/analyze', {
-    method: 'POST',
-    body: formData,
-  });
-
-  const analyzeJson = await analyzeRes.json().catch(() => ({}));
-  if (!analyzeRes.ok || !analyzeJson?.success || !analyzeJson?.data) {
-    throw new Error(analyzeJson?.error?.message || `Resume analysis failed (HTTP ${analyzeRes.status})`);
+  let analysisId: string;
+  try {
+    const uploadRes = await apiClient.post('/api/resume-analyzer/upload', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: 60000,
+      signal,
+    });
+    const created = uploadRes.data?.data?.analysis;
+    if (!created?.id) {
+      throw new Error('Server did not return a resume analysis ID.');
+    }
+    analysisId = created.id;
+    onStage?.({
+      progress: created.progress ?? 10,
+      label: created.stageDetail || 'Queued for PDF extraction and AI analysis...',
+      status: created.status,
+    });
+  } catch (err) {
+    throw extractErr(err, 'Failed to upload resume PDF.');
   }
 
-  onStage?.({ progress: 72, label: 'Fetching live job opportunities & computing resume match scores...' });
+  // Poll real database processing progress until completed or failed
+  const maxPolls = 90;
+  for (let i = 0; i < maxPolls; i++) {
+    if (signal?.aborted) {
+      throw new Error('Analysis cancelled.');
+    }
+    await new Promise((r) => setTimeout(r, 1200));
+    if (signal?.aborted) {
+      throw new Error('Analysis cancelled.');
+    }
 
-  const baseRecord = analyzeJson.data as Omit<ResumeAnalysisRecord, 'jobMatches'>;
-  const jobsResult = await fetchLiveJobsForProfile(baseRecord.parsedProfile);
+    const latest = await getResumeAnalysisById(analysisId);
+    onStage?.({
+      progress: latest.progress ?? Math.min(95, 15 + i * 3),
+      label: (latest as any).stageDetail || `Processing (${latest.status})...`,
+      status: latest.status,
+    });
 
-  onStage?.({ progress: 100, label: 'Analysis & live job matching complete!' });
-
-  const fullRecord: ResumeAnalysisRecord = {
-    ...baseRecord,
-    jobMatches: jobsResult.jobMatches,
-    sourcesQueried: jobsResult.sourcesQueried,
-  };
-
-  saveResumeAnalysis(fullRecord);
-  return fullRecord;
-}
-
-export async function fetchLiveJobsForProfile(parsedProfile: ResumeParsedProfile): Promise<{
-  jobMatches: ResumeJobMatchItem[];
-  sourcesQueried: Array<{ name: string; count: number }>;
-}> {
-  const res = await fetch('/api/resume-analyzer/jobs', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ parsedProfile }),
-  });
-
-  const json = await res.json().catch(() => ({}));
-  if (!res.ok || !json?.success || !json?.data) {
-    throw new Error(json?.error?.message || `Live job fetch failed (HTTP ${res.status})`);
+    if (latest.status === 'completed') {
+      return latest;
+    }
+    if (latest.status === 'failed') {
+      throw new Error((latest as any).errorMessage || 'Resume analysis failed during processing.');
+    }
   }
 
-  return json.data;
+  throw new Error('Resume analysis timed out. You can check its status in Saved History shortly.');
 }

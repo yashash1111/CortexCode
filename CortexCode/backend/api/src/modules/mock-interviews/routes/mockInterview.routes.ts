@@ -16,5 +16,6 @@ router.post('/sessions/:id/answer/stream', MockInterviewController.streamAnswer)
 router.post('/sessions/:id/skip', MockInterviewController.skipQuestion);
 router.post('/sessions/:id/finish', MockInterviewController.finishSession);
 router.get('/sessions/:id/report', MockInterviewController.getReport);
+router.delete('/sessions/:id', MockInterviewController.deleteSession);
 
 export default router;

@@ -24,21 +24,26 @@ import {
   Compass,
   MapPin,
   Building2,
+  Download,
 } from 'lucide-react';
 import {
   deleteSavedResumeAnalysis,
-  fetchLiveJobsForProfile,
+  getResumeAnalysisById,
   listSavedResumeAnalyses,
-  saveResumeAnalysis,
+  refreshLiveJobsForAnalysis,
   uploadAndAnalyzeResume,
 } from './resume.api';
+import { useToast } from '@/providers/ToastProvider';
 import type { ResumeAnalysisRecord } from './resume.types';
 
 type ResultTab = 'overview' | 'improvements' | 'jobs' | 'profile';
 
 export default function ResumeAnalyzerView() {
+  const toast = useToast();
   const [analyses, setAnalyses] = useState<ResumeAnalysisRecord[]>([]);
   const [active, setActive] = useState<ResumeAnalysisRecord | null>(null);
+  const [compareTarget, setCompareTarget] = useState<ResumeAnalysisRecord | null>(null);
+  const [loadingHistory, setLoadingHistory] = useState(true);
   const [activeTab, setActiveTab] = useState<ResultTab>('overview');
   const [isDragging, setIsDragging] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
@@ -48,14 +53,43 @@ export default function ResumeAnalyzerView() {
   const [isRefreshingJobs, setIsRefreshingJobs] = useState(false);
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  const loadHistory = async (selectId?: string) => {
+    setLoadingHistory(true);
+    try {
+      const saved = await listSavedResumeAnalyses();
+      setAnalyses(saved);
+      const targetId = selectId || saved.find((s) => s.status === 'completed')?.id || saved[0]?.id;
+      if (targetId) {
+        const full = await getResumeAnalysisById(targetId);
+        setActive(full);
+      } else {
+        setActive(null);
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to load resume history.';
+      setError(msg);
+    } finally {
+      setLoadingHistory(false);
+    }
+  };
 
   useEffect(() => {
-    const saved = listSavedResumeAnalyses();
-    setAnalyses(saved);
-    if (saved.length > 0) {
-      setActive(saved[0]);
-    }
+    void loadHistory();
   }, []);
+
+  const handleSelectAnalysis = async (id: string) => {
+    setError(null);
+    try {
+      const full = await getResumeAnalysisById(id);
+      setActive(full);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to load selected analysis.';
+      setError(msg);
+      toast.showError('Load Failed', msg);
+    }
+  };
 
   const handleFile = async (file: File) => {
     setError(null);
@@ -69,21 +103,32 @@ export default function ResumeAnalyzerView() {
     }
 
     setIsProcessing(true);
-    setProgress(8);
+    setProgress(5);
     setStageLabel('Uploading PDF resume...');
+    const controller = new AbortController();
+    abortRef.current = controller;
 
     try {
-      const record = await uploadAndAnalyzeResume(file, (s) => {
-        setProgress(s.progress);
-        setStageLabel(s.label);
-      });
-      const updatedList = listSavedResumeAnalyses();
-      setAnalyses(updatedList);
+      const record = await uploadAndAnalyzeResume(
+        file,
+        (s) => {
+          setProgress(s.progress);
+          setStageLabel(s.label);
+        },
+        controller.signal
+      );
+      await loadHistory(record.id);
       setActive(record);
       setActiveTab('overview');
+      toast.showSuccess('Resume Analyzed', `${record.fileName} — ATS ${record.atsScore}/100`);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Unable to analyze resume PDF.');
+      const msg = err instanceof Error ? err.message : 'Unable to analyze resume PDF.';
+      setError(msg);
+      if (!controller.signal.aborted) {
+        toast.showError('Resume Analysis Failed', msg);
+      }
     } finally {
+      abortRef.current = null;
       setIsProcessing(false);
       setProgress(0);
       setStageLabel('');
@@ -95,28 +140,76 @@ export default function ResumeAnalyzerView() {
     setIsRefreshingJobs(true);
     setError(null);
     try {
-      const res = await fetchLiveJobsForProfile(active.parsedProfile);
+      const res = await refreshLiveJobsForAnalysis(active.id);
       const updated: ResumeAnalysisRecord = {
         ...active,
         jobMatches: res.jobMatches,
         sourcesQueried: res.sourcesQueried,
       };
-      const nextList = saveResumeAnalysis(updated);
-      setAnalyses(nextList);
       setActive(updated);
+      toast.showSuccess('Jobs Refreshed', `Found ${res.jobMatches.length} live matches.`);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Could not refresh live job opportunities.');
+      const msg = err instanceof Error ? err.message : 'Could not refresh live job opportunities.';
+      setError(msg);
+      toast.showError('Refresh Failed', msg);
     } finally {
       setIsRefreshingJobs(false);
     }
   };
 
-  const handleDelete = (id: string) => {
-    const next = deleteSavedResumeAnalysis(id);
-    setAnalyses(next);
-    if (active?.id === id) {
-      setActive(next[0] || null);
+  const handleDelete = async (id: string) => {
+    try {
+      await deleteSavedResumeAnalysis(id);
+      const next = analyses.filter((a) => a.id !== id);
+      setAnalyses(next);
+      if (compareTarget?.id === id) setCompareTarget(null);
+      if (active?.id === id) {
+        if (next[0]) {
+          await handleSelectAnalysis(next[0].id);
+        } else {
+          setActive(null);
+        }
+      }
+      toast.showSuccess('Deleted', 'Resume analysis removed.');
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to delete resume analysis.';
+      toast.showError('Delete Failed', msg);
     }
+  };
+
+  const handleDownloadReport = () => {
+    if (!active) return;
+    const lines = [
+      `# CortexCode Resume Analysis Report`,
+      `File: ${active.fileName}`,
+      `Overall Score: ${active.overallScore}/100`,
+      `ATS Score: ${active.atsScore}/100`,
+      `Generated: ${new Date(active.completedAt || active.createdAt).toLocaleString()}`,
+      ``,
+      `## Executive Summary`,
+      active.analysisResult?.executiveSummary || '',
+      ``,
+      `## Strengths`,
+      ...(active.analysisResult?.strengths || []).map((s) => `- ${s}`),
+      ``,
+      `## Weaknesses`,
+      ...(active.analysisResult?.weaknesses || []).map((w) => `- ${w}`),
+      ``,
+      `## Missing Skills`,
+      ...(active.analysisResult?.missingSkills || []).map((m) => `- ${m}`),
+      ``,
+      `## Bullet Rewrites`,
+      ...(active.analysisResult?.rewrittenDescriptions || []).map(
+        (r) => `### ${r.section}\n- Original: ${r.original}\n- Improved: ${r.improved}\n- Impact: ${r.impactReason}\n`
+      ),
+    ];
+    const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${active.fileName.replace(/\.pdf$/i, '')}-report.md`;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   const handleCopy = (text: string, idx: number) => {
@@ -125,16 +218,16 @@ export default function ResumeAnalyzerView() {
     setTimeout(() => setCopiedIdx(null), 1500);
   };
 
-  const sectionEntries = active
+  const sectionEntries = active?.sectionScores
     ? [
-        { key: 'contact', label: 'Contact & Links', score: active.sectionScores.contact },
-        { key: 'summary', label: 'Professional Summary', score: active.sectionScores.summary },
-        { key: 'experience', label: 'Work Experience', score: active.sectionScores.experience },
-        { key: 'projects', label: 'Projects & Impact', score: active.sectionScores.projects },
-        { key: 'skills', label: 'Technical Skills', score: active.sectionScores.skills },
-        { key: 'education', label: 'Education', score: active.sectionScores.education },
-        { key: 'certifications', label: 'Certifications', score: active.sectionScores.certifications },
-        { key: 'formatting', label: 'ATS Formatting', score: active.sectionScores.formatting },
+        { key: 'contact', label: 'Contact & Links', score: active.sectionScores.contact ?? 0 },
+        { key: 'summary', label: 'Professional Summary', score: active.sectionScores.summary ?? 0 },
+        { key: 'experience', label: 'Work Experience', score: active.sectionScores.experience ?? 0 },
+        { key: 'projects', label: 'Projects & Impact', score: active.sectionScores.projects ?? 0 },
+        { key: 'skills', label: 'Technical Skills', score: active.sectionScores.skills ?? 0 },
+        { key: 'education', label: 'Education', score: active.sectionScores.education ?? 0 },
+        { key: 'certifications', label: 'Certifications', score: active.sectionScores.certifications ?? 0 },
+        { key: 'formatting', label: 'ATS Formatting', score: active.sectionScores.formatting ?? 0 },
       ]
     : [];
 
@@ -232,6 +325,16 @@ export default function ResumeAnalyzerView() {
                   />
                 </div>
                 <div className="text-[11px] font-mono text-[#38BDF8]">{progress}% complete</div>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    abortRef.current?.abort();
+                  }}
+                  className="px-3 py-1 rounded-lg border border-rose-500/35 bg-rose-500/10 text-rose-600 dark:text-rose-400 text-xs font-medium hover:bg-rose-500/20 cursor-pointer"
+                >
+                  Cancel
+                </button>
               </div>
             ) : (
               <div className="max-w-lg mx-auto space-y-3">
@@ -274,22 +377,29 @@ export default function ResumeAnalyzerView() {
                 </div>
               </div>
 
-              {analyses.length > 1 && (
-                <select
-                  value={active.id}
-                  onChange={(e) => {
-                    const found = analyses.find((a) => a.id === e.target.value);
-                    if (found) setActive(found);
-                  }}
-                  className="px-3 py-1.5 rounded-xl bg-[var(--input-bg)] border border-[var(--border-default)] text-xs text-[var(--text-primary)] outline-none focus:border-[#2563EB]"
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={handleDownloadReport}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-xs font-medium text-[var(--text-primary)] cursor-pointer"
                 >
-                  {analyses.map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.fileName} ({item.overallScore}%)
-                    </option>
-                  ))}
-                </select>
-              )}
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Download Report</span>
+                </button>
+                {analyses.length > 1 && (
+                  <select
+                    value={active.id}
+                    onChange={(e) => void handleSelectAnalysis(e.target.value)}
+                    className="px-3 py-1.5 rounded-xl bg-[var(--input-bg)] border border-[var(--border-default)] text-xs text-[var(--text-primary)] outline-none focus:border-[#2563EB]"
+                  >
+                    {analyses.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.fileName} ({item.overallScore ?? 0}%)
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
             </div>
 
             {/* 4 KPI Cards */}
@@ -754,19 +864,32 @@ export default function ResumeAnalyzerView() {
                       >
                         <button
                           type="button"
-                          onClick={() => setActive(item)}
+                          onClick={() => void handleSelectAnalysis(item.id)}
                           className="text-left min-w-0 flex-1 cursor-pointer"
                         >
                           <div className="text-xs font-semibold text-[var(--text-primary)] truncate">
                             {item.fileName}
                           </div>
                           <div className="text-[11px] text-[var(--text-muted)]">
-                            Score {item.overallScore}% · ATS {item.atsScore}%
+                            Score {item.overallScore ?? 0}% · ATS {item.atsScore ?? 0}%
                           </div>
                         </button>
+                        {item.id !== active.id && (
+                          <button
+                            type="button"
+                            onClick={() => setCompareTarget(compareTarget?.id === item.id ? null : item)}
+                            className={`px-2 py-1 rounded-lg text-[10px] font-semibold border cursor-pointer ${
+                              compareTarget?.id === item.id
+                                ? 'bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)] border-transparent'
+                                : 'bg-[var(--bg-card)] text-[var(--text-secondary)] border-[var(--border-default)] hover:text-[var(--text-primary)]'
+                            }`}
+                          >
+                            {compareTarget?.id === item.id ? 'Comparing' : 'Compare'}
+                          </button>
+                        )}
                         <button
                           type="button"
-                          onClick={() => handleDelete(item.id)}
+                          onClick={() => void handleDelete(item.id)}
                           title="Delete analysis"
                           className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-rose-500 hover:bg-rose-500/10 cursor-pointer"
                         >
@@ -775,6 +898,33 @@ export default function ResumeAnalyzerView() {
                       </div>
                     ))}
                   </div>
+
+                  {compareTarget && (
+                    <div className="mt-3 p-3.5 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] space-y-2">
+                      <div className="flex items-center justify-between text-xs font-semibold text-[var(--text-primary)]">
+                        <span>Version Comparison</span>
+                        <span className="text-[11px] text-[var(--text-muted)] truncate max-w-[160px]">
+                          vs {compareTarget.fileName}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2 text-xs">
+                        <div className="p-2.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-default)]">
+                          <div className="text-[10px] text-[var(--text-muted)]">Overall Score Delta</div>
+                          <div className="font-bold text-[var(--text-primary)]">
+                            {(active.overallScore ?? 0) - (compareTarget.overallScore ?? 0) >= 0 ? '+' : ''}
+                            {(active.overallScore ?? 0) - (compareTarget.overallScore ?? 0)} pts
+                          </div>
+                        </div>
+                        <div className="p-2.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-default)]">
+                          <div className="text-[10px] text-[var(--text-muted)]">ATS Score Delta</div>
+                          <div className="font-bold text-[var(--text-primary)]">
+                            {(active.atsScore ?? 0) - (compareTarget.atsScore ?? 0) >= 0 ? '+' : ''}
+                            {(active.atsScore ?? 0) - (compareTarget.atsScore ?? 0)} pts
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             )}

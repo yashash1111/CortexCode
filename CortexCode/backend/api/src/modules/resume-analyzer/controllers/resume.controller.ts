@@ -6,6 +6,7 @@ import { saveTempResumeBuffer } from '../services/resumePipeline';
 import { enqueueResumeAnalysisJob } from '../../../jobs/queues/resume_analysis.queue';
 import { findLiveMatchingJobs } from '../services/liveJobMatcher';
 import { EntitlementService } from '../../billing/entitlement.service';
+import { emitRealtimeEvent } from '../../realtime/socket.service';
 import type { ResumeParsedProfile } from '../types/resume.types';
 
 const idParamSchema = z.object({
@@ -66,6 +67,15 @@ export class ResumeController {
         userId,
         storagePath,
         buffer: file.buffer,
+      });
+
+      emitRealtimeEvent({
+        eventId: `resume_uploaded_${analysis.id}`,
+        type: 'file_upload',
+        userId,
+        title: 'Resume Uploaded for Analysis',
+        summary: `${file.originalname} (${Math.round(file.size / 1024)} KB)`,
+        data: { analysisId: analysis.id, fileName: file.originalname, processingMode: enqueueResult.mode },
       });
 
       return res.status(202).json({

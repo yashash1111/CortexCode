@@ -539,4 +539,18 @@ export class MockInterviewService {
     }
     return { session, report: session.report, evaluations: session.evaluations };
   }
+
+  static async deleteSession(userId: string, sessionId: string) {
+    const existing = await prisma.mockInterviewSession.findFirst({
+      where: { id: sessionId, userId },
+      select: { id: true, role: true },
+    });
+    if (!existing) {
+      throw Object.assign(new Error('Mock interview session not found'), { status: 404 });
+    }
+    await prisma.mockInterviewSession.delete({
+      where: { id: existing.id },
+    });
+    return { deletedId: existing.id, role: existing.role };
+  }
 }
