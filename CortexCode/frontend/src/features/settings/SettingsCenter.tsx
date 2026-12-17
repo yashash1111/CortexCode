@@ -83,7 +83,7 @@ function formatBytes(bytes: number) {
 }
 
 export function SettingsCenter() {
-  const { setTheme, setAccentColor, setDensity, setReducedMotion, applyPreferences } = useTheme();
+  const { theme: activeTheme, setTheme, setAccentColor, setDensity, setReducedMotion, applyPreferences } = useTheme();
   const [section, setSection] = useState<SettingsSectionId>('account');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -125,7 +125,10 @@ export function SettingsCenter() {
 
       const loadedUser = profileRes.user;
       setUser(loadedUser);
-      setPrefs(loadedUser.preferences);
+      setPrefs({
+        ...loadedUser.preferences,
+        theme: activeTheme || loadedUser.preferences.theme,
+      });
       setName(loadedUser.name || '');
       setUsername(loadedUser.username || '');
       setPhone(loadedUser.phone || '');
@@ -137,8 +140,8 @@ export function SettingsCenter() {
       setBilling(billingRes);
       setNotifPrefs(notifRes);
 
+      // Do not overwrite the user's active theme on mount; only sync non-theme display preferences
       applyPreferences({
-        theme: loadedUser.preferences.theme,
         accentColor: loadedUser.preferences.accentColor,
         density: loadedUser.preferences.density,
         reducedMotion: loadedUser.preferences.reducedMotion,
@@ -148,7 +151,12 @@ export function SettingsCenter() {
     } finally {
       setLoading(false);
     }
-  }, [applyPreferences]);
+  }, [activeTheme, applyPreferences]);
+
+  // Keep Appearance radio state in sync if the user switches theme from the top navbar
+  useEffect(() => {
+    setPrefs((prev) => (prev ? { ...prev, theme: activeTheme } : prev));
+  }, [activeTheme]);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
