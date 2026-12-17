@@ -318,47 +318,6 @@ export default function DemoChat({ onClose }: DemoChatProps) {
     return clean.slice(0, 30) + '...';
   };
 
-  // Voice Recognition setup
-  const toggleVoiceInput = () => {
-    if (!('webkitSpeechRecognition' in window) && !('SpeechRecognition' in window)) {
-      setError('Speech recognition is not supported in this browser.');
-      return;
-    }
-
-    if (isListening) {
-      setIsListening(false);
-      return;
-    }
-
-    type SpeechRec = {
-      continuous: boolean;
-      interimResults: boolean;
-      lang: string;
-      onstart: (() => void) | null;
-      onend: (() => void) | null;
-      onerror: (() => void) | null;
-      onresult: ((event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-      start: () => void;
-    };
-    const SpeechWin = window as unknown as { SpeechRecognition?: new () => SpeechRec; webkitSpeechRecognition?: new () => SpeechRec };
-    const SpeechRecognition = SpeechWin.SpeechRecognition || SpeechWin.webkitSpeechRecognition;
-    if (!SpeechRecognition) return;
-    const recognition = new SpeechRecognition();
-    recognition.continuous = false;
-    recognition.interimResults = false;
-    recognition.lang = 'en-US';
-
-    recognition.onstart = () => setIsListening(true);
-    recognition.onend = () => setIsListening(false);
-    recognition.onerror = () => setIsListening(false);
-    recognition.onresult = (event) => {
-      const transcript = event.results[0][0].transcript;
-      setInput(prev => (prev ? prev + ' ' + transcript : transcript));
-    };
-
-    recognition.start();
-  };
-
   // Stop Generation
   const stopGeneration = () => {
     if (abortControllerRef.current) {

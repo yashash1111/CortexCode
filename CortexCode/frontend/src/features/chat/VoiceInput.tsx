@@ -1,8 +1,8 @@
 'use client';
 
-import React, { useRef } from 'react';
-import { Mic, MicOff, Pause, Play, X, Check, Send } from 'lucide-react';
-import { useSpeechRecognition } from '@/hooks/useSpeechRecognition';
+import React, { useRef, useState } from 'react';
+import { Mic, MicOff, Pause, Play, X, Check, Send, Loader2, Globe } from 'lucide-react';
+import { SPEECH_LANGUAGES, useSpeechRecognition } from '@/hooks/useSpeechRecognition';
 import { useToast } from '@/providers/ToastProvider';
 
 interface VoiceInputProps {
@@ -18,6 +18,8 @@ export default function VoiceInput({
 }: VoiceInputProps) {
   const toast = useToast();
   const baseInputRef = useRef<string>('');
+  const submittingRef = useRef(false);
+  const [showLangMenu, setShowLangMenu] = useState(false);
 
   const buildCombinedInput = (spokenText: string) => {
     const base = baseInputRef.current.trimEnd();
@@ -25,76 +27,152 @@ export default function VoiceInput({
     return base ? `${base} ${spokenText}` : spokenText;
   };
 
-  const { isSupported, state, liveText, start, pause, resume, finish, cancel } = useSpeechRecognition({
+  const {
+    isSupported,
+    isSecureContext,
+    state,
+    liveText,
+    lang,
+    setLang,
+    start,
+    pause,
+    resume,
+    finish,
+    cancel,
+  } = useSpeechRecognition({
     onLiveChange: (spoken) => {
       onLiveTranscript(buildCombinedInput(spoken));
     },
     onError: (msg) => {
-      toast.showError?.('Voice Input', msg) ?? toast.showInfo('Voice Input', msg);
+      toast.showError('Voice Input', msg);
+    },
+    onNotice: (msg) => {
+      toast.showInfo('Voice Input', msg);
     },
   });
 
-  const handleStart = () => {
+  const handleStart = async () => {
+    if (submittingRef.current) return;
     baseInputRef.current = currentInput;
-    start();
+    await start();
   };
 
   const handleCancel = () => {
+    setShowLangMenu(false);
     cancel();
     onLiveTranscript(baseInputRef.current);
   };
 
-  const handleFinishOnly = () => {
-    const finalSpoken = finish();
+  const handleFinishOnly = async () => {
+    setShowLangMenu(false);
+    const finalSpoken = await finish();
     onLiveTranscript(buildCombinedInput(finalSpoken));
   };
 
-  const handleFinishAndSend = () => {
-    const finalSpoken = finish();
-    const combined = buildCombinedInput(finalSpoken);
-    onLiveTranscript(combined);
-    if (combined.trim() && onSubmitVoice) {
-      onSubmitVoice(combined);
+  const handleFinishAndSend = async () => {
+    if (submittingRef.current) return;
+    submittingRef.current = true;
+    setShowLangMenu(false);
+    try {
+      const finalSpoken = await finish();
+      const combined = buildCombinedInput(finalSpoken).trim();
+      onLiveTranscript(combined);
+      if (combined && onSubmitVoice) {
+        onSubmitVoice(combined);
+      }
+    } finally {
+      submittingRef.current = false;
     }
   };
 
-  if (!isSupported) {
+  if (!isSupported || !isSecureContext) {
+    const reason = !isSecureContext
+      ? 'Voice search requires HTTPS (or localhost).'
+      : 'Voice search is not supported in this browser (try Chrome, Edge, or Safari).';
     return (
       <button
         type="button"
-        disabled
-        title="Voice input is not supported in this browser (try Chrome, Edge, or Safari)"
-        aria-label="Voice input unsupported"
-        className="p-2 text-[var(--text-muted)] rounded-xl cursor-not-allowed opacity-45"
+        onClick={() => toast.showWarning('Voice Search Unavailable', reason)}
+        title={reason}
+        aria-label="Voice input unavailable"
+        className="p-2 text-[var(--text-muted)] rounded-xl opacity-55 hover:opacity-80 transition-opacity cursor-not-allowed"
       >
         <MicOff size={16} />
       </button>
     );
   }
 
+  if (state === 'starting') {
+    return (
+      <div className="inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-secondary)] px-3 py-1.5 text-xs text-[var(--text-secondary)]">
+        <Loader2 size={13} className="animate-spin text-[var(--accent-primary)]" />
+        <span className="text-[11px] font-medium">Starting mic...</span>
+      </div>
+    );
+  }
+
   if (state === 'listening' || state === 'paused') {
     const isPaused = state === 'paused';
+    const activeLangShort = lang.split('-')[0].toUpperCase();
+
     return (
       <div
         role="region"
-        aria-label="Voice input controls"
-        className="inline-flex items-center gap-1.5 rounded-full bg-[var(--bg-secondary)] px-2.5 py-1 text-xs shadow-sm"
+        aria-label="Voice search controls"
+        className="relative inline-flex items-center gap-1 rounded-full bg-[var(--bg-secondary)] px-2.5 py-1 text-xs shadow-sm"
       >
-        <span className="inline-flex items-center gap-1.5 pl-1 pr-1 font-medium text-[var(--text-primary)]">
+        {/* Subtle Listening / Paused Indicator */}
+        <span className="inline-flex items-center gap-1.5 pl-1 pr-1.5 font-medium text-[var(--text-primary)]">
           <span
-            className={`h-2 w-2 rounded-full ${
-              isPaused ? 'bg-amber-400' : 'bg-rose-500'
+            className={`h-2 w-2 rounded-full transition-colors ${
+              isPaused ? 'bg-amber-400' : 'bg-emerald-500'
             }`}
           />
           <span className="text-[11px]">{isPaused ? 'Paused' : 'Listening'}</span>
         </span>
 
+        {/* Language Selector */}
+        <div className="relative">
+          <button
+            type="button"
+            onClick={() => setShowLangMenu((v) => !v)}
+            title="Select speech language"
+            aria-label="Select speech language"
+            className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[10px] font-semibold text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+          >
+            <Globe size={11} />
+            <span>{activeLangShort}</span>
+          </button>
+
+          {showLangMenu && (
+            <div className="absolute bottom-9 left-0 z-50 w-40 rounded-xl bg-[var(--dropdown-bg)] border border-[var(--dropdown-border)] p-1 shadow-xl">
+              {SPEECH_LANGUAGES.map((item) => (
+                <button
+                  key={item.code}
+                  type="button"
+                  onClick={() => {
+                    setLang(item.code);
+                    setShowLangMenu(false);
+                  }}
+                  className={`w-full text-left px-2.5 py-1.5 rounded-lg text-[11px] transition-colors cursor-pointer ${
+                    lang === item.code
+                      ? 'bg-[var(--accent-soft)] text-[var(--accent-primary)] font-semibold'
+                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
         {/* Pause / Resume */}
         <button
           type="button"
-          onClick={isPaused ? resume : pause}
-          title={isPaused ? 'Resume voice input' : 'Pause voice input'}
-          aria-label={isPaused ? 'Resume voice input' : 'Pause voice input'}
+          onClick={isPaused ? () => void resume() : pause}
+          title={isPaused ? 'Resume listening' : 'Pause listening'}
+          aria-label={isPaused ? 'Resume listening' : 'Pause listening'}
           className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
         >
           {isPaused ? <Play size={12} /> : <Pause size={12} />}
@@ -105,7 +183,7 @@ export default function VoiceInput({
         <button
           type="button"
           onClick={handleCancel}
-          title="Cancel voice input"
+          title="Discard voice input"
           aria-label="Cancel voice input"
           className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] font-medium text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-rose-400 transition-colors cursor-pointer"
         >
@@ -113,11 +191,11 @@ export default function VoiceInput({
           <span className="hidden sm:inline">Cancel</span>
         </button>
 
-        {/* Finish (keep in input) */}
+        {/* Done (keep in input) */}
         <button
           type="button"
-          onClick={handleFinishOnly}
-          title="Finish voice input"
+          onClick={() => void handleFinishOnly()}
+          title="Finish and keep text in input"
           aria-label="Finish voice input"
           className="inline-flex items-center gap-1 rounded-full bg-[var(--bg-hover)] px-2.5 py-1 text-[11px] font-semibold text-[var(--text-primary)] hover:opacity-90 transition cursor-pointer"
         >
@@ -125,18 +203,18 @@ export default function VoiceInput({
           <span>Done</span>
         </button>
 
-        {/* Finish & Submit */}
+        {/* Submit */}
         {onSubmitVoice && (
           <button
             type="button"
-            onClick={handleFinishAndSend}
+            onClick={() => void handleFinishAndSend()}
             disabled={!buildCombinedInput(liveText).trim()}
-            title="Finish and submit message"
-            aria-label="Finish and submit message"
+            title="Finish and submit"
+            aria-label="Finish and submit voice search"
             className="inline-flex items-center gap-1 rounded-full bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-40 px-2.5 py-1 text-[11px] font-semibold text-white transition cursor-pointer"
           >
             <Send size={11} />
-            <span className="hidden sm:inline">Send</span>
+            <span className="hidden sm:inline">Submit</span>
           </button>
         )}
       </div>
@@ -146,10 +224,10 @@ export default function VoiceInput({
   return (
     <button
       type="button"
-      onClick={handleStart}
+      onClick={() => void handleStart()}
       title={state === 'error' ? 'Retry voice input' : 'Start voice input'}
       aria-label="Start voice input"
-      className={`p-2 rounded-xl transition-colors cursor-pointer ${
+      className={`p-2 rounded-xl transition-all cursor-pointer ${
         state === 'error'
           ? 'text-rose-400 hover:bg-rose-500/10'
           : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'

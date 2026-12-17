@@ -2,10 +2,11 @@
 
 import { useState, useEffect, useRef, useCallback } from 'react';
 
-export type SpeechState = 'idle' | 'listening' | 'paused' | 'error';
+export type SpeechState = 'idle' | 'starting' | 'listening' | 'paused' | 'error';
 
 interface SpeechRecResultItem {
   transcript: string;
+  confidence?: number;
 }
 
 interface SpeechRecResult {
@@ -26,7 +27,7 @@ interface SpeechRec {
   onstart: (() => void) | null;
   onresult: ((event: SpeechRecEvent) => void) | null;
   onend: (() => void) | null;
-  onerror: ((event: { error: string }) => void) | null;
+  onerror: ((event: { error: string; message?: string }) => void) | null;
   start: () => void;
   stop: () => void;
   abort: () => void;
@@ -34,22 +35,38 @@ interface SpeechRec {
 
 type SpeechRecConstructor = new () => SpeechRec;
 
+export const SPEECH_LANGUAGES = [
+  { code: 'en-US', label: 'English (US)' },
+  { code: 'en-IN', label: 'English (India)' },
+  { code: 'en-GB', label: 'English (UK)' },
+  { code: 'hi-IN', label: 'Hindi' },
+  { code: 'es-ES', label: 'Spanish' },
+  { code: 'fr-FR', label: 'French' },
+  { code: 'de-DE', label: 'German' },
+  { code: 'ja-JP', label: 'Japanese' },
+] as const;
+
 interface UseSpeechRecognitionOptions {
+  lang?: string;
   onLiveChange?: (liveText: string) => void;
   onError?: (message: string) => void;
+  onNotice?: (message: string) => void;
 }
 
 interface UseSpeechRecognitionReturn {
   isSupported: boolean;
+  isSecureContext: boolean;
   state: SpeechState;
   transcript: string;
   interimTranscript: string;
   liveText: string;
   error: string | null;
-  start: () => void;
+  lang: string;
+  setLang: (lang: string) => void;
+  start: () => Promise<void>;
   pause: () => void;
-  resume: () => void;
-  finish: () => string;
+  resume: () => Promise<void>;
+  finish: () => Promise<string>;
   cancel: () => void;
   reset: () => void;
 }
@@ -63,32 +80,47 @@ function getSpeechConstructor(): SpeechRecConstructor | null {
   return win.SpeechRecognition || win.webkitSpeechRecognition || null;
 }
 
+function normalizeSpacing(parts: string[]): string {
+  return parts
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 const ERROR_MESSAGES: Record<string, string> = {
-  'no-speech': 'No speech detected. Check your microphone and try again.',
-  'audio-capture': 'Microphone not accessible. Check your system audio permissions.',
-  'not-allowed': 'Microphone permission denied. Allow microphone access in browser settings.',
-  network: 'Network error during speech recognition.',
-  'bad-grammar': 'Could not process audio. Please try again.',
-  'language-not-supported': 'Selected speech language is not supported.',
+  'audio-capture': 'No working microphone found. Check your microphone connection and system settings.',
+  'not-allowed': 'Microphone permission denied. Please allow microphone access in your browser.',
+  'service-not-allowed': 'Speech recognition service is blocked by browser or organization policy.',
+  network: 'Network error during speech recognition. Check your internet connection.',
+  'bad-grammar': 'Could not process audio. Please try speaking clearly.',
+  'language-not-supported': 'Selected speech language is not supported in this browser.',
 };
 
 export function useSpeechRecognition(
   options: UseSpeechRecognitionOptions = {}
 ): UseSpeechRecognitionReturn {
-  const { onLiveChange, onError } = options;
+  const { onLiveChange, onError, onNotice } = options;
 
+  const [isSupported, setIsSupported] = useState(false);
+  const [isSecureContext, setIsSecureContext] = useState(true);
   const [state, setState] = useState<SpeechState>('idle');
   const [transcript, setTranscript] = useState('');
   const [interimTranscript, setInterimTranscript] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const [isSupported] = useState(() => Boolean(getSpeechConstructor()));
+  const [lang, setLangState] = useState<string>('en-US');
 
   const recognitionRef = useRef<SpeechRec | null>(null);
-  const finalTranscriptRef = useRef('');
-  const interimTranscriptRef = useRef('');
-  const intentionalStopRef = useRef<'none' | 'pause' | 'finish' | 'cancel'>('none');
+  const committedTextRef = useRef('');
+  const sessionFinalSegmentsRef = useRef<string[]>([]);
+  const interimTextRef = useRef('');
+  const stopIntentRef = useRef<'none' | 'pause' | 'finish' | 'cancel'>('none');
+  const finishResolverRef = useRef<((finalText: string) => void) | null>(null);
+
   const onLiveChangeRef = useRef(onLiveChange);
   const onErrorRef = useRef(onError);
+  const onNoticeRef = useRef(onNotice);
 
   useEffect(() => {
     onLiveChangeRef.current = onLiveChange;
@@ -98,24 +130,115 @@ export function useSpeechRecognition(
     onErrorRef.current = onError;
   }, [onError]);
 
-  const emitLive = useCallback((finalText: string, interimText: string) => {
-    const combined = [finalText, interimText].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
-    onLiveChangeRef.current?.(combined);
+  useEffect(() => {
+    onNoticeRef.current = onNotice;
+  }, [onNotice]);
+
+  // Detect browser support & HTTPS secure context only on client mount (avoids SSR mismatch)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    setIsSupported(Boolean(getSpeechConstructor()));
+    setIsSecureContext(Boolean(window.isSecureContext));
+
+    const savedLang = localStorage.getItem('cortexcode_voice_lang');
+    if (savedLang) {
+      setLangState(savedLang);
+    } else if (navigator.language) {
+      const matched = SPEECH_LANGUAGES.find(
+        (l) => l.code.toLowerCase() === navigator.language.toLowerCase()
+      );
+      if (matched) setLangState(matched.code);
+    }
   }, []);
 
-  const createAndStartRecognition = useCallback(() => {
+  const setLang = useCallback((nextLang: string) => {
+    setLangState(nextLang);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('cortexcode_voice_lang', nextLang);
+    }
+  }, []);
+
+  const computeCombinedText = useCallback(() => {
+    const sessionFinal = normalizeSpacing(sessionFinalSegmentsRef.current);
+    return normalizeSpacing([
+      committedTextRef.current,
+      sessionFinal,
+      interimTextRef.current,
+    ]);
+  }, []);
+
+  const emitCurrent = useCallback(() => {
+    const combined = computeCombinedText();
+    onLiveChangeRef.current?.(combined);
+    return combined;
+  }, [computeCombinedText]);
+
+  const flushSessionToCommitted = useCallback(() => {
+    const sessionFinal = normalizeSpacing(sessionFinalSegmentsRef.current);
+    committedTextRef.current = normalizeSpacing([
+      committedTextRef.current,
+      sessionFinal,
+      interimTextRef.current,
+    ]);
+    sessionFinalSegmentsRef.current = [];
+    interimTextRef.current = '';
+    setTranscript(committedTextRef.current);
+    setInterimTranscript('');
+    return committedTextRef.current;
+  }, []);
+
+  const ensureMicPermission = useCallback(async (): Promise<boolean> => {
+    if (typeof window === 'undefined') return false;
+
+    if (!window.isSecureContext) {
+      const msg = 'Voice search requires HTTPS (or localhost). Please open CortexCode over HTTPS.';
+      setError(msg);
+      setState('error');
+      onErrorRef.current?.(msg);
+      return false;
+    }
+
+    if (navigator.mediaDevices?.getUserMedia) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        stream.getTracks().forEach((t) => t.stop());
+      } catch (err: unknown) {
+        const name = (err as { name?: string })?.name || '';
+        let msg = 'Could not access your microphone.';
+        if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+          msg = 'Microphone permission denied. Please allow microphone access in your browser.';
+        } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+          msg = 'No microphone detected. Connect a microphone and try again.';
+        } else if (name === 'NotReadableError' || name === 'TrackStartError') {
+          msg = 'Microphone is currently in use by another application.';
+        }
+        setError(msg);
+        setState('error');
+        onErrorRef.current?.(msg);
+        return false;
+      }
+    }
+
+    return true;
+  }, []);
+
+  const startRecognitionInstance = useCallback(async () => {
     const SpeechRecognition = getSpeechConstructor();
     if (!SpeechRecognition) {
-      const msg = 'Speech recognition is not supported in this browser.';
+      const msg = 'Voice search is not supported in this browser. Try Chrome, Edge, or Safari.';
       setError(msg);
       setState('error');
       onErrorRef.current?.(msg);
       return;
     }
 
+    setState('starting');
+    const micOk = await ensureMicPermission();
+    if (!micOk) return;
+
     if (recognitionRef.current) {
       try {
-        intentionalStopRef.current = 'pause';
+        stopIntentRef.current = 'pause';
         recognitionRef.current.abort();
       } catch {
         /* ignore */
@@ -126,72 +249,107 @@ export function useSpeechRecognition(
     const recognition = new SpeechRecognition();
     recognition.continuous = true;
     recognition.interimResults = true;
-    recognition.lang = typeof navigator !== 'undefined' && navigator.language ? navigator.language : 'en-US';
+    recognition.lang = lang || 'en-US';
     recognition.maxAlternatives = 1;
-    intentionalStopRef.current = 'none';
+    stopIntentRef.current = 'none';
+    sessionFinalSegmentsRef.current = [];
+    interimTextRef.current = '';
 
     recognition.onstart = () => {
       setState('listening');
       setError(null);
     };
 
+    // Rebuild the current recognition session's results in exact index order to prevent duplicates/reordering
     recognition.onresult = (event) => {
-      let finalChunk = '';
-      let interimChunk = '';
+      const finals: string[] = [];
+      const interims: string[] = [];
 
-      for (let i = event.resultIndex; i < event.results.length; i++) {
-        const result = event.results[i];
-        const piece = result[0]?.transcript || '';
-        if (result.isFinal) {
-          finalChunk += piece;
+      for (let i = 0; i < event.results.length; i++) {
+        const res = event.results[i];
+        const piece = res?.[0]?.transcript || '';
+        if (!piece.trim()) continue;
+        if (res.isFinal) {
+          finals.push(piece);
         } else {
-          interimChunk += piece;
+          interims.push(piece);
         }
       }
 
-      if (finalChunk.trim()) {
-        finalTranscriptRef.current = [finalTranscriptRef.current, finalChunk.trim()]
-          .filter(Boolean)
-          .join(' ')
-          .replace(/\s+/g, ' ')
-          .trim();
-        setTranscript(finalTranscriptRef.current);
-      }
+      sessionFinalSegmentsRef.current = finals;
+      interimTextRef.current = normalizeSpacing(interims);
 
-      interimTranscriptRef.current = interimChunk.trim();
-      setInterimTranscript(interimTranscriptRef.current);
-      emitLive(finalTranscriptRef.current, interimTranscriptRef.current);
+      const finalSnapshot = normalizeSpacing([
+        committedTextRef.current,
+        ...finals,
+      ]);
+      setTranscript(finalSnapshot);
+      setInterimTranscript(interimTextRef.current);
+      emitCurrent();
     };
 
     recognition.onend = () => {
-      const stopReason = intentionalStopRef.current;
-      if (interimTranscriptRef.current && stopReason !== 'cancel') {
-        finalTranscriptRef.current = [finalTranscriptRef.current, interimTranscriptRef.current]
-          .filter(Boolean)
-          .join(' ')
-          .replace(/\s+/g, ' ')
-          .trim();
-        interimTranscriptRef.current = '';
-        setTranscript(finalTranscriptRef.current);
+      const intent = stopIntentRef.current;
+      recognitionRef.current = null;
+
+      if (intent === 'cancel') {
+        committedTextRef.current = '';
+        sessionFinalSegmentsRef.current = [];
+        interimTextRef.current = '';
+        setTranscript('');
         setInterimTranscript('');
-        emitLive(finalTranscriptRef.current, '');
+        setState('idle');
+        return;
       }
 
-      if (stopReason === 'pause') {
-        setState('paused');
-      } else if (stopReason === 'finish' || stopReason === 'cancel') {
+      const flushed = flushSessionToCommitted();
+      onLiveChangeRef.current?.(flushed);
+
+      if (intent === 'finish') {
         setState('idle');
+        if (finishResolverRef.current) {
+          const resolve = finishResolverRef.current;
+          finishResolverRef.current = null;
+          resolve(flushed);
+        }
+        return;
+      }
+
+      if (intent === 'pause') {
+        setState('paused');
+        return;
+      }
+
+      // Unexpected end (browser timeout or silence): preserve recognized text in paused state if we have text
+      if (flushed) {
+        setState('paused');
+        onNoticeRef.current?.('Voice input paused. Click Resume to continue or Done to keep.');
       } else {
-        // Browser ended recognition naturally (e.g. silence timeout) -> keep paused if we have text, else idle
-        setState(finalTranscriptRef.current ? 'paused' : 'idle');
+        setState('idle');
       }
     };
 
     recognition.onerror = (event) => {
-      if (event.error === 'aborted' && intentionalStopRef.current !== 'none') {
+      const intent = stopIntentRef.current;
+      if (event.error === 'aborted' && intent !== 'none') {
         return;
       }
-      const msg = ERROR_MESSAGES[event.error] || 'Voice input failed. Please try again.';
+
+      if (event.error === 'no-speech') {
+        const flushed = flushSessionToCommitted();
+        if (flushed) {
+          stopIntentRef.current = 'pause';
+          onNoticeRef.current?.('No speech detected — paused with your text preserved.');
+        } else {
+          const msg = 'No speech detected. Please speak closer to your microphone.';
+          setError(msg);
+          setState('error');
+          onErrorRef.current?.(msg);
+        }
+        return;
+      }
+
+      const msg = ERROR_MESSAGES[event.error] || 'Voice recognition interrupted. Please try again.';
       setError(msg);
       setState('error');
       onErrorRef.current?.(msg);
@@ -201,18 +359,18 @@ export function useSpeechRecognition(
     try {
       recognition.start();
     } catch {
-      const msg = 'Unable to start microphone. Please check browser permissions.';
+      const msg = 'Failed to start speech recognition. Please try again.';
       setError(msg);
       setState('error');
       onErrorRef.current?.(msg);
     }
-  }, [emitLive]);
+  }, [emitCurrent, ensureMicPermission, flushSessionToCommitted, lang]);
 
   useEffect(() => {
     return () => {
       if (recognitionRef.current) {
         try {
-          intentionalStopRef.current = 'cancel';
+          stopIntentRef.current = 'cancel';
           recognitionRef.current.abort();
         } catch {
           /* ignore */
@@ -221,63 +379,89 @@ export function useSpeechRecognition(
     };
   }, []);
 
-  const start = useCallback(() => {
-    finalTranscriptRef.current = '';
-    interimTranscriptRef.current = '';
+  const start = useCallback(async () => {
+    committedTextRef.current = '';
+    sessionFinalSegmentsRef.current = [];
+    interimTextRef.current = '';
     setTranscript('');
     setInterimTranscript('');
     setError(null);
-    createAndStartRecognition();
-  }, [createAndStartRecognition]);
+    await startRecognitionInstance();
+  }, [startRecognitionInstance]);
 
   const pause = useCallback(() => {
-    if (!recognitionRef.current) return;
-    intentionalStopRef.current = 'pause';
+    if (!recognitionRef.current) {
+      setState('paused');
+      return;
+    }
+    stopIntentRef.current = 'pause';
     try {
       recognitionRef.current.stop();
     } catch {
+      flushSessionToCommitted();
       setState('paused');
     }
-  }, []);
+  }, [flushSessionToCommitted]);
 
-  const resume = useCallback(() => {
+  const resume = useCallback(async () => {
     setError(null);
-    createAndStartRecognition();
-  }, [createAndStartRecognition]);
+    await startRecognitionInstance();
+  }, [startRecognitionInstance]);
 
-  const finish = useCallback(() => {
-    intentionalStopRef.current = 'finish';
-    if (recognitionRef.current) {
+  const finish = useCallback((): Promise<string> => {
+    return new Promise((resolve) => {
+      if (!recognitionRef.current) {
+        const flushed = flushSessionToCommitted();
+        setState('idle');
+        resolve(flushed);
+        return;
+      }
+
+      stopIntentRef.current = 'finish';
+      finishResolverRef.current = resolve;
+
+      // Safety fallback in case browser doesn't fire onend promptly
+      const timeoutId = window.setTimeout(() => {
+        if (finishResolverRef.current) {
+          const r = finishResolverRef.current;
+          finishResolverRef.current = null;
+          const flushed = flushSessionToCommitted();
+          setState('idle');
+          r(flushed);
+        }
+      }, 600);
+
+      const originalResolve = finishResolverRef.current;
+      finishResolverRef.current = (text: string) => {
+        window.clearTimeout(timeoutId);
+        originalResolve(text);
+      };
+
       try {
         recognitionRef.current.stop();
       } catch {
-        /* ignore */
+        window.clearTimeout(timeoutId);
+        finishResolverRef.current = null;
+        const flushed = flushSessionToCommitted();
+        setState('idle');
+        resolve(flushed);
       }
-    }
-    const finalCombined = [finalTranscriptRef.current, interimTranscriptRef.current]
-      .filter(Boolean)
-      .join(' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-    finalTranscriptRef.current = '';
-    interimTranscriptRef.current = '';
-    setTranscript('');
-    setInterimTranscript('');
-    setState('idle');
-    return finalCombined;
-  }, []);
+    });
+  }, [flushSessionToCommitted]);
 
   const cancel = useCallback(() => {
-    intentionalStopRef.current = 'cancel';
+    stopIntentRef.current = 'cancel';
     if (recognitionRef.current) {
       try {
         recognitionRef.current.abort();
       } catch {
         /* ignore */
       }
+      recognitionRef.current = null;
     }
-    finalTranscriptRef.current = '';
-    interimTranscriptRef.current = '';
+    committedTextRef.current = '';
+    sessionFinalSegmentsRef.current = [];
+    interimTextRef.current = '';
     setTranscript('');
     setInterimTranscript('');
     setError(null);
@@ -285,23 +469,21 @@ export function useSpeechRecognition(
   }, []);
 
   const reset = useCallback(() => {
-    finalTranscriptRef.current = '';
-    interimTranscriptRef.current = '';
-    setTranscript('');
-    setInterimTranscript('');
-    setError(null);
-    setState('idle');
-  }, []);
+    cancel();
+  }, [cancel]);
 
-  const liveText = [transcript, interimTranscript].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+  const liveText = computeCombinedText();
 
   return {
     isSupported,
+    isSecureContext,
     state,
     transcript,
     interimTranscript,
     liveText,
     error,
+    lang,
+    setLang,
     start,
     pause,
     resume,
