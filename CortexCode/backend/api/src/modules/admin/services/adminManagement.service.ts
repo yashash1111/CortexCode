@@ -43,6 +43,10 @@ export async function recordAdminAuditLog(params: {
 export class AdminManagementService {
   static async listAdmins() {
     const roles = await prisma.adminRole.findMany({
+      where: {
+        level: 'MAIN_SUPER_ADMIN',
+        user: { email: { equals: 'yashashyash1@gmail.com', mode: 'insensitive' } },
+      },
       orderBy: { createdAt: 'asc' },
       include: {
         permissions: { select: { permission: true } },
@@ -61,21 +65,7 @@ export class AdminManagementService {
       },
     });
 
-    const invitations = await prisma.adminInvitation.findMany({
-      where: { usedAt: null, expiresAt: { gt: new Date() } },
-      orderBy: { createdAt: 'desc' },
-      select: {
-        id: true,
-        email: true,
-        name: true,
-        title: true,
-        permissions: true,
-        expiresAt: true,
-        createdAt: true,
-      },
-    });
-
-    return { admins: roles, pendingInvitations: invitations };
+    return { admins: roles, pendingInvitations: [] };
   }
 
   static async inviteSecondaryAdmin(

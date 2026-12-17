@@ -89,9 +89,8 @@ export default function UserAvatarDropdown({
   };
 
   const isAdmin =
-    user.role === 'SUPER_ADMIN' ||
-    user.role === 'ADMIN' ||
-    user.email?.toLowerCase() === 'yashashyashash1@gmail.com';
+    user.role === 'SUPER_ADMIN' &&
+    user.email?.trim().toLowerCase() === 'yashashyash1@gmail.com';
 
   const menuItems: MenuItem[] = [
     { label: 'Profile', icon: User, href: '/profile' },

@@ -637,8 +637,8 @@ function AdminControlCenterInner() {
           <ShieldAlert className="w-10 h-10 text-rose-500 mx-auto" />
           <h2 className="text-lg font-bold text-[var(--text-primary)]">403 — Administrator Access Required</h2>
           <p className="text-xs text-[var(--text-secondary)]">
-            This Control Center is restricted to the Main Super Admin (<code>yashashyashash1@gmail.com</code>) and
-            authorized Secondary Administrators. Current account: <strong>{user?.email || 'Guest'}</strong>.
+            This Control Center is restricted exclusively to the sole Main Admin (<code>yashashyash1@gmail.com</code>).
+            Current account: <strong>{user?.email || 'Guest'}</strong>.
           </p>
           <Link href="/workspace" className="inline-flex px-4 py-2 rounded-xl bg-[#2563EB] text-white text-xs font-semibold">
             Return to Workspace

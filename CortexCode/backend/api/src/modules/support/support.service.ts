@@ -18,7 +18,7 @@ export type SupportCategory = (typeof SUPPORT_CATEGORIES)[number];
 export type SupportPriority = (typeof SUPPORT_PRIORITIES)[number];
 export type SupportStatus = (typeof SUPPORT_STATUSES)[number];
 
-const MAIN_ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'yashashyashash1@gmail.com').trim().toLowerCase();
+const MAIN_ADMIN_EMAIL = 'yashashyash1@gmail.com';
 
 function sanitizeText(value: string, maxLen = 4000): string {
   return value.replace(/\u0000/g, '').trim().slice(0, maxLen);
@@ -32,11 +32,9 @@ function generateTicketCode(): string {
 async function getNotifiableAdminUsers(): Promise<Array<{ id: string; name: string; email: string }>> {
   const admins = await prisma.user.findMany({
     where: {
-      OR: [
-        { email: { equals: MAIN_ADMIN_EMAIL, mode: 'insensitive' } },
-        { role: { in: ['admin', 'ADMIN'] } },
-        { adminRole: { is: { status: 'active' } } },
-      ],
+      email: { equals: MAIN_ADMIN_EMAIL, mode: 'insensitive' },
+      emailVerified: true,
+      accountStatus: 'active',
     },
     select: { id: true, name: true, email: true },
   });

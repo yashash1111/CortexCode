@@ -398,7 +398,9 @@ export default function BillingDashboard() {
   const currentPlanCode = isPro ? status?.entitlement?.planCode || 'pro_monthly' : 'free';
   const currentPlanName = getPlanDisplayName(currentPlanCode, isPro);
   const isProPlus = currentPlanCode === 'pro_yearly' && isPro;
-  const isAdmin = user?.role === 'SUPER_ADMIN' || user?.role === 'ADMIN';
+  const isAdmin =
+    user?.role === 'SUPER_ADMIN' &&
+    user?.email?.trim().toLowerCase() === 'yashashyash1@gmail.com';
   const latestCapturedPayment = status?.payments?.find((p) => p.status === 'captured') || status?.payments?.[0] || null;
   const activeBillingPeriod =
     currentPlanCode === 'pro_yearly' ? 'Yearly (365 days)' : currentPlanCode === 'pro_monthly' ? 'Monthly (30 days)' : 'Free Tier';

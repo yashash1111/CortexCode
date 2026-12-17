@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import prisma from '../../../config/prisma';
 
-export const MAIN_SUPER_ADMIN_EMAIL = 'yashashyashash1@gmail.com';
+export const MAIN_SUPER_ADMIN_EMAIL = 'yashashyash1@gmail.com';
 
 export const GRANULAR_ADMIN_PERMISSIONS = [
   'overview.read',
@@ -49,24 +49,28 @@ export async function resolveAdminContext(userId: string): Promise<AdminAuthCont
       email: true,
       name: true,
       role: true,
+      emailVerified: true,
       accountStatus: true,
       adminRole: {
         select: {
           level: true,
           status: true,
           sessionLockedAt: true,
-          permissions: { select: { permission: true } },
         },
       },
     },
   });
 
-  if (!user || user.accountStatus === 'suspended') {
+  if (!user || !user.emailVerified || user.accountStatus !== 'active') {
     return null;
   }
 
-  // Exclusive Main Super Admin identity check
-  if (isMainSuperAdminEmail(user.email) && (user.role === 'SUPER_ADMIN' || user.adminRole?.level === 'MAIN_SUPER_ADMIN')) {
+  // Sole Permanent Main Admin check: ONLY yashashyash1@gmail.com may ever hold admin authority.
+  if (
+    isMainSuperAdminEmail(user.email) &&
+    user.role === 'SUPER_ADMIN' &&
+    (!user.adminRole || (user.adminRole.status === 'active' && user.adminRole.level === 'MAIN_SUPER_ADMIN'))
+  ) {
     const lockedAt = user.adminRole?.sessionLockedAt || null;
     return {
       userId: user.id,
@@ -77,26 +81,6 @@ export async function resolveAdminContext(userId: string): Promise<AdminAuthCont
       isLocked: Boolean(lockedAt),
       lockedAt: lockedAt ? lockedAt.toISOString() : null,
       permissions: new Set(['*', ...GRANULAR_ADMIN_PERMISSIONS]),
-    };
-  }
-
-  // Secondary Admin must have active AdminRole and must NEVER escalate to MAIN_SUPER_ADMIN
-  if (
-    user.role === 'ADMIN' &&
-    user.adminRole &&
-    user.adminRole.status === 'active' &&
-    user.adminRole.level === 'SECONDARY_ADMIN'
-  ) {
-    const lockedAt = user.adminRole.sessionLockedAt || null;
-    return {
-      userId: user.id,
-      email: user.email,
-      name: user.name,
-      level: 'SECONDARY_ADMIN',
-      isMainSuperAdmin: false,
-      isLocked: Boolean(lockedAt),
-      lockedAt: lockedAt ? lockedAt.toISOString() : null,
-      permissions: new Set(user.adminRole.permissions.map((p) => p.permission)),
     };
   }
 

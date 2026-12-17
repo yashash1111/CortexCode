@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import prisma from '../config/prisma';
+import { resolveAdminContext } from '../modules/admin/services/adminHierarchy';
 
 export const requireTeamRole = (allowedRoles: string[]) => {
   return async (req: Request, res: Response, next: NextFunction) => {
@@ -28,13 +29,14 @@ export const requireAdmin = async (req: Request, res: Response, next: NextFuncti
     if (!userId) {
       return res.status(401).json({ success: false, error: { message: 'Authentication required' } });
     }
-    const user = await prisma.user.findUnique({
-      where: { id: userId },
-      select: { role: true },
-    });
-    if (!user || user.role !== 'ADMIN') {
-      return res.status(403).json({ success: false, error: { message: 'Administrator access required' } });
+    const ctx = await resolveAdminContext(userId);
+    if (!ctx || !ctx.isMainSuperAdmin) {
+      return res.status(403).json({ success: false, error: { message: 'Sole Main Admin authority required.' } });
     }
+    if (ctx.isLocked) {
+      return res.status(423).json({ success: false, locked: true, error: { message: 'Admin session is locked.' } });
+    }
+    req.adminContext = ctx;
     next();
   } catch {
     return res.status(500).json({ success: false, error: { message: 'Authorization check failed' } });

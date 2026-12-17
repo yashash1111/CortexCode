@@ -65,7 +65,7 @@ function sanitizeEventData(input?: Record<string, unknown>): Record<string, unkn
 const recentAdminEvents: RealtimeEventPayload[] = [];
 const MAX_RECENT_ADMIN_EVENTS = 100;
 
-const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'yashashyashash1@gmail.com').trim().toLowerCase();
+const ADMIN_EMAIL = 'yashashyash1@gmail.com';
 
 let ioInstance: SocketIOServer | null = null;
 const recentEventIds = new Set<string>();
@@ -162,6 +162,7 @@ export function initSocketServer(httpServer: http.Server): SocketIOServer {
         select: {
           id: true,
           email: true,
+          emailVerified: true,
           role: true,
           accountStatus: true,
           adminRole: {
@@ -171,23 +172,21 @@ export function initSocketServer(httpServer: http.Server): SocketIOServer {
       });
 
       const acctStatus = (user?.accountStatus || '').toLowerCase();
-      if (!user || acctStatus === 'suspended' || acctStatus === 'banned' || acctStatus === 'deleted') {
+      if (!user || acctStatus !== 'active') {
         return next(new Error('Account is unavailable or suspended.'));
       }
 
-      const isMainSuperAdmin = user.email.trim().toLowerCase() === ADMIN_EMAIL;
-      const hasActiveAdminRole =
-        user.adminRole?.status === 'active' && !user.adminRole?.sessionLockedAt;
-      const isAdmin =
-        isMainSuperAdmin ||
-        hasActiveAdminRole ||
-        user.role === 'ADMIN' ||
-        user.role === 'SUPER_ADMIN';
+      const isMainSuperAdmin =
+        user.email.trim().toLowerCase() === ADMIN_EMAIL &&
+        user.emailVerified === true &&
+        user.role === 'SUPER_ADMIN' &&
+        (!user.adminRole || (user.adminRole.status === 'active' && user.adminRole.level === 'MAIN_SUPER_ADMIN')) &&
+        !user.adminRole?.sessionLockedAt;
 
       socket.data.userId = user.id;
       socket.data.email = user.email;
-      socket.data.role = user.role;
-      socket.data.isAdmin = isAdmin;
+      socket.data.role = isMainSuperAdmin ? 'SUPER_ADMIN' : 'USER';
+      socket.data.isAdmin = isMainSuperAdmin;
 
       return next();
     } catch {
