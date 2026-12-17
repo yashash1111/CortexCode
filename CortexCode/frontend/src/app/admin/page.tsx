@@ -1,12 +1,13 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { ShieldAlert, AlertCircle, Loader2, CheckCircle2 } from 'lucide-react';
 import { ProtectedRoute } from '@/features/auth/ProtectedRoute';
 import { useAuth } from '@/providers/AuthProvider';
 import { useToast } from '@/providers/ToastProvider';
 import { apiClient } from '@/lib/apiClient';
+import { classifyAdminError, isRequestCanceled, type AdminApiError } from '@/lib/adminError';
 import {
   getRealtimeSocket,
   isDuplicateRealtimeEvent,
@@ -16,6 +17,7 @@ import {
   type RealtimeStatusSnapshot,
 } from '@/lib/socketClient';
 import { AdminShell } from '@/features/admin/AdminShell';
+import { AdminErrorBanner } from '@/features/admin/AdminErrorBanner';
 import { OverviewSection } from '@/features/admin/OverviewSection';
 import { UsersSection } from '@/features/admin/UsersSection';
 import { BillingSection } from '@/features/admin/BillingSection';
@@ -90,6 +92,10 @@ function AdminControlCenterInner() {
 
   const [monitoring, setMonitoring] = useState<MonitoringData | null>(null);
   const [notificationMetrics, setNotificationMetrics] = useState<AdminNotificationMetrics | null>(null);
+  const [tabErrors, setTabErrors] = useState<Partial<Record<AdminTab, AdminApiError>>>({});
+  const [notificationsError, setNotificationsError] = useState<AdminApiError | null>(null);
+  const tabAbortRef = useRef<AbortController | null>(null);
+  const tabReqSeqRef = useRef(0);
 
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
   const [auditTotal, setAuditTotal] = useState(0);
@@ -121,13 +127,15 @@ function AdminControlCenterInner() {
         return;
       }
       setAccessState('forbidden');
-    } catch (err: any) {
-      const code = err?.response?.status;
-      if (code === 401 || code === 403) {
+    } catch (err: unknown) {
+      const classified = classifyAdminError(err, '/api/admin/control/me');
+      if (classified.isAuthFailure || classified.isPermissionFailure) {
         setAccessState('forbidden');
       } else {
-        const msg = err?.response?.data?.error?.message || err?.message || 'Connection failed';
-        setBackendErrorDetail(code ? `HTTP ${code}: ${msg}` : msg);
+        const reqSuffix = classified.requestId ? ` (Request ID: ${classified.requestId})` : '';
+        setBackendErrorDetail(
+          `${classified.status ? `HTTP ${classified.status}` : classified.code}: ${classified.message}${reqSuffix}`
+        );
         setAccessState('backend_offline');
       }
     }
@@ -162,19 +170,44 @@ function AdminControlCenterInner() {
     ) {
       return;
     }
+
+    // Cancel any previous in-flight tab request to eliminate race conditions and stale overwrites
+    tabAbortRef.current?.abort();
+    const controller = new AbortController();
+    tabAbortRef.current = controller;
+    const reqSeq = ++tabReqSeqRef.current;
+
+    const activeTab = tab;
+    const endpointMap: Record<AdminTab, string> = {
+      overview: '/api/admin/control/overview',
+      users: '/api/admin/control/users',
+      sessions: '/api/admin/control/live-sessions',
+      billing: '/api/admin/control/subscriptions',
+      monitoring: '/api/admin/control/monitoring',
+      audit: '/api/admin/control/audit-logs',
+      admins: '/api/admin/control/admins',
+      settings: '/api/admin/control/me',
+    };
+
     setTabLoading(true);
     try {
-      if (tab === 'overview') {
+      if (activeTab === 'overview') {
         const res = await apiClient.get('/api/admin/control/overview', {
+          signal: controller.signal,
           params: {
             range: dateRange,
             ...(dateRange === 'custom' && customFrom ? { from: customFrom } : {}),
             ...(dateRange === 'custom' && customTo ? { to: customTo } : {}),
           },
         });
-        if (res.data?.success) setOverview(res.data.data);
-      } else if (tab === 'users') {
+        if (reqSeq !== tabReqSeqRef.current) return;
+        if (res.data?.success) {
+          setOverview(res.data.data);
+          setTabErrors((prev) => ({ ...prev, overview: undefined }));
+        }
+      } else if (activeTab === 'users') {
         const res = await apiClient.get('/api/admin/control/users', {
+          signal: controller.signal,
           params: {
             search: userSearch,
             tier: userTier,
@@ -186,12 +219,23 @@ function AdminControlCenterInner() {
             limit: 20,
           },
         });
-        if (res.data?.success) setUsersData(res.data.data);
-      } else if (tab === 'sessions') {
-        const res = await apiClient.get('/api/admin/control/live-sessions');
-        if (res.data?.success) setLiveSessions(res.data.data);
-      } else if (tab === 'billing') {
+        if (reqSeq !== tabReqSeqRef.current) return;
+        if (res.data?.success) {
+          setUsersData(res.data.data);
+          setTabErrors((prev) => ({ ...prev, users: undefined }));
+        }
+      } else if (activeTab === 'sessions') {
+        const res = await apiClient.get('/api/admin/control/live-sessions', {
+          signal: controller.signal,
+        });
+        if (reqSeq !== tabReqSeqRef.current) return;
+        if (res.data?.success) {
+          setLiveSessions(res.data.data);
+          setTabErrors((prev) => ({ ...prev, sessions: undefined }));
+        }
+      } else if (activeTab === 'billing') {
         const res = await apiClient.get('/api/admin/control/subscriptions', {
+          signal: controller.signal,
           params: {
             range: dateRange,
             ...(dateRange === 'custom' && customFrom ? { from: customFrom } : {}),
@@ -203,38 +247,78 @@ function AdminControlCenterInner() {
             limit: 25,
           },
         });
-        if (res.data?.success) setBillingData(res.data.data);
-      } else if (tab === 'monitoring') {
-        const [monRes, notifRes] = await Promise.all([
+        if (reqSeq !== tabReqSeqRef.current) return;
+        if (res.data?.success) {
+          setBillingData(res.data.data);
+          setTabErrors((prev) => ({ ...prev, billing: undefined }));
+        }
+      } else if (activeTab === 'monitoring') {
+        const [monSettled, notifSettled] = await Promise.allSettled([
           apiClient.get('/api/admin/control/monitoring', {
+            signal: controller.signal,
             params: {
               range: dateRange,
               ...(dateRange === 'custom' && customFrom ? { from: customFrom } : {}),
               ...(dateRange === 'custom' && customTo ? { to: customTo } : {}),
             },
           }),
-          apiClient.get('/api/admin/control/notifications').catch(() => null),
+          apiClient.get('/api/admin/control/notifications', {
+            signal: controller.signal,
+          }),
         ]);
-        if (monRes.data?.success) setMonitoring(monRes.data.data);
-        if (notifRes?.data?.success) setNotificationMetrics(notifRes.data.data);
-      } else if (tab === 'audit') {
+        if (reqSeq !== tabReqSeqRef.current) return;
+
+        if (monSettled.status === 'fulfilled' && monSettled.value.data?.success) {
+          setMonitoring(monSettled.value.data.data);
+          setTabErrors((prev) => ({ ...prev, monitoring: undefined }));
+        } else if (monSettled.status === 'rejected' && !isRequestCanceled(monSettled.reason)) {
+          const classified = classifyAdminError(monSettled.reason, '/api/admin/control/monitoring');
+          setTabErrors((prev) => ({ ...prev, monitoring: classified }));
+          if (classified.isAuthFailure) {
+            setAccessState('forbidden');
+            return;
+          }
+        }
+
+        if (notifSettled.status === 'fulfilled' && notifSettled.value.data?.success) {
+          setNotificationMetrics(notifSettled.value.data.data);
+          setNotificationsError(null);
+        } else if (notifSettled.status === 'rejected' && !isRequestCanceled(notifSettled.reason)) {
+          setNotificationsError(classifyAdminError(notifSettled.reason, '/api/admin/control/notifications'));
+        }
+      } else if (activeTab === 'audit') {
         const res = await apiClient.get('/api/admin/control/audit-logs', {
+          signal: controller.signal,
           params: { page: auditPage, limit: 30, action: auditAction },
         });
+        if (reqSeq !== tabReqSeqRef.current) return;
         if (res.data?.success) {
           setAuditLogs(res.data.data.logs || []);
           setAuditTotal(res.data.data.total || 0);
+          setTabErrors((prev) => ({ ...prev, audit: undefined }));
         }
-      } else if (tab === 'admins' && adminMe?.isMainSuperAdmin) {
-        const res = await apiClient.get('/api/admin/control/admins');
-        if (res.data?.success) setAdminsList(res.data.data);
+      } else if (activeTab === 'admins' && adminMe?.isMainSuperAdmin) {
+        const res = await apiClient.get('/api/admin/control/admins', {
+          signal: controller.signal,
+        });
+        if (reqSeq !== tabReqSeqRef.current) return;
+        if (res.data?.success) {
+          setAdminsList(res.data.data);
+          setTabErrors((prev) => ({ ...prev, admins: undefined }));
+        }
       }
       setLastUpdated(new Date());
-    } catch (err: any) {
-      const msg = err?.response?.data?.error?.message;
-      if (msg) setStatusMsg({ type: 'error', text: msg });
+    } catch (err: unknown) {
+      if (isRequestCanceled(err) || reqSeq !== tabReqSeqRef.current) return;
+      const classified = classifyAdminError(err, endpointMap[activeTab]);
+      setTabErrors((prev) => ({ ...prev, [activeTab]: classified }));
+      if (classified.isAuthFailure) {
+        setAccessState('forbidden');
+      }
     } finally {
-      setTabLoading(false);
+      if (reqSeq === tabReqSeqRef.current) {
+        setTabLoading(false);
+      }
     }
   }, [
     accessState,
@@ -260,6 +344,9 @@ function AdminControlCenterInner() {
 
   useEffect(() => {
     void loadTabData();
+    return () => {
+      tabAbortRef.current?.abort();
+    };
   }, [loadTabData]);
 
   useEffect(() => {
@@ -578,6 +665,34 @@ function AdminControlCenterInner() {
             Dismiss
           </button>
         </div>
+      )}
+
+      {tabErrors[tab] && (
+        <AdminErrorBanner
+          error={tabErrors[tab]!}
+          hasCachedData={
+            (tab === 'overview' && Boolean(overview)) ||
+            (tab === 'users' && usersData.users.length > 0) ||
+            (tab === 'sessions' && (liveSessions.onlineUsers.length > 0 || liveSessions.activeSessions.length > 0)) ||
+            (tab === 'billing' && billingData.payments.length > 0) ||
+            (tab === 'monitoring' && Boolean(monitoring)) ||
+            (tab === 'audit' && auditLogs.length > 0) ||
+            (tab === 'admins' && adminsList.admins.length > 0)
+          }
+          retrying={refreshing || tabLoading}
+          onRetry={() => void handleRefresh()}
+          onDismiss={() => setTabErrors((prev) => ({ ...prev, [tab]: undefined }))}
+        />
+      )}
+
+      {tab === 'monitoring' && notificationsError && (
+        <AdminErrorBanner
+          error={notificationsError}
+          hasCachedData={Boolean(notificationMetrics)}
+          retrying={refreshing || tabLoading}
+          onRetry={() => void handleRefresh()}
+          onDismiss={() => setNotificationsError(null)}
+        />
       )}
 
       {tab === 'overview' && (

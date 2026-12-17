@@ -40,6 +40,7 @@ router.get('/subscriptions', requireAdminPermission('subscriptions.read'), Admin
 router.get('/payments/:paymentId/receipt', requireAdminPermission('subscriptions.read'), AdminControlController.downloadPaymentReceipt);
 router.get('/monitoring', requireAdminPermission('monitoring.read'), AdminControlController.getMonitoring);
 router.get('/notifications', requireAdminPermission('monitoring.read'), AdminControlController.getNotificationMetrics);
+router.get('/diagnostics', requireAdminPermission('monitoring.read'), AdminControlController.getDiagnostics);
 router.get('/audit-logs', requireAdminPermission('audit.read'), AdminControlController.listAuditLogs);
 
 // Exclusive Main Super Admin Controls (Secondary Admins strictly blocked)

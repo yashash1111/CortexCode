@@ -1,4 +1,5 @@
 import express, { Application, Request, Response, NextFunction } from 'express';
+import crypto from 'crypto';
 import cors from 'cors';
 import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
@@ -39,6 +40,35 @@ const app: Application = express();
 // Security Middleware
 app.use(helmet());
 app.use(cookieParser() as any);
+
+// Structured Request-ID & Safe Failure Telemetry Middleware
+app.use((req: Request, res: Response, next: NextFunction) => {
+  const incomingId = req.headers['x-request-id'];
+  const requestId =
+    typeof incomingId === 'string' && incomingId.trim().length > 0 && incomingId.trim().length <= 64
+      ? incomingId.trim()
+      : `req_${crypto.randomBytes(6).toString('hex')}`;
+  (req as any).requestId = requestId;
+  res.setHeader('X-Request-Id', requestId);
+
+  const startedAt = Date.now();
+  res.on('finish', () => {
+    if (res.statusCode >= 400) {
+      console.warn(
+        JSON.stringify({
+          level: res.statusCode >= 500 ? 'error' : 'warn',
+          event: 'http_error',
+          requestId,
+          method: req.method,
+          path: req.originalUrl.split('?')[0],
+          statusCode: res.statusCode,
+          durationMs: Date.now() - startedAt,
+        })
+      );
+    }
+  });
+  next();
+});
 // Razorpay & Resend webhooks MUST receive raw body for HMAC-SHA256 signature verification
 app.post('/api/billing/webhook', express.raw({ type: 'application/json' }), BillingController.handleWebhook);
 app.post('/api/notifications/webhooks/resend', express.raw({ type: 'application/json' }), NotificationController.handleResendWebhook);
@@ -125,12 +155,38 @@ app.get('/health', async (req: Request, res: Response) => {
 
 // Safe Global Error Handler
 app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
+  const requestId = (req as any).requestId || `req_${crypto.randomBytes(6).toString('hex')}`;
   const status = err.status || (err.message?.startsWith('CORS') ? 403 : 500);
+  const code =
+    typeof err.code === 'string'
+      ? err.code
+      : status === 400
+        ? 'BAD_REQUEST'
+        : status === 401
+          ? 'UNAUTHORIZED'
+          : status === 403
+            ? 'FORBIDDEN'
+            : status === 404
+              ? 'NOT_FOUND'
+              : status === 429
+                ? 'RATE_LIMITED'
+                : 'INTERNAL_ERROR';
   const message =
     process.env.NODE_ENV === 'production' && status === 500
       ? 'Internal server error'
       : err.message || 'Internal server error';
-  res.status(status).json({ success: false, error: { message } });
+  console.error(
+    JSON.stringify({
+      level: 'error',
+      event: 'unhandled_api_error',
+      requestId,
+      method: req.method,
+      path: req.originalUrl.split('?')[0],
+      statusCode: status,
+      code,
+    })
+  );
+  res.status(status).json({ success: false, error: { code, message, requestId } });
 });
 
 export default app;

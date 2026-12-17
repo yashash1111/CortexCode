@@ -5,6 +5,55 @@ import { AdminManagementService } from '../services/adminManagement.service';
 import { AdminOtpService } from '../services/adminOtp.service';
 import { GRANULAR_ADMIN_PERMISSIONS } from '../services/adminHierarchy';
 import { NotificationService } from '../../notifications/services/notification.service';
+import prisma from '../../../config/prisma';
+import { checkRedisHealth } from '../../../config/redis';
+import { AIClient } from '../../ai/services/ai.client';
+import { AIGateway } from '../../ai/services/aiGateway';
+
+function sendAdminError(
+  req: Request,
+  res: Response,
+  err: any,
+  fallbackMessage: string,
+  fallbackCode = 'ADMIN_API_ERROR'
+) {
+  const requestId = (req as any).requestId || undefined;
+  const status = typeof err?.status === 'number' ? err.status : 500;
+  const code =
+    typeof err?.code === 'string'
+      ? err.code
+      : status === 400
+        ? 'VALIDATION_ERROR'
+        : status === 401
+          ? 'UNAUTHORIZED'
+          : status === 403
+            ? 'FORBIDDEN'
+            : status === 404
+              ? 'NOT_FOUND'
+              : status === 429
+                ? 'RATE_LIMITED'
+                : fallbackCode;
+  const message =
+    status >= 500 && process.env.NODE_ENV === 'production'
+      ? fallbackMessage
+      : err?.message || fallbackMessage;
+
+  console.error(
+    JSON.stringify({
+      level: status >= 500 ? 'error' : 'warn',
+      event: 'admin_endpoint_error',
+      requestId,
+      path: req.originalUrl.split('?')[0],
+      statusCode: status,
+      code,
+    })
+  );
+
+  return res.status(status).json({
+    success: false,
+    error: { code, message, ...(requestId ? { requestId } : {}) },
+  });
+}
 
 const inviteSchema = z.object({
   email: z.string().email(),
@@ -95,11 +144,7 @@ export class AdminControlController {
       const data = await AdminDashboardService.getOverviewMetrics({ range, from, to });
       return res.json({ success: true, data });
     } catch (err: any) {
-      const status = typeof err?.status === 'number' ? err.status : 500;
-      return res.status(status).json({
-        success: false,
-        error: { message: err?.message || 'Failed to load admin overview.' },
-      });
+      return sendAdminError(req, res, err, 'Failed to load admin overview.', 'OVERVIEW_LOAD_FAILED');
     }
   }
 
@@ -209,20 +254,45 @@ export class AdminControlController {
       const data = await AdminDashboardService.getPlatformMonitoring({ range, from, to });
       return res.json({ success: true, data });
     } catch (err: any) {
-      const status = typeof err?.status === 'number' ? err.status : 500;
-      return res.status(status).json({
-        success: false,
-        error: { message: err?.message || 'Failed to load monitoring data.' },
-      });
+      return sendAdminError(req, res, err, 'Failed to load monitoring data.', 'MONITORING_LOAD_FAILED');
     }
   }
 
-  static async getNotificationMetrics(_req: Request, res: Response) {
+  static async getDiagnostics(req: Request, res: Response) {
+    const requestId = (req as any).requestId || undefined;
+    try {
+      const [dbOk, redisOk, aiServiceOk] = await Promise.all([
+        prisma.$queryRaw`SELECT 1`.then(() => true).catch(() => false),
+        checkRedisHealth(),
+        AIClient.health(),
+      ]);
+      const providers = AIGateway.getConfiguredProviders();
+      return res.json({
+        success: true,
+        data: {
+          requestId,
+          serverTime: new Date().toISOString(),
+          uptimeSec: Math.round(process.uptime()),
+          services: {
+            api: 'healthy',
+            database: dbOk ? 'healthy' : 'unhealthy',
+            redis: redisOk ? 'healthy' : 'unhealthy',
+            aiService: aiServiceOk ? 'healthy' : 'unreachable',
+          },
+          providersConfigured: providers,
+        },
+      });
+    } catch (err: any) {
+      return sendAdminError(req, res, err, 'Failed to run diagnostics.', 'DIAGNOSTICS_FAILED');
+    }
+  }
+
+  static async getNotificationMetrics(req: Request, res: Response) {
     try {
       const data = await NotificationService.getAdminNotificationMetrics();
       return res.json({ success: true, data });
-    } catch {
-      return res.status(500).json({ success: false, error: { message: 'Failed to load notification metrics.' } });
+    } catch (err: any) {
+      return sendAdminError(req, res, err, 'Failed to load notification metrics.', 'NOTIFICATIONS_LOAD_FAILED');
     }
   }
 

@@ -5,7 +5,7 @@ import { disconnectRealtimeSocket, refreshRealtimeSocketAuth } from './socketCli
 export const apiClient = axios.create({
   baseURL: getApiUrl(),
   withCredentials: true,
-  timeout: 10000,
+  timeout: 20000,
   headers: {
     'Content-Type': 'application/json',
   },
@@ -57,7 +57,28 @@ const processQueue = (error: Error | null) => {
 apiClient.interceptors.response.use(
   (response) => response,
   async (error) => {
+    if (axios.isCancel(error) || error?.code === 'ERR_CANCELED') {
+      return Promise.reject(error);
+    }
+
     const originalRequest = error.config;
+
+    // Bounded transient retry (1 retry) ONLY for idempotent GET requests hitting 502/503/504 or network drops.
+    // Never retry 400, 401, 403, 404, 429, or mutating requests.
+    const method = String(originalRequest?.method || 'get').toLowerCase();
+    const status = error.response?.status;
+    const isTransientGateway = status === 502 || status === 503 || status === 504;
+    const isNetworkDrop = !error.response && error.code !== 'ECONNABORTED';
+    if (
+      originalRequest &&
+      method === 'get' &&
+      (isTransientGateway || isNetworkDrop) &&
+      !originalRequest._transientRetried
+    ) {
+      originalRequest._transientRetried = true;
+      await new Promise((r) => setTimeout(r, 800));
+      return apiClient(originalRequest);
+    }
 
     const isAuthRoute =
       originalRequest?.url?.includes('/api/auth/login') ||
