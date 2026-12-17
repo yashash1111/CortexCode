@@ -24,6 +24,7 @@ function LoginContent() {
   const { user, loading: authLoading, login, setUserProfile } = useAuth();
 
   const redirectTarget = searchParams.get('redirect') || '/workspace';
+  const idleTimeoutNotice = searchParams.get('reason') === 'admin_idle_timeout';
 
   useEffect(() => {
     if (!authLoading && user) {
@@ -253,6 +254,12 @@ function LoginContent() {
           <h2 className="text-2xl font-black text-[var(--text-primary)] mb-1">Welcome back</h2>
           <p className="text-[var(--text-muted)] text-xs font-medium">Sign in to your intelligent coding workspace</p>
         </div>
+
+        {idleTimeoutNotice && !error && (
+          <div className="mb-5 p-3.5 bg-amber-500/10 border border-amber-500/35 text-amber-400 rounded-xl text-xs font-medium">
+            Your admin session was closed after 1 hour of inactivity. Please sign in again.
+          </div>
+        )}
 
         {error && (
           <div className="mb-5 p-3.5 bg-red-950/70 border border-red-500/40 text-red-200 rounded-xl text-xs backdrop-blur-md font-medium break-words overflow-hidden">

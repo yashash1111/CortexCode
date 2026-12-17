@@ -1,8 +1,9 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
+import { apiClient } from '@/lib/apiClient';
 import {
   LayoutDashboard,
   Users,
@@ -73,6 +74,9 @@ interface AdminShellProps {
   children: React.ReactNode;
 }
 
+const ADMIN_IDLE_TIMEOUT_MS = 60 * 60 * 1000; // 1 hour
+const ADMIN_LAST_ACTIVITY_KEY = 'cortexcode_admin_last_activity';
+
 export function AdminShell({
   adminMe,
   activeTab,
@@ -92,6 +96,78 @@ export function AdminShell({
 }: AdminShellProps) {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
+  const lastActivityRef = useRef<number>(Date.now());
+  const loggingOutRef = useRef(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    const now = Date.now();
+    const stored = Number(localStorage.getItem(ADMIN_LAST_ACTIVITY_KEY) || 0);
+    if (stored > 0 && now - stored >= ADMIN_IDLE_TIMEOUT_MS) {
+      // Already expired while tab was closed
+      loggingOutRef.current = true;
+      void (async () => {
+        await apiClient.post('/api/auth/logout').catch(() => {});
+        localStorage.removeItem('cortexcode_user');
+        localStorage.removeItem(ADMIN_LAST_ACTIVITY_KEY);
+        window.location.href = '/login?reason=admin_idle_timeout&redirect=/admin';
+      })();
+      return;
+    }
+
+    lastActivityRef.current = now;
+    localStorage.setItem(ADMIN_LAST_ACTIVITY_KEY, String(now));
+
+    let lastWrite = now;
+    const recordActivity = () => {
+      if (loggingOutRef.current) return;
+      const t = Date.now();
+      lastActivityRef.current = t;
+      if (t - lastWrite > 5000) {
+        lastWrite = t;
+        localStorage.setItem(ADMIN_LAST_ACTIVITY_KEY, String(t));
+      }
+    };
+
+    const checkIdle = async () => {
+      if (loggingOutRef.current) return;
+      const latest = Math.max(
+        lastActivityRef.current,
+        Number(localStorage.getItem(ADMIN_LAST_ACTIVITY_KEY) || 0)
+      );
+      if (Date.now() - latest >= ADMIN_IDLE_TIMEOUT_MS) {
+        loggingOutRef.current = true;
+        await apiClient.post('/api/auth/logout').catch(() => {});
+        localStorage.removeItem('cortexcode_user');
+        localStorage.removeItem(ADMIN_LAST_ACTIVITY_KEY);
+        window.location.href = '/login?reason=admin_idle_timeout&redirect=/admin';
+      }
+    };
+
+    const events: Array<keyof WindowEventMap> = [
+      'mousemove',
+      'mousedown',
+      'keydown',
+      'scroll',
+      'touchstart',
+      'click',
+    ];
+    events.forEach((ev) => window.addEventListener(ev, recordActivity, { passive: true }));
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void checkIdle();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    const interval = setInterval(() => void checkIdle(), 15_000);
+
+    return () => {
+      events.forEach((ev) => window.removeEventListener(ev, recordActivity));
+      document.removeEventListener('visibilitychange', onVisibility);
+      clearInterval(interval);
+    };
+  }, []);
 
   const visibleItems = NAV_ITEMS.filter((item) => !item.superOnly || adminMe.isMainSuperAdmin);
   const groups: Array<'Core' | 'Operations' | 'Governance'> = ['Core', 'Operations', 'Governance'];
