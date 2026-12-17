@@ -1,6 +1,6 @@
 import { Request, Response } from 'express';
 import { AuthService } from '../services/auth.service';
-import { EmailService } from '../../users/services/email.service';
+import prisma from '../../../config/prisma';
 import { NotificationService } from '../../notifications/services/notification.service';
 import { buildWelcomeEmail } from '../../notifications/services/emailTemplates';
 import { setAuthCookies, clearAuthCookies } from '../../../shared/utils/cookies';
@@ -151,13 +151,20 @@ export class AuthController {
   static async forgotPassword(req: Request, res: Response) {
     try {
       const data = forgotPasswordSchema.parse(req.body);
-      const user = await AuthService.getUserById(data.email);
+      const normalizedEmail = data.email.trim().toLowerCase();
+      const user = await prisma.user.findUnique({
+        where: { email: normalizedEmail },
+        select: { id: true, name: true, email: true },
+      });
 
-      const token = Math.random().toString(36).substring(2) + Math.random().toString(36).substring(2);
-      AuthService.resetTokens.set(token, data.email);
+      if (user) {
+        const token = Math.random().toString(36).substring(2) + Math.random().toString(36).substring(2);
+        AuthService.resetTokens.set(token, normalizedEmail);
 
-      // Dispatch reset email
-      EmailService.sendPasswordResetEmail(data.email, user?.name || 'Developer', token).catch(console.error);
+        // Dispatch reset email via unified Resend/SMTP dispatcher
+        const { EmailService } = await import('../../users/services/email.service');
+        EmailService.sendPasswordResetEmail(user.email, user.name || 'Developer', token).catch(console.error);
+      }
 
       // Generic response to prevent user enumeration
       return res.status(200).json({

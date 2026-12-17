@@ -1,61 +1,7 @@
-import nodemailer from 'nodemailer';
+import crypto from 'crypto';
+import { EmailDispatcherService } from '../../notifications/services/emailDispatcher.service';
 
 export class EmailService {
-  private static transporterInstance: any = null;
-
-  private static getTransporter() {
-    if (this.transporterInstance) {
-      return this.transporterInstance;
-    }
-
-    const gmailUser = process.env.GMAIL_USER;
-    const gmailPass = process.env.GMAIL_APP_PASSWORD;
-
-    if (gmailUser && gmailPass) {
-      // Create a highly optimized, pooled Gmail SMTP transporter for fast back-to-back delivery
-      this.transporterInstance = nodemailer.createTransport({
-        host: 'smtp.gmail.com',
-        port: 465,
-        secure: true,
-        pool: true,
-        maxConnections: 5,
-        maxMessages: 100,
-        rateLimit: 10,
-        connectionTimeout: 3000,
-        socketTimeout: 3000,
-        greetingTimeout: 3000,
-        auth: {
-          user: gmailUser,
-          pass: gmailPass
-        },
-        tls: {
-          rejectUnauthorized: false
-        }
-      });
-      return this.transporterInstance;
-    }
-
-    const host = process.env.SMTP_HOST;
-    const port = parseInt(process.env.SMTP_PORT || '587');
-    const user = process.env.SMTP_USER;
-    const pass = process.env.SMTP_PASS;
-
-    if (host && user && pass) {
-      this.transporterInstance = nodemailer.createTransport({
-        host,
-        port,
-        secure: port === 465,
-        pool: true,
-        connectionTimeout: 3000,
-        socketTimeout: 3000,
-        greetingTimeout: 3000,
-        auth: { user, pass }
-      });
-      return this.transporterInstance;
-    }
-
-    return null;
-  }
 
   private static getHTMLTemplate(title: string, bodyContent: string, actionUrl?: string, actionText?: string): string {
     return `
@@ -159,29 +105,18 @@ export class EmailService {
     }
 
     const recipient = to.trim().toLowerCase();
+    const text = html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
 
-    // Detach email dispatch to background macro-task so HTTP response is returned instantaneously (< 50ms)
     setImmediate(async () => {
-      const transporter = EmailService.getTransporter();
-      const senderEmail = process.env.GMAIL_USER || process.env.SMTP_FROM || 'noreply@cortexcode.ai';
-      
-      if (transporter) {
-        try {
-          await transporter.sendMail({
-            from: `"CortexCode AI" <${senderEmail}>`,
-            to: recipient,
-            subject,
-            html
-          });
-          console.log(`[EmailService] Real email successfully dispatched to ${recipient} for subject "${subject}"`);
-        } catch (err) {
-          console.error(`[EmailService] SMTP Dispatch failed for recipient ${recipient}:`, err);
-        }
-      } else {
-        console.log('========================================================');
-        console.log(`[EmailService] DISPATCHED TO USER EMAIL: ${recipient}`);
-        console.log(`Subject: ${subject}`);
-        console.log('========================================================');
+      const res = await EmailDispatcherService.sendEmail({
+        eventId: `email_${crypto.randomUUID()}`,
+        to: recipient,
+        subject,
+        html,
+        text,
+      });
+      if (!res.success) {
+        console.error(`[EmailService] Dispatch failed for ${recipient}: ${res.error}`);
       }
     });
   }
@@ -217,7 +152,8 @@ export class EmailService {
 
   public static async sendPasswordResetEmail(to: string, name: string, token: string) {
     const subject = 'Reset your CortexCode Password 🔑';
-    const resetUrl = `https://cortexcode-web.onrender.com/reset-password?token=${token}`;
+    const clientUrl = (process.env.CLIENT_URL || 'https://cortexcode-web.onrender.com').replace(/\/+$/, '');
+    const resetUrl = `${clientUrl}/reset-password?token=${token}`;
     const body = `
       <p>Hello ${name},</p>
       <p>We received a request to reset your password. Click the link below to configure a new password. This link is valid for 1 hour.</p>
