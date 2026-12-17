@@ -5,17 +5,51 @@ import prisma from '../../../config/prisma';
 import { getAIConfig, getProviderCredentials } from './aiConfig';
 import { AIQuotaService } from './aiQuotaService';
 import { redactSecrets } from './secretRedactor';
+import { buildImageSpecification, type ImageSpecification } from './imageSpec.service';
+import {
+  fetchImageBytesAsBase64,
+  retrieveRankedReferenceImages,
+  type ReferenceImageCandidate,
+} from './imageReference.service';
 
 export const GENERATED_IMAGES_DIR = path.resolve(process.cwd(), 'uploads/generated-images');
 
+export interface InputReferenceImage {
+  mimeType: string;
+  data: string;
+  role?: 'edit_base' | 'user_upload' | 'visual_reference';
+}
+
+export interface ImageVerificationResult {
+  status: 'verified' | 'partial' | 'unverified';
+  score: number | null;
+  missingElements: string[];
+  notes: string;
+  attempts: number;
+}
+
 export interface GeneratedImageResult {
   url: string;
+  dataUrl?: string;
   filename: string;
   mimeType: string;
   provider: string;
   model: string;
   caption?: string;
   prompt: string;
+  isGenerated: boolean;
+  needsClarification?: boolean;
+  clarificationQuestion?: string;
+  spec?: ImageSpecification;
+  references?: Array<{
+    imageUrl: string;
+    sourceUrl: string;
+    title: string;
+    provider: string;
+    role: string;
+    score?: number;
+  }>;
+  verification?: ImageVerificationResult;
   latencyMs: number;
 }
 
@@ -152,13 +186,22 @@ function persistImageBuffer(buffer: Buffer, mimeType: string): { filename: strin
 async function tryGeminiImage(
   apiKey: string,
   prompt: string,
-  timeoutMs: number
+  timeoutMs: number,
+  referenceImages: InputReferenceImage[] = []
 ): Promise<{ buffer: Buffer; mimeType: string; model: string; caption?: string }> {
   const models = ['gemini-3.1-flash-image-preview', 'gemini-2.5-flash-image', 'gemini-3-pro-image-preview'];
   const errors: string[] = [];
   let sawRateLimit = false;
   let sawAuth = false;
   let sawTimeout = false;
+
+  const requestParts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [
+    { text: prompt },
+    ...referenceImages
+      .filter((r) => r && r.mimeType && r.data)
+      .slice(0, 3)
+      .map((r) => ({ inlineData: { mimeType: r.mimeType, data: r.data } })),
+  ];
 
   for (const model of models) {
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
@@ -169,7 +212,7 @@ async function tryGeminiImage(
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            contents: [{ parts: [{ text: prompt }] }],
+            contents: [{ role: 'user', parts: requestParts }],
             generationConfig: { responseModalities: ['TEXT', 'IMAGE'] },
           }),
         },
@@ -343,135 +386,360 @@ function resolveImageProviderOrder(): Array<'gemini' | 'cloudflare'> {
   return cfg.fallbackEnabled ? [primary, secondary] : [primary];
 }
 
+async function verifyGeneratedImageWithVision(
+  buffer: Buffer,
+  mimeType: string,
+  spec: ImageSpecification
+): Promise<{ passed: boolean; score: number | null; missingElements: string[]; correctionHint: string | null; notes: string }> {
+  const geminiCreds = getProviderCredentials('gemini');
+  if (!geminiCreds.configured || !geminiCreds.apiKey) {
+    return {
+      passed: true,
+      score: null,
+      missingElements: [],
+      correctionHint: null,
+      notes: 'Vision verification skipped (Gemini API key unavailable).',
+    };
+  }
+
+  try {
+    const checkPrompt = `You are a strict image QA inspector. Compare the attached image against the user's requirements.
+User prompt: "${spec.originalPrompt}"
+Primary subject: "${spec.subject}"
+Required objects: ${spec.objects.length > 0 ? spec.objects.join(', ') : 'none specified'}
+Required colors: ${spec.colors.length > 0 ? spec.colors.join(', ') : 'none specified'}
+Mandatory constraints: ${spec.constraints.length > 0 ? spec.constraints.join('; ') : 'none specified'}
+
+Return ONLY valid JSON:
+{"passed":boolean,"score":number,"missingElements":string[],"correctionHint":string|null,"notes":string}`;
+
+    const resp = await fetchWithTimeout(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
+        geminiCreds.apiKey
+      )}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                { text: checkPrompt },
+                { inlineData: { mimeType, data: buffer.toString('base64') } },
+              ],
+            },
+          ],
+          generationConfig: { responseMimeType: 'application/json', temperature: 0.1 },
+        }),
+      },
+      10_000
+    );
+
+    if (!resp.ok) {
+      return {
+        passed: true,
+        score: null,
+        missingElements: [],
+        correctionHint: null,
+        notes: `Vision verification unavailable (HTTP ${resp.status}).`,
+      };
+    }
+
+    const json = (await resp.json()) as any;
+    const text = json?.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!text) {
+      return {
+        passed: true,
+        score: null,
+        missingElements: [],
+        correctionHint: null,
+        notes: 'Vision verification returned empty output.',
+      };
+    }
+
+    const parsed = JSON.parse(text) as {
+      passed?: boolean;
+      score?: number;
+      missingElements?: string[];
+      correctionHint?: string | null;
+      notes?: string;
+    };
+
+    const score = typeof parsed.score === 'number' ? Math.max(0, Math.min(100, Math.round(parsed.score))) : null;
+    const missingElements = Array.isArray(parsed.missingElements) ? parsed.missingElements.map(String).filter(Boolean) : [];
+    const passed = typeof parsed.passed === 'boolean' ? parsed.passed : missingElements.length === 0;
+
+    return {
+      passed,
+      score,
+      missingElements,
+      correctionHint: typeof parsed.correctionHint === 'string' && parsed.correctionHint.trim() ? parsed.correctionHint.trim() : null,
+      notes: typeof parsed.notes === 'string' && parsed.notes.trim() ? parsed.notes.trim() : passed ? 'Verified against prompt requirements.' : 'Some requested elements were missing.',
+    };
+  } catch {
+    return {
+      passed: true,
+      score: null,
+      missingElements: [],
+      correctionHint: null,
+      notes: 'Vision verification timed out or could not complete.',
+    };
+  }
+}
+
 export class ImageGenerationService {
   static async generateImage(params: {
     prompt: string;
     userId?: string;
     workspaceId?: string;
+    referenceImages?: InputReferenceImage[];
+    previousSpec?: Partial<ImageSpecification> | null;
+    excludeUrls?: string[];
   }): Promise<GeneratedImageResult> {
     const start = Date.now();
     await AIQuotaService.enforceUserFairUse(params.userId);
+
+    const userRefs = (params.referenceImages || []).filter((r) => r && r.mimeType && r.data);
 
     if (testOverride) {
       const out = await testOverride(params.prompt);
       const saved = persistImageBuffer(out.buffer, out.mimeType);
       return {
         url: saved.url,
+        dataUrl: `data:${saved.mimeType};base64,${out.buffer.toString('base64')}`,
         filename: saved.filename,
-        mimeType: out.mimeType,
+        mimeType: saved.mimeType,
         provider: out.provider,
         model: out.model,
         caption: out.caption,
         prompt: params.prompt,
+        isGenerated: true,
         latencyMs: Date.now() - start,
       };
+    }
+
+    const spec = await buildImageSpecification(params.prompt, {
+      hasReferenceImages: userRefs.length > 0,
+      previousSpec: params.previousSpec,
+    });
+
+    if (spec.needsClarification) {
+      return {
+        url: '',
+        filename: '',
+        mimeType: 'image/png',
+        provider: 'CortexCode Image Spec',
+        model: 'clarification',
+        prompt: params.prompt,
+        isGenerated: false,
+        needsClarification: true,
+        clarificationQuestion: spec.clarificationQuestion,
+        spec,
+        latencyMs: Date.now() - start,
+      };
+    }
+
+    // Explicit reference-image search (clearly distinct from AI generation)
+    if (spec.intent === 'reference_search') {
+      const candidates = await retrieveRankedReferenceImages(spec.searchQuery || spec.subject, {
+        excludeUrls: params.excludeUrls,
+        maxResults: 6,
+      });
+      for (const candidate of candidates) {
+        const fetched = await fetchImageBytesAsBase64(candidate.imageUrl);
+        if (fetched) {
+          return {
+            url: fetched.dataUrl,
+            dataUrl: fetched.dataUrl,
+            filename: 'reference-image.jpg',
+            mimeType: fetched.mimeType,
+            provider: candidate.provider,
+            model: 'Verified Reference Search',
+            caption: candidate.title,
+            prompt: params.prompt,
+            isGenerated: false,
+            spec,
+            references: [candidate],
+            latencyMs: Date.now() - start,
+          };
+        }
+      }
+      throw new ImageGenerationUnavailableError(
+        `No high-quality reference images found for "${spec.searchQuery || spec.subject}".`,
+        [],
+        404
+      );
+    }
+
+    // Real-world subject reference grounding (only when user didn't already upload edit images)
+    let retrievedRefs: ReferenceImageCandidate[] = [];
+    const combinedRefs: InputReferenceImage[] = [...userRefs];
+    if (userRefs.length === 0 && spec.needsRealWorldReference && spec.searchQuery) {
+      retrievedRefs = await retrieveRankedReferenceImages(spec.searchQuery, {
+        excludeUrls: params.excludeUrls,
+        maxResults: 2,
+      });
+      for (const ref of retrievedRefs.slice(0, 1)) {
+        const fetched = await fetchImageBytesAsBase64(ref.imageUrl);
+        if (fetched) {
+          combinedRefs.push({ mimeType: fetched.mimeType, data: fetched.data, role: 'visual_reference' });
+        }
+      }
     }
 
     const cfg = getAIConfig();
     const timeoutMs = Math.max(cfg.timeoutMs, 45_000);
     const providerOrder = resolveImageProviderOrder();
-    const errors: string[] = [];
-    const providerErrors: ImageProviderError[] = [];
 
-    for (const provider of providerOrder) {
-      if (provider === 'gemini') {
-        const geminiCreds = getProviderCredentials('gemini');
-        if (!geminiCreds.configured || !geminiCreds.apiKey) {
-          errors.push('Gemini: GEMINI_API_KEY not configured');
-          continue;
-        }
-        try {
-          const res = await tryGeminiImage(geminiCreds.apiKey, params.prompt, timeoutMs);
-          const saved = persistImageBuffer(res.buffer, res.mimeType);
-          await prisma.usageLog
-            .create({
-              data: {
-                userId: params.userId || null,
-                workspaceId: params.workspaceId || null,
-                provider: 'gemini',
-                model: res.model,
-                requestType: 'image_generation',
-                latencyMs: Date.now() - start,
-                inputTokens: Math.ceil(params.prompt.length / 4),
-                outputTokens: 0,
-                totalTokens: Math.ceil(params.prompt.length / 4),
-                estimatedCost: 0,
-                status: 'success',
-              },
-            })
-            .catch(() => {});
+    const runProviderOnce = async (compiledPrompt: string) => {
+      const errors: string[] = [];
+      const providerErrors: ImageProviderError[] = [];
 
-          return {
-            url: saved.url,
-            filename: saved.filename,
-            mimeType: res.mimeType,
-            provider: 'gemini',
-            model: res.model,
-            caption: res.caption,
-            prompt: params.prompt,
-            latencyMs: Date.now() - start,
-          };
-        } catch (err: any) {
-          if (err instanceof ImageProviderError) providerErrors.push(err);
-          errors.push(`Gemini: ${redactSecrets(err?.message || 'failed')}`);
+      for (const provider of providerOrder) {
+        if (provider === 'gemini') {
+          const geminiCreds = getProviderCredentials('gemini');
+          if (!geminiCreds.configured || !geminiCreds.apiKey) {
+            errors.push('Gemini: GEMINI_API_KEY not configured');
+            continue;
+          }
+          try {
+            const res = await tryGeminiImage(geminiCreds.apiKey, compiledPrompt, timeoutMs, combinedRefs);
+            return { ...res, provider: 'gemini' as const };
+          } catch (err: any) {
+            if (err instanceof ImageProviderError) providerErrors.push(err);
+            errors.push(`Gemini: ${redactSecrets(err?.message || 'failed')}`);
+          }
+        } else {
+          const cfCreds = getProviderCredentials('cloudflare');
+          if (!cfCreds.configured || !cfCreds.accountId || !cfCreds.apiKey) {
+            errors.push('Cloudflare: CLOUDFLARE_ACCOUNT_ID or CLOUDFLARE_API_TOKEN not configured');
+            continue;
+          }
+          try {
+            const res = await tryCloudflareImage(cfCreds.accountId, cfCreds.apiKey, compiledPrompt, timeoutMs);
+            return { ...res, provider: 'cloudflare' as const, caption: undefined };
+          } catch (err: any) {
+            if (err instanceof ImageProviderError) providerErrors.push(err);
+            errors.push(`Cloudflare: ${redactSecrets(err?.message || 'failed')}`);
+          }
         }
-      } else {
-        const cfCreds = getProviderCredentials('cloudflare');
-        if (!cfCreds.configured || !cfCreds.accountId || !cfCreds.apiKey) {
-          errors.push('Cloudflare: CLOUDFLARE_ACCOUNT_ID or CLOUDFLARE_API_TOKEN not configured');
-          continue;
-        }
-        try {
-          const res = await tryCloudflareImage(cfCreds.accountId, cfCreds.apiKey, params.prompt, timeoutMs);
-          const saved = persistImageBuffer(res.buffer, res.mimeType);
-          await prisma.usageLog
-            .create({
-              data: {
-                userId: params.userId || null,
-                workspaceId: params.workspaceId || null,
-                provider: 'cloudflare',
-                model: res.model,
-                requestType: 'image_generation',
-                latencyMs: Date.now() - start,
-                inputTokens: Math.ceil(params.prompt.length / 4),
-                outputTokens: 0,
-                totalTokens: Math.ceil(params.prompt.length / 4),
-                estimatedCost: 0,
-                status: 'success',
-              },
-            })
-            .catch(() => {});
+      }
 
-          return {
-            url: saved.url,
-            filename: saved.filename,
-            mimeType: res.mimeType,
-            provider: 'cloudflare',
-            model: res.model,
-            prompt: params.prompt,
-            latencyMs: Date.now() - start,
-          };
-        } catch (err: any) {
-          if (err instanceof ImageProviderError) providerErrors.push(err);
-          errors.push(`Cloudflare: ${redactSecrets(err?.message || 'failed')}`);
+      const joined = errors.join(' | ');
+      const isQuotaZero = joined.includes('limit: 0') || joined.includes('Quota exceeded');
+      const hasAuthErr = providerErrors.some((e) => e.isAuth);
+      const hasRateLimit = providerErrors.some((e) => e.isRateLimit);
+      const hasTimeout = providerErrors.some((e) => e.isTimeout);
+      const cfUnconfigured = joined.includes('CLOUDFLARE_ACCOUNT_ID or CLOUDFLARE_API_TOKEN not configured');
+
+      const friendly =
+        isQuotaZero && cfUnconfigured
+          ? 'Image generation is currently unavailable: the configured Gemini API key has image generation quota limit: 0, and Cloudflare Workers AI is not configured.'
+          : `Image generation failed across configured providers (${joined}).`;
+
+      const status = hasAuthErr ? 401 : isQuotaZero || hasRateLimit ? 429 : hasTimeout ? 504 : 503;
+      throw new ImageGenerationUnavailableError(friendly, errors, status);
+    };
+
+    let attempts = 1;
+    let genRes = await runProviderOnce(spec.compiledPrompt);
+    let qa = await verifyGeneratedImageWithVision(genRes.buffer, genRes.mimeType, spec);
+
+    // Controlled 1-retry correction if vision QA detects missing required elements
+    if (!qa.passed && qa.correctionHint) {
+      attempts = 2;
+      const correctedPrompt = `${spec.compiledPrompt} CRITICAL CORRECTION: ${qa.correctionHint}`;
+      try {
+        const retryRes = await runProviderOnce(correctedPrompt);
+        const retryQa = await verifyGeneratedImageWithVision(retryRes.buffer, retryRes.mimeType, spec);
+        if (retryQa.passed || (retryQa.score ?? 0) >= (qa.score ?? 0)) {
+          genRes = retryRes;
+          qa = retryQa;
         }
+      } catch {
+        // Keep first generated output and report partial verification transparently
       }
     }
 
-    const joined = errors.join(' | ');
-    const isQuotaZero = joined.includes('limit: 0') || joined.includes('Quota exceeded');
-    const hasAuthErr = providerErrors.some((e) => e.isAuth);
-    const hasRateLimit = providerErrors.some((e) => e.isRateLimit);
-    const hasTimeout = providerErrors.some((e) => e.isTimeout);
-    const cfUnconfigured = joined.includes('CLOUDFLARE_ACCOUNT_ID or CLOUDFLARE_API_TOKEN not configured');
+    const saved = persistImageBuffer(genRes.buffer, genRes.mimeType);
+    const verification: ImageVerificationResult = {
+      status: qa.score === null ? 'unverified' : qa.passed ? 'verified' : 'partial',
+      score: qa.score,
+      missingElements: qa.missingElements,
+      notes: qa.notes,
+      attempts,
+    };
 
-    const friendly =
-      isQuotaZero && cfUnconfigured
-        ? 'Image generation is currently unavailable: the configured Gemini API key is on Free Tier with image generation quota limit: 0, and Cloudflare Workers AI is not configured. Enable billing on your Gemini API key or add CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN in backend/.env.'
-        : `Image generation failed across configured providers (${joined}).`;
+    await prisma.usageLog
+      .create({
+        data: {
+          userId: params.userId || null,
+          workspaceId: params.workspaceId || null,
+          provider: genRes.provider,
+          model: genRes.model,
+          requestType: spec.intent === 'edit' ? 'image_edit' : 'image_generation',
+          latencyMs: Date.now() - start,
+          inputTokens: Math.ceil(spec.compiledPrompt.length / 4),
+          outputTokens: 0,
+          totalTokens: Math.ceil(spec.compiledPrompt.length / 4),
+          estimatedCost: 0,
+          status: 'success',
+          metadata: {
+            spec: {
+              intent: spec.intent,
+              subject: spec.subject,
+              colors: spec.colors,
+              constraints: spec.constraints,
+            },
+            references: retrievedRefs.map((r) => ({ title: r.title, provider: r.provider, sourceUrl: r.sourceUrl })),
+            verification,
+          } as any,
+        },
+      })
+      .catch(() => {});
 
-    const status = hasAuthErr ? 401 : isQuotaZero || hasRateLimit ? 429 : hasTimeout ? 504 : 503;
-    throw new ImageGenerationUnavailableError(friendly, errors, status);
+    return {
+      url: saved.url,
+      dataUrl: `data:${saved.mimeType};base64,${genRes.buffer.toString('base64')}`,
+      filename: saved.filename,
+      mimeType: saved.mimeType,
+      provider: genRes.provider,
+      model: genRes.model,
+      caption: genRes.caption,
+      prompt: params.prompt,
+      isGenerated: true,
+      spec,
+      references: retrievedRefs,
+      verification,
+      latencyMs: Date.now() - start,
+    };
+  }
+
+  static async recordFeedback(params: {
+    userId?: string;
+    prompt: string;
+    rating: 'up' | 'down';
+    notes?: string;
+    model?: string;
+  }) {
+    await prisma.usageLog
+      .create({
+        data: {
+          userId: params.userId || null,
+          provider: 'feedback',
+          model: params.model || 'image-ai',
+          requestType: 'image_feedback',
+          latencyMs: 0,
+          status: params.rating === 'up' ? 'success' : 'feedback_negative',
+          metadata: {
+            prompt: params.prompt,
+            rating: params.rating,
+            notes: params.notes || null,
+          } as any,
+        },
+      })
+      .catch(() => {});
   }
 
   static async searchImages(query: string, limit: number = 6): Promise<ImageSearchResultItem[]> {

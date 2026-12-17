@@ -666,14 +666,41 @@ function WorkspaceContent() {
           .map((a) => a.sourceUrl)
           .filter((u): u is string => Boolean(u));
 
-        const referenceImages = currentFiles
+        const attachedRefs = currentFiles
           .filter((f) => f.type === 'image' && typeof f.preview === 'string' && f.preview.startsWith('data:'))
           .map((f) => {
             const [meta, b64] = f.preview!.split(',');
             const mimeMatch = meta.match(/data:([^;]+);/);
-            return { mimeType: mimeMatch?.[1] || f.mimeType || 'image/png', data: b64 || '' };
+            return { mimeType: mimeMatch?.[1] || f.mimeType || 'image/png', data: b64 || '', role: 'user_upload' };
           })
           .filter((r) => Boolean(r.data));
+
+        // Multi-turn image edit support: if no new image is attached and user asks to edit/modify, attach the previous image
+        const isFollowUpEdit =
+          attachedRefs.length === 0 &&
+          /\b(edit|change|modify|replace|remove|delete|add|turn|make\s+(it|the)|swap|recolor|background|same\s+but|keep\s+the)\b/i.test(
+            userMsg.content
+          );
+
+        const lastImageAtt = isFollowUpEdit
+          ? [...messages]
+              .reverse()
+              .flatMap((m) => m.attachments || [])
+              .find((a) => a.type === 'image' && typeof a.preview === 'string' && a.preview.startsWith('data:'))
+          : undefined;
+
+        const referenceImages =
+          attachedRefs.length > 0
+            ? attachedRefs
+            : lastImageAtt?.preview
+            ? (() => {
+                const [meta, b64] = lastImageAtt.preview!.split(',');
+                const mimeMatch = meta.match(/data:([^;]+);/);
+                return b64
+                  ? [{ mimeType: mimeMatch?.[1] || lastImageAtt.mimeType || 'image/png', data: b64, role: 'edit_base' }]
+                  : [];
+              })()
+            : [];
 
         const imgRes = await fetch('/api/generate-image', {
           method: 'POST',
@@ -682,18 +709,50 @@ function WorkspaceContent() {
           body: JSON.stringify({ prompt: userMsg.content, excludeUrls, mode: activeMode, referenceImages }),
         });
         const imgJson = await imgRes.json().catch(() => ({}));
-        if (!imgRes.ok || !imgJson?.success || !imgJson?.data?.imageUrl) {
-          throw new Error(imgJson?.error?.message || 'No external images found.');
+        if (!imgRes.ok || !imgJson?.success) {
+          throw new Error(imgJson?.error?.message || 'Image generation failed.');
         }
 
-        const { imageUrl, mimeType, sourceUrl, title, provider, model } = imgJson.data as {
+        if (imgJson?.data?.needsClarification) {
+          setMessages(prev =>
+            prev.map(m =>
+              m.id === tempAiMsgId
+                ? {
+                    ...m,
+                    isThinking: false,
+                    isStreaming: false,
+                    content: imgJson.data.clarificationQuestion || 'Please describe the subject, style, and details you want in the image.',
+                  }
+                : m
+            )
+          );
+          return;
+        }
+
+        if (!imgJson?.data?.imageUrl) {
+          throw new Error('Image provider returned no image.');
+        }
+
+        const { imageUrl, mimeType, sourceUrl, title, provider, model, isGenerated, verification, references } = imgJson.data as {
           imageUrl: string;
           mimeType?: string;
           sourceUrl?: string;
           title?: string;
           provider: string;
           model: string;
+          isGenerated?: boolean;
+          verification?: { status?: string; notes?: string } | null;
+          references?: Array<{ title?: string; provider?: string; sourceUrl?: string }>;
         };
+
+        const qaNote =
+          isGenerated && verification?.status === 'partial' && verification?.notes
+            ? `\n\n_Quality check note: ${verification.notes}_`
+            : '';
+        const refNote =
+          Array.isArray(references) && references.length > 0
+            ? `\n\n_References: ${references.map((r) => r.title || r.provider).join(', ')}_`
+            : '';
 
         setMessages(prev =>
           prev.map(m =>
@@ -702,27 +761,31 @@ function WorkspaceContent() {
                   ...m,
                   isThinking: false,
                   isStreaming: false,
-                  content: `Found image for **"${userMsg.content}"**`,
+                  content: `${isGenerated ? 'Generated image' : 'Reference image'} for **"${userMsg.content}"**${qaNote}${refNote}`,
                   attachments: [
                     {
                       id: createId('img'),
                       type: 'image',
-                      name: title ? `${title.replace(/[^a-z0-9_-]/gi, '_').slice(0, 40)}.jpg` : 'cortexcode-image.jpg',
-                      mimeType: mimeType || 'image/jpeg',
+                      name: title ? `${title.replace(/[^a-z0-9_-]/gi, '_').slice(0, 40)}.png` : 'cortexcode-image.png',
+                      mimeType: mimeType || 'image/png',
                       preview: imageUrl,
                       fullUrl: imageUrl,
                       sourceUrl,
                       prompt: userMsg.content,
                       provider,
                       model,
-                      isGeneratedImage: false,
+                      isGeneratedImage: Boolean(isGenerated),
                     },
                   ],
                 }
               : m
           )
         );
-        pushNotification('image', 'External Image Found', `Fetched "${userMsg.content}" via ${provider}.`);
+        pushNotification(
+          'image',
+          isGenerated ? 'Image Generated' : 'Reference Image Found',
+          `${isGenerated ? 'Generated' : 'Fetched'} "${userMsg.content}" via ${provider}.`
+        );
       } catch (imgErr: unknown) {
         const ie = imgErr as { name?: string; message?: string };
         if (ie?.name !== 'AbortError') {

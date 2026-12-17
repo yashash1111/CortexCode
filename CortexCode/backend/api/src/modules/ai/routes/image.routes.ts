@@ -35,6 +35,9 @@ router.post('/generate', authenticate, async (req: Request, res: Response) => {
       prompt,
       userId: req.user?.userId,
       workspaceId: req.body?.workspaceId,
+      referenceImages: Array.isArray(req.body?.referenceImages) ? req.body.referenceImages : undefined,
+      previousSpec: req.body?.previousSpec || null,
+      excludeUrls: Array.isArray(req.body?.excludeUrls) ? req.body.excludeUrls : undefined,
     });
     return res.json({ success: true, data: result });
   } catch (err: any) {
@@ -43,6 +46,26 @@ router.post('/generate', authenticate, async (req: Request, res: Response) => {
       success: false,
       error: { message: redactSecrets(err?.message || 'Image generation failed.') },
     });
+  }
+});
+
+router.post('/feedback', authenticate, async (req: Request, res: Response) => {
+  try {
+    const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
+    const rating = req.body?.rating === 'down' ? 'down' : 'up';
+    if (!prompt) {
+      return res.status(400).json({ success: false, error: { message: 'Prompt is required.' } });
+    }
+    await ImageGenerationService.recordFeedback({
+      userId: req.user?.userId,
+      prompt,
+      rating,
+      notes: typeof req.body?.notes === 'string' ? req.body.notes.slice(0, 500) : undefined,
+      model: typeof req.body?.model === 'string' ? req.body.model : undefined,
+    });
+    return res.json({ success: true });
+  } catch {
+    return res.status(500).json({ success: false, error: { message: 'Failed to record image feedback.' } });
   }
 });
 
