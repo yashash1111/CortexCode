@@ -150,9 +150,7 @@ async function notifyMainAdminInfraEvent(params: {
   detail?: string;
 }) {
   try {
-    const alertEmails = Array.from(
-      new Set(['yashashyash1@gmail.com', MAIN_SUPER_ADMIN_EMAIL.toLowerCase()])
-    );
+    const alertEmails = [MAIN_SUPER_ADMIN_EMAIL.toLowerCase()];
     const admins = await prisma.user.findMany({
       where: { email: { in: alertEmails } },
       select: { id: true, email: true, name: true },
