@@ -1,0 +1,291 @@
+'use client';
+
+import React from 'react';
+import Link from 'next/link';
+import {
+  Activity,
+  Server,
+  Sparkles,
+  AlertTriangle,
+  FileCode2,
+  ShieldAlert,
+  LogOut,
+  CheckCircle2,
+  XCircle,
+} from 'lucide-react';
+import type { MonitoringData } from './types';
+
+export function LiveSessionsSection({
+  onlineUsers,
+  activeSessions,
+  onRevokeUserSessions,
+}: {
+  onlineUsers: any[];
+  activeSessions: any[];
+  onRevokeUserSessions: (userId: string) => Promise<void>;
+}) {
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      <div className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] overflow-hidden">
+        <div className="px-4 py-3 border-b border-[var(--border-default)] flex items-center justify-between">
+          <h3 className="text-sm font-semibold text-[var(--text-primary)] flex items-center gap-2">
+            <Activity className="w-4 h-4 text-emerald-500" />
+            Online Users ({onlineUsers.length})
+          </h3>
+          <span className="text-[11px] text-[var(--text-muted)]">2-minute heartbeat window</span>
+        </div>
+        <div className="divide-y divide-[var(--border-default)] max-h-96 overflow-y-auto">
+          {onlineUsers.length === 0 ? (
+            <div className="py-10 text-center text-xs text-[var(--text-muted)]">
+              No active user heartbeats in the last 2 minutes.
+            </div>
+          ) : (
+            onlineUsers.map((u) => (
+              <div key={u.id} className="p-3.5 flex items-center justify-between gap-3 text-xs">
+                <div className="min-w-0">
+                  <div className="font-semibold text-[var(--text-primary)] truncate">{u.user?.name || u.user?.email}</div>
+                  <div className="text-[11px] text-[var(--text-muted)] truncate">
+                    {u.user?.email} · {u.currentPath || '/'}
+                  </div>
+                </div>
+                <span className="text-[10px] text-emerald-500 font-semibold shrink-0">
+                  {new Date(u.lastHeartbeatAt).toLocaleTimeString()}
+                </span>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+
+      <div className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] overflow-hidden">
+        <div className="px-4 py-3 border-b border-[var(--border-default)] flex items-center justify-between">
+          <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+            Active JWT Refresh Sessions ({activeSessions.length})
+          </h3>
+          <span className="text-[11px] text-[var(--text-muted)]">Non-revoked tokens</span>
+        </div>
+        <div className="divide-y divide-[var(--border-default)] max-h-96 overflow-y-auto">
+          {activeSessions.length === 0 ? (
+            <div className="py-10 text-center text-xs text-[var(--text-muted)]">No active sessions found.</div>
+          ) : (
+            activeSessions.map((s) => (
+              <div key={s.id} className="p-3.5 flex items-center justify-between gap-3 text-xs">
+                <div className="min-w-0">
+                  <div className="font-semibold text-[var(--text-primary)] truncate">{s.user?.email || s.userId}</div>
+                  <div className="text-[11px] text-[var(--text-muted)]">
+                    Issued {new Date(s.createdAt).toLocaleDateString()} · Expires{' '}
+                    {new Date(s.expiresAt).toLocaleDateString()}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onRevokeUserSessions(s.userId)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-500/30 text-rose-500 text-[11px] font-semibold hover:bg-rose-500/10 cursor-pointer shrink-0"
+                >
+                  <LogOut className="w-3 h-3" /> Revoke
+                </button>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function MonitoringAndAiSection({ data, loading }: { data: MonitoringData | null; loading: boolean }) {
+  if (loading && !data) {
+    return (
+      <div className="space-y-4 animate-pulse">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {Array.from({ length: 3 }).map((_, i) => (
+            <div key={i} className="h-24 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)]" />
+          ))}
+        </div>
+        <div className="h-64 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)]" />
+      </div>
+    );
+  }
+
+  if (!data) {
+    return (
+      <div className="p-8 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] text-center text-xs text-[var(--text-muted)]">
+        Monitoring telemetry unavailable.
+      </div>
+    );
+  }
+
+  const providers = Object.entries(data.health?.providersConfigured || {});
+
+  return (
+    <div className="space-y-5">
+      {/* Infrastructure Health Cards */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        {[
+          { label: 'PostgreSQL (Neon)', status: data.health.database },
+          { label: 'Redis Queue', status: data.health.redis },
+          { label: 'AI Gateway / Worker', status: data.health.aiService },
+        ].map((svc) => {
+          const ok = svc.status === 'healthy';
+          return (
+            <div key={svc.label} className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] flex items-center justify-between">
+              <div>
+                <div className="text-xs text-[var(--text-muted)]">{svc.label}</div>
+                <div className="text-base font-bold text-[var(--text-primary)] capitalize mt-0.5">{svc.status}</div>
+              </div>
+              {ok ? <CheckCircle2 className="w-6 h-6 text-emerald-500" /> : <XCircle className="w-6 h-6 text-rose-500" />}
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Configured Providers */}
+      <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] flex items-center justify-between gap-4 flex-wrap">
+        <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
+          <Sparkles className="w-4 h-4 text-[#2563EB]" />
+          Server-Side AI Provider Keys
+        </div>
+        <div className="flex items-center gap-2 flex-wrap">
+          {providers.map(([name, configured]) => (
+            <span
+              key={name}
+              className={`px-2.5 py-1 rounded-full text-[11px] font-semibold uppercase border ${
+                configured
+                  ? 'bg-emerald-500/10 text-emerald-500 border-emerald-500/30'
+                  : 'bg-[var(--bg-secondary)] text-[var(--text-muted)] border-[var(--border-default)]'
+              }`}
+            >
+              {name}: {configured ? 'Configured' : 'Not Configured'}
+            </span>
+          ))}
+          <Link href="/admin/ai-providers" className="text-xs font-semibold text-[#2563EB] hover:underline ml-2">
+            Manage Providers &rarr;
+          </Link>
+        </div>
+      </div>
+
+      {/* AI Model Usage Table */}
+      <div className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] overflow-hidden">
+        <div className="px-4 py-3 border-b border-[var(--border-default)] flex items-center justify-between">
+          <h3 className="text-sm font-semibold text-[var(--text-primary)] flex items-center gap-2">
+            <Server className="w-4 h-4 text-[#2563EB]" />
+            AI Model Usage &amp; Latency (All-Time UsageLog)
+          </h3>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-[var(--bg-secondary)] text-[11px] text-[var(--text-muted)] border-b border-[var(--border-default)]">
+              <tr>
+                <th className="py-2.5 px-4 font-semibold">Provider</th>
+                <th className="py-2.5 px-4 font-semibold">Model</th>
+                <th className="py-2.5 px-4 font-semibold text-right">Requests</th>
+                <th className="py-2.5 px-4 font-semibold text-right">Tokens</th>
+                <th className="py-2.5 px-4 font-semibold text-right">Avg Latency</th>
+                <th className="py-2.5 px-4 font-semibold text-right">Errors</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--border-default)]">
+              {data.aiModelStats.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="py-8 text-center text-[var(--text-muted)]">
+                    No AI requests logged yet.
+                  </td>
+                </tr>
+              ) : (
+                data.aiModelStats.map((m) => (
+                  <tr key={`${m.provider}-${m.model}`}>
+                    <td className="py-2.5 px-4 uppercase font-semibold">{m.provider}</td>
+                    <td className="py-2.5 px-4 font-mono text-[11px]">{m.model}</td>
+                    <td className="py-2.5 px-4 text-right font-semibold">{m.requests.toLocaleString()}</td>
+                    <td className="py-2.5 px-4 text-right">{m.tokens.toLocaleString()}</td>
+                    <td className="py-2.5 px-4 text-right">{m.avgLatencyMs}ms</td>
+                    <td className={`py-2.5 px-4 text-right font-semibold ${m.errors > 0 ? 'text-rose-500' : 'text-[var(--text-muted)]'}`}>
+                      {m.errors}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Background Jobs & Security Failures */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
+              <FileCode2 className="w-4 h-4 text-[#2563EB]" />
+              Background Ingestion Jobs
+            </h3>
+            <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
+              {data.ingestionCounts.map((c) => (
+                <span key={c.status} className="px-2 py-0.5 rounded bg-[var(--bg-secondary)]">
+                  {c.status}: <strong>{c._count.id}</strong>
+                </span>
+              ))}
+            </div>
+          </div>
+          <div className="space-y-1.5 max-h-64 overflow-y-auto text-xs">
+            {data.recentIngestionJobs.length === 0 ? (
+              <div className="py-6 text-center text-[var(--text-muted)]">No background ingestion jobs recorded.</div>
+            ) : (
+              data.recentIngestionJobs.map((j) => (
+                <div key={j.id} className="p-2.5 rounded-xl bg-[var(--bg-secondary)] flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-medium truncate">
+                      {j.moduleType.toUpperCase()} · {j.status} ({j.progress}%)
+                    </div>
+                    {j.error && <div className="text-[10px] text-rose-500 truncate">{j.error}</div>}
+                  </div>
+                  <span className="text-[10px] text-[var(--text-muted)] shrink-0">
+                    {new Date(j.createdAt).toLocaleDateString()}
+                  </span>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+
+        <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] space-y-3">
+          <h3 className="text-sm font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
+            <ShieldAlert className="w-4 h-4 text-rose-500" />
+            Recent Provider &amp; Auth Failures
+          </h3>
+          <div className="space-y-1.5 max-h-64 overflow-y-auto text-xs">
+            {data.providerEvents.length === 0 && data.failedAuthEvents.length === 0 ? (
+              <div className="py-6 text-center text-[var(--text-muted)]">No provider or auth failures recorded.</div>
+            ) : (
+              <>
+                {data.providerEvents.map((ev) => (
+                  <div key={ev.id} className="p-2.5 rounded-xl bg-[var(--bg-secondary)] flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-medium flex items-center gap-1.5">
+                        <AlertTriangle className="w-3 h-3 text-amber-500 shrink-0" />
+                        <span className="truncate">{ev.provider} · {ev.status}</span>
+                      </div>
+                      {ev.errorMessage && <div className="text-[10px] text-rose-500 truncate">{ev.errorMessage}</div>}
+                    </div>
+                    <span className="text-[10px] text-[var(--text-muted)] shrink-0">
+                      {new Date(ev.createdAt).toLocaleTimeString()}
+                    </span>
+                  </div>
+                ))}
+                {data.failedAuthEvents.map((ev) => (
+                  <div key={ev.id} className="p-2.5 rounded-xl bg-[var(--bg-secondary)] flex items-center justify-between gap-2">
+                    <div className="truncate">
+                      <span className="font-medium text-rose-500">{ev.type}</span> · {ev.user?.email || ev.ipAddress || 'Unknown'}
+                    </div>
+                    <span className="text-[10px] text-[var(--text-muted)] shrink-0">
+                      {new Date(ev.timestamp).toLocaleTimeString()}
+                    </span>
+                  </div>
+                ))}
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -68,8 +68,10 @@ export class AdminControlController {
     try {
       const data = await AdminDashboardService.listUsers({
         search: req.query.search ? String(req.query.search) : undefined,
-        tier: (req.query.tier as 'all' | 'free' | 'pro') || 'all',
+        tier: (req.query.tier as 'all' | 'free' | 'pro' | 'pro_monthly' | 'pro_yearly') || 'all',
         status: (req.query.status as 'all' | 'active' | 'suspended') || 'all',
+        sortBy: (req.query.sortBy as 'createdAt' | 'lastLoginAt' | 'name' | 'email') || 'createdAt',
+        sortOrder: (req.query.sortOrder as 'asc' | 'desc') || 'desc',
         page: req.query.page ? Number(req.query.page) : 1,
         limit: req.query.limit ? Number(req.query.limit) : 20,
       });
@@ -127,9 +129,18 @@ export class AdminControlController {
     }
   }
 
-  static async getSubscriptions(_req: Request, res: Response) {
+  static async getSubscriptions(req: Request, res: Response) {
     try {
-      const data = await AdminDashboardService.getSubscriptionsAndPayments();
+      const data = await AdminDashboardService.getSubscriptionsAndPayments({
+        range: (req.query.range ? String(req.query.range) : 'all') as OverviewDateRange,
+        from: req.query.from ? String(req.query.from) : undefined,
+        to: req.query.to ? String(req.query.to) : undefined,
+        status: req.query.status ? String(req.query.status) : 'all',
+        mode: (req.query.mode as 'all' | 'live' | 'test') || 'all',
+        search: req.query.search ? String(req.query.search) : undefined,
+        page: req.query.page ? Number(req.query.page) : 1,
+        limit: req.query.limit ? Number(req.query.limit) : 25,
+      });
       return res.json({ success: true, data });
     } catch {
       return res.status(500).json({ success: false, error: { message: 'Failed to load subscriptions.' } });
@@ -149,7 +160,8 @@ export class AdminControlController {
     try {
       const page = req.query.page ? Number(req.query.page) : 1;
       const limit = req.query.limit ? Number(req.query.limit) : 30;
-      const data = await AdminDashboardService.listAuditLogs(page, limit);
+      const action = req.query.action ? String(req.query.action) : undefined;
+      const data = await AdminDashboardService.listAuditLogs(page, limit, action);
       return res.json({ success: true, data });
     } catch {
       return res.status(500).json({ success: false, error: { message: 'Failed to load audit logs.' } });
