@@ -40,6 +40,7 @@ import {
 } from 'lucide-react';
 import { apiClient } from '@/lib/apiClient';
 import { useToast } from '@/providers/ToastProvider';
+import { UserAvatar, resolveAvatarUrl } from '@/components/UserAvatar';
 import { ActivityHeatmap } from './ActivityHeatmap';
 import {
   fetchComprehensiveActivity,
@@ -584,8 +585,9 @@ export function ProfilePageContent() {
             </div>
             <div className="overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-secondary)]">
               <img
-                src={profile.avatarUrl}
-                alt={profile.name || 'Profile photo'}
+                src={resolveAvatarUrl(profile.avatarUrl) || ''}
+                alt=""
+                aria-label={profile.name || 'Profile photo'}
                 className="max-h-[60vh] w-full object-contain"
               />
             </div>
@@ -734,18 +736,14 @@ export function ProfilePageContent() {
             <div className="flex flex-col gap-4 sm:flex-row sm:items-end">
               {/* Avatar */}
               <div className="relative h-24 w-24 shrink-0 overflow-hidden rounded-2xl border-4 border-[var(--bg-card)] bg-[var(--bg-secondary)] shadow-md">
-                {profile.avatarUrl ? (
-                  <img
-                    src={profile.avatarUrl}
-                    alt={profile.name || 'User avatar'}
-                    onClick={() => setShowAvatarViewer(true)}
-                    className="h-full w-full object-cover cursor-pointer"
-                  />
-                ) : (
-                  <div className="flex h-full w-full items-center justify-center bg-[var(--btn-primary-bg)] text-3xl font-bold text-[var(--btn-primary-text)] select-none">
-                    {firstLetter}
-                  </div>
-                )}
+                <UserAvatar
+                  avatarUrl={profile.avatarUrl}
+                  name={profile.name}
+                  email={profile.email}
+                  onClick={() => (profile.avatarUrl ? setShowAvatarViewer(true) : fileInputRef.current?.click())}
+                  className="h-full w-full rounded-none"
+                  textClassName="text-3xl"
+                />
                 <button
                   type="button"
                   onClick={() => (profile.avatarUrl ? setShowAvatarViewer(true) : fileInputRef.current?.click())}

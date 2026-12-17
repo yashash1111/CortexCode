@@ -366,11 +366,7 @@ export default function Composer({
           onPaste={handlePaste}
           rows={1}
           aria-label="Message CortexCode"
-          placeholder={
-            attachedFiles.length > 0
-              ? `Ask about ${attachedFiles.length === 1 ? attachedFiles[0].name : `${attachedFiles.length} attachments`}...`
-              : MODE_PLACEHOLDERS[activeMode]
-          }
+          placeholder="Ask CortexCode..."
           className="w-full px-4 pt-3.5 pb-2 bg-transparent border-0 text-sm font-normal text-[var(--text-primary)] placeholder-[var(--input-placeholder)] focus:outline-none resize-none overflow-y-auto max-h-48 font-sans"
         />
 

@@ -223,7 +223,7 @@ export default function CommandPalette({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleInputKeyDown}
-            placeholder="Search conversations, tools, or modules..."
+            placeholder="Ask CortexCode..."
             className={`w-full bg-transparent text-sm font-medium outline-none ${
               isLight
                 ? 'text-slate-900 placeholder-slate-400'

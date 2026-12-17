@@ -1004,7 +1004,7 @@ export default function MultiAgentView() {
                     void processFiles(files);
                   }
                 }}
-                placeholder={`Ask ${selectedAgent.name}...`}
+                placeholder="Ask CortexCode..."
                 aria-label={`Prompt for ${selectedAgent.name}`}
                 className="w-full px-4 pt-3.5 pb-1.5 bg-transparent border-0 text-sm text-[var(--text-primary)] placeholder-[var(--input-placeholder)] outline-none resize-none overflow-y-auto max-h-44 font-sans"
               />

@@ -163,7 +163,7 @@ export default function ChatPage({ params }: { params: Promise<{ repositoryId: s
             type="text"
             value={input}
             onChange={e => setInput(e.target.value)}
-            placeholder="Ask CortexCode AI anything…"
+            placeholder="Ask CortexCode..."
             className="flex-1 bg-[var(--input-bg)] border border-[var(--input-border)] rounded-2xl pl-5 pr-4 py-3.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--input-placeholder)] focus:outline-none focus:border-[var(--focus-ring)] transition-colors"
           />
           <button

@@ -187,7 +187,7 @@ export default function Sidebar({
                 type="text"
                 value={searchQuery}
                 onChange={(e) => onSearchChange(autoCapitalizeSentences(e.target.value))}
-                placeholder="Search conversations..."
+                placeholder="Ask CortexCode..."
                 className="w-full px-3 py-2 pl-8 pr-7 bg-[var(--input-bg)] border border-[var(--border-default)] rounded-xl text-xs text-[var(--text-primary)] placeholder-[var(--input-placeholder)] focus:outline-none focus:border-[var(--accent-primary)] transition-colors"
               />
               <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
@@ -305,20 +305,21 @@ export default function Sidebar({
                 {!isCollapsed && <span>Profile</span>}
               </Link>
 
-              <button
-                type="button"
-                onClick={() => {
-                  onOpenSettings();
-                  if (isMobileOpen) onMobileClose();
-                }}
+              <Link
+                href="/settings"
+                onClick={() => { if (isMobileOpen) onMobileClose(); }}
                 title="Settings"
-                className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--sidebar-item-hover)] transition-colors cursor-pointer ${
+                className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs font-medium transition-colors ${
                   isCollapsed ? 'justify-center' : ''
+                } ${
+                  pathname?.startsWith('/settings')
+                    ? 'bg-gradient-to-r from-violet-600/25 to-indigo-600/15 border border-[var(--accent-border)] text-[var(--text-primary)] font-semibold shadow-sm'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--sidebar-item-hover)] border border-transparent'
                 }`}
               >
-                <Settings size={15} className="text-[var(--text-muted)] shrink-0" />
+                <Settings size={15} className={pathname?.startsWith('/settings') ? 'text-[var(--accent-primary)] shrink-0' : 'text-[var(--text-muted)] shrink-0'} />
                 {!isCollapsed && <span>Settings</span>}
-              </button>
+              </Link>
             </div>
 
             {/* Grouped Conversations History List */}
@@ -453,14 +454,15 @@ export default function Sidebar({
         {/* Bottom User Profile & Settings Drawer Trigger */}
         <div className="p-3 border-t border-[var(--sidebar-border)] bg-[var(--bg-secondary)]/60 shrink-0">
           <div className="flex items-center justify-between gap-2">
-            <button
-              onClick={onOpenSettings}
+            <Link
+              href="/profile"
+              onClick={() => { if (isMobileOpen) onMobileClose(); }}
               className={`flex items-center gap-2.5 p-1.5 rounded-xl hover:bg-[var(--sidebar-item-hover)] transition-all text-left group min-w-0 cursor-pointer ${
                 isCollapsed ? 'justify-center w-full' : 'flex-1'
               }`}
             >
-              <div className="w-9 h-9 rounded-full bg-gradient-to-tr from-violet-600 to-indigo-600 flex items-center justify-center font-bold text-xs text-white shadow-md shrink-0">
-                {userName.charAt(0).toUpperCase()}
+              <div className="w-9 h-9 rounded-full bg-[var(--btn-primary-bg)] flex items-center justify-center font-bold text-xs text-[var(--btn-primary-text)] shadow-sm shrink-0">
+                {(userName || userEmail || 'U').trim().charAt(0).toUpperCase()}
               </div>
               {!isCollapsed && (
                 <div className="min-w-0 flex-1">
@@ -468,17 +470,18 @@ export default function Sidebar({
                   <div className="text-[11px] text-[var(--text-muted)] truncate">{userEmail}</div>
                 </div>
               )}
-            </button>
+            </Link>
 
             {!isCollapsed && (
               <div className="flex items-center gap-0.5">
-                <button
-                  onClick={onOpenSettings}
-                  className="p-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--sidebar-item-hover)] rounded-lg transition-colors cursor-pointer"
+                <Link
+                  href="/settings"
+                  onClick={() => { if (isMobileOpen) onMobileClose(); }}
+                  className="p-1.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--sidebar-item-hover)] rounded-lg transition-colors"
                   title="Settings"
                 >
                   <Settings size={15} />
-                </button>
+                </Link>
                 <button
                   onClick={onLogout}
                   className="p-1.5 text-[var(--status-error)] hover:bg-[var(--status-error-bg)] rounded-lg transition-colors cursor-pointer"

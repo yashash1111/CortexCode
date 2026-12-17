@@ -21,6 +21,7 @@ import SubscriptionBadge from '@/components/SubscriptionBadge';
 import { ThemeSwitcher } from '@/components/ThemeSwitcher';
 import NotificationBell from '@/components/NotificationBell';
 import UserAvatarDropdown from '@/components/UserAvatarDropdown';
+import { UserAvatar } from '@/components/UserAvatar';
 
 export function DashboardShell({
   title,
@@ -156,13 +157,14 @@ export function DashboardShell({
                 <Link
                   href="/profile"
                   title={`${user.name || 'Account'} (${user.email})`}
-                  className="w-9 h-9 rounded-full overflow-hidden bg-[var(--btn-primary-bg)] flex items-center justify-center text-xs font-bold text-[var(--btn-primary-text)]"
                 >
-                  {user.avatarUrl ? (
-                    <img src={user.avatarUrl} alt={user.name || 'Avatar'} className="w-full h-full object-cover" />
-                  ) : (
-                    firstLetter
-                  )}
+                  <UserAvatar
+                    avatarUrl={user.avatarUrl}
+                    name={user.name}
+                    email={user.email}
+                    className="w-9 h-9 rounded-full"
+                    textClassName="text-xs"
+                  />
                 </Link>
                 <Link
                   href="/logout"
@@ -176,13 +178,13 @@ export function DashboardShell({
             ) : (
               <div className="rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] p-2.5 space-y-2.5">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-8 h-8 rounded-full overflow-hidden bg-[var(--btn-primary-bg)] flex items-center justify-center text-xs font-bold text-[var(--btn-primary-text)] shrink-0">
-                    {user.avatarUrl ? (
-                      <img src={user.avatarUrl} alt={user.name || 'Avatar'} className="w-full h-full object-cover" />
-                    ) : (
-                      firstLetter
-                    )}
-                  </div>
+                  <UserAvatar
+                    avatarUrl={user.avatarUrl}
+                    name={user.name}
+                    email={user.email}
+                    className="w-8 h-8 rounded-full"
+                    textClassName="text-xs"
+                  />
                   <div className="min-w-0 flex-1">
                     <div className="text-xs font-semibold text-[var(--text-primary)] truncate">
                       {user.name || 'CortexCode User'}

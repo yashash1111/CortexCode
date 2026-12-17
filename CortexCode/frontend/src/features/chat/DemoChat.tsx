@@ -1086,7 +1086,7 @@ export default function DemoChat({ onClose }: DemoChatProps) {
                 onChange={e => setInput(e.target.value)}
                 onKeyDown={handleKeyDown}
                 rows={2}
-                placeholder={`Ask CortexCode AI in [${MODES.find(m => m.id === activeMode)?.label}] mode... (Enter to send, Shift+Enter for new line)`}
+                placeholder="Ask CortexCode..."
                 className="w-full bg-transparent border-0 text-sm text-white placeholder-zinc-500 outline-none resize-none px-2.5 pt-2 font-sans"
                 disabled={loading}
               />

@@ -16,6 +16,7 @@ import {
 import { useAuth } from '@/providers/AuthProvider';
 import { useTheme, type ThemeMode } from '@/providers/ThemeProvider';
 import SubscriptionBadge from '@/components/SubscriptionBadge';
+import { UserAvatar } from '@/components/UserAvatar';
 import SignOutModal from '@/components/SignOutModal';
 
 interface MenuItem {
@@ -124,17 +125,13 @@ export default function UserAvatarDropdown({
             : 'pl-1.5 pr-2.5 py-1 bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border-[var(--border-default)] text-[var(--text-primary)] shadow-sm'
         }`}
       >
-        {user.avatarUrl ? (
-          <img
-            src={user.avatarUrl}
-            alt={user.name}
-            className="w-7 h-7 rounded-full object-cover border border-[#38BDF8]/40"
-          />
-        ) : (
-          <div className="w-7 h-7 rounded-full bg-gradient-to-br from-[#2563EB] to-[#38BDF8] flex items-center justify-center text-xs font-bold text-white shadow-sm">
-            {initial}
-          </div>
-        )}
+        <UserAvatar
+          avatarUrl={user.avatarUrl}
+          name={user.name}
+          email={user.email}
+          className="w-7 h-7 rounded-full border border-[var(--border-default)]"
+          textClassName="text-xs"
+        />
         <span className="hidden sm:inline text-xs font-semibold max-w-[120px] truncate">
           {user.name}
         </span>
@@ -157,17 +154,13 @@ export default function UserAvatarDropdown({
       >
         {/* User Identity Header */}
         <div className="p-3.5 border-b border-[var(--border-default)] flex items-center gap-3">
-          {user.avatarUrl ? (
-            <img
-              src={user.avatarUrl}
-              alt={user.name}
-              className="w-10 h-10 rounded-xl object-cover border border-[#38BDF8]/40 shrink-0"
-            />
-          ) : (
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#2563EB] to-[#38BDF8] flex items-center justify-center text-sm font-bold text-white shrink-0 shadow-sm">
-              {initial}
-            </div>
-          )}
+          <UserAvatar
+            avatarUrl={user.avatarUrl}
+            name={user.name}
+            email={user.email}
+            className="w-10 h-10 rounded-xl border border-[var(--border-default)]"
+            textClassName="text-sm"
+          />
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
               <span className="text-sm font-bold text-[var(--text-primary)] truncate">{user.name}</span>

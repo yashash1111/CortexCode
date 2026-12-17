@@ -84,13 +84,7 @@ export function InterviewComposer({
           }}
           disabled={isCompleted || awaitingNext}
           rows={2}
-          placeholder={
-            isCompleted
-              ? 'This interview has ended. View your final evaluation report.'
-              : awaitingNext
-                ? 'Evaluation complete. Click Next Question above to continue.'
-                : 'Type your answer... (Enter to submit, Shift+Enter for new line)'
-          }
+          placeholder="Ask CortexCode..."
           className="w-full px-2 py-1.5 bg-transparent text-sm text-[var(--text-primary)] placeholder-[var(--input-placeholder)] outline-none resize-none"
         />
 
