@@ -3,6 +3,7 @@ import type { Prisma } from '@prisma/client';
 import prisma from '../../../config/prisma';
 import { EmailDispatcherService, getEmailProviderConfig } from './emailDispatcher.service';
 import { FirebaseAdminService, getFirebaseAdminStatus } from './firebaseAdmin.service';
+import { emitRealtimeEvent } from '../../realtime/socket.service';
 
 export type NotificationCategory =
   | 'auth'
@@ -155,6 +156,30 @@ export class NotificationService {
 
       // Mirror to Firestore user-scoped inbox asynchronously
       void FirebaseAdminService.syncNotificationToFirestore(user.id, notification);
+
+      // Broadcast real-time Socket.IO event to admin dashboard and user room
+      const rtType =
+        input.category === 'billing'
+          ? 'payment'
+          : input.category === 'ai'
+            ? 'ai_usage'
+            : input.category === 'docs'
+              ? 'file_upload'
+              : 'notification';
+      emitRealtimeEvent({
+        eventId,
+        type: rtType,
+        userId: user.id,
+        title: input.title,
+        summary: input.content,
+        data: {
+          notificationId: notification.id,
+          category: input.category,
+          type: input.type,
+          userEmail: user.email,
+          userName: user.name,
+        },
+      });
     }
 
     // Dispatch email with retry queue

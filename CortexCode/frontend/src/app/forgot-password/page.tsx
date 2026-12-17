@@ -2,38 +2,104 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import axios from 'axios';
-import { ArrowLeft, KeyRound, CheckCircle2, RefreshCw, Send } from 'lucide-react';
+import { ArrowLeft, KeyRound, CheckCircle2, RefreshCw, Send, Lock, Loader2 } from 'lucide-react';
 import BackgroundVideo from '@/components/BackgroundVideo';
+import { SixDigitOtpInput } from '@/features/admin/SixDigitOtpInput';
+import { useToast } from '@/providers/ToastProvider';
+
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
 
 export default function ForgotPasswordPage() {
+  const router = useRouter();
+  const toast = useToast();
+
   const [email, setEmail] = useState('');
   const [submitted, setSubmitted] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
+  const [otpCode, setOtpCode] = useState('');
+  const [otpVerified, setOtpVerified] = useState(false);
+  const [newPassword, setNewPassword] = useState('');
+  const [resetting, setResetting] = useState(false);
+  const [resetSuccess, setResetSuccess] = useState(false);
+
+  const requestResetOtp = async () => {
+    try {
+      await axios.post(`${API_BASE}/api/auth/forgot-password`, { email });
+      toast.showSuccess('Reset Code Sent', `Check ${email} for your 6-digit OTP.`);
+      return { ok: true, cooldownSeconds: 60 };
+    } catch (err: any) {
+      const msg = err?.response?.data?.error?.message || 'Failed to send reset code.';
+      toast.showError('Request Failed', msg);
+      return { ok: false, error: msg };
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
     setError('');
+    setOtpCode('');
+    setOtpVerified(false);
 
     try {
-      await axios.post(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001'}/api/auth/forgot-password`, {
-        email
-      });
+      await axios.post(`${API_BASE}/api/auth/forgot-password`, { email });
       setSubmitted(true);
-    } catch (err: unknown) {
+      toast.showSuccess('Reset Instructions Sent', `Check ${email} for your 6-digit OTP or reset link.`);
+    } catch (err: any) {
       setSubmitted(true);
     } finally {
       setLoading(false);
     }
   };
 
+  const handleAutoVerifyOtp = async (code: string) => {
+    try {
+      await axios.post(`${API_BASE}/api/auth/verify-reset-otp`, { email, otp: code });
+      setOtpVerified(true);
+      toast.showSuccess('OTP Verified', 'Enter your new password below.');
+      return { ok: true, message: 'Code verified. Set your new password below.' };
+    } catch (err: any) {
+      setOtpVerified(false);
+      const msg = err?.response?.data?.error?.message || 'Invalid or expired 6-digit OTP.';
+      toast.showError('Invalid OTP', msg);
+      return { ok: false, message: msg };
+    }
+  };
+
+  const handleResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (newPassword.length < 6) {
+      setError('Password must be at least 6 characters.');
+      return;
+    }
+    setResetting(true);
+    setError('');
+    try {
+      await axios.post(`${API_BASE}/api/auth/reset-password`, {
+        email,
+        otp: otpCode,
+        password: newPassword,
+      });
+      setResetSuccess(true);
+      toast.showSuccess('Password Reset', 'Redirecting you to login...');
+      setTimeout(() => router.push('/login'), 1500);
+    } catch (err: any) {
+      const msg = err?.response?.data?.error?.message || 'Failed to reset password.';
+      setError(msg);
+      toast.showError('Reset Failed', msg);
+    } finally {
+      setResetting(false);
+    }
+  };
+
   return (
-    <div className="min-h-screen flex flex-col items-center justify-center relative p-6 text-white font-sans">
+    <div className="min-h-screen flex flex-col items-center justify-center relative p-6 text-[var(--text-primary)] font-sans">
       <BackgroundVideo variant="home" />
 
-      {/* Floating Header Back Link */}
       <div className="absolute top-6 left-6 right-6 z-20 flex items-center justify-between animate-nav-enter">
         <Link
           href="/login"
@@ -42,66 +108,110 @@ export default function ForgotPasswordPage() {
           <ArrowLeft size={14} /> Back to Login
         </Link>
       </div>
-      
-      {/* Interactive Glass Card */}
-      <div className="w-full max-w-md bg-[#0F172A]/90 backdrop-blur-2xl border border-[var(--border-default)] rounded-3xl p-8 shadow-[var(--shadow-lg)] z-10 animate-auth-card">
-        
-        {/* Security Vault Icon Header */}
-        <div className="text-center mb-8">
-          <div className="relative w-16 h-16 mx-auto mb-4 flex items-center justify-center">
-            <div className="w-full h-full rounded-2xl bg-zinc-900 border border-white/15 shadow-[0_0_30px_rgba(255,255,255,0.05)] flex items-center justify-center">
-              <KeyRound size={26} className="text-blue-400" />
+
+      <div className="w-full max-w-md bg-[var(--bg-card)]/95 backdrop-blur-2xl border border-[var(--border-default)] rounded-3xl p-8 shadow-[var(--shadow-lg)] z-10 animate-auth-card">
+        <div className="text-center mb-7">
+          <div className="relative w-14 h-14 mx-auto mb-4 flex items-center justify-center">
+            <div className="w-full h-full rounded-2xl bg-[var(--bg-secondary)] border border-[var(--border-default)] flex items-center justify-center">
+              <KeyRound size={24} className="text-sky-400" />
             </div>
           </div>
-          
-          <div className="text-xs font-bold uppercase tracking-wider text-blue-400 mb-1">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-sky-400 mb-1">
             Account Security
           </div>
-          <h1 className="text-2xl font-black mb-1 text-white">Password Recovery</h1>
-          <p className="text-zinc-400 text-xs font-medium">Verify your email address to receive a secure reset link</p>
+          <h1 className="text-2xl font-black mb-1 text-[var(--text-primary)]">Password Recovery</h1>
+          <p className="text-[var(--text-muted)] text-xs font-medium">
+            {submitted
+              ? `Enter the 6-digit code sent to ${email}`
+              : 'Enter your email address to receive a 6-digit verification code'}
+          </p>
         </div>
 
         {error && (
-          <div className="mb-4 p-3.5 bg-red-950/60 border border-red-500/40 text-red-200 rounded-xl text-xs backdrop-blur-md">
+          <div className="mb-4 p-3.5 bg-rose-500/10 border border-rose-500/30 text-rose-400 rounded-xl text-xs">
             {error}
           </div>
         )}
 
-        {submitted ? (
-          <div className="text-center space-y-5 animate-fade-in-up">
-            <div className="p-5 bg-emerald-950/40 border border-emerald-500/30 text-emerald-300 rounded-2xl text-xs backdrop-blur-md font-medium leading-relaxed shadow-lg">
-              <CheckCircle2 size={28} className="mx-auto mb-2 text-emerald-400" />
-              Password reset link dispatched to <strong className="text-white block mt-1">{email}</strong>
-              <div className="text-[11px] text-zinc-400 mt-2">
-                Check your Inbox & Spam folders. The reset link is active for 60 minutes.
-              </div>
+        {resetSuccess ? (
+          <div className="text-center space-y-4">
+            <div className="p-5 bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 rounded-2xl text-xs font-medium">
+              <CheckCircle2 size={28} className="mx-auto mb-2" />
+              Your password has been updated. Redirecting to login...
             </div>
+            <Link
+              href="/login"
+              className="block w-full py-3 bg-[#2563EB] hover:bg-[#1D4ED8] rounded-xl text-xs font-bold text-white text-center"
+            >
+              Go to Login
+            </Link>
+          </div>
+        ) : submitted ? (
+          <div className="space-y-5 animate-fade-in-up">
+            <SixDigitOtpInput
+              value={otpCode}
+              onChange={(code) => {
+                setOtpCode(code);
+                if (code.length < 6) setOtpVerified(false);
+              }}
+              onRequestOtp={requestResetOtp}
+              onComplete={handleAutoVerifyOtp}
+              label="6-Digit Verification OTP (auto-verifies on 6th digit)"
+            />
 
-            <div className="flex flex-col gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setSubmitted(false);
-                }}
-                className="w-full py-3 bg-white/10 hover:bg-white/15 border border-white/10 rounded-xl text-xs font-bold transition-all text-white flex items-center justify-center gap-2"
-              >
-                <RefreshCw size={14} /> Send Again / Change Email
-              </button>
-              
-              <Link href="/login" className="w-full py-3 bg-blue-600/20 hover:bg-blue-600/30 border border-blue-500/30 rounded-xl text-xs font-bold transition-all text-blue-300 text-center">
-                Return to Login
-              </Link>
-            </div>
+            {otpVerified && (
+              <form onSubmit={handleResetPassword} className="space-y-4 pt-2 border-t border-[var(--border-default)]">
+                <div>
+                  <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
+                    New Password
+                  </label>
+                  <div className="relative">
+                    <Lock size={14} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
+                    <input
+                      type="password"
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      minLength={6}
+                      required
+                      placeholder="At least 6 characters"
+                      className="w-full pl-9 pr-4 py-3 bg-[var(--bg-secondary)] border border-[var(--border-default)] rounded-xl text-sm text-[var(--text-primary)] placeholder-[var(--input-placeholder)] outline-none focus:border-[#2563EB]"
+                    />
+                  </div>
+                </div>
+                <button
+                  type="submit"
+                  disabled={resetting || newPassword.length < 6}
+                  className="w-full py-3 bg-[#2563EB] hover:bg-[#1D4ED8] text-white rounded-xl font-bold text-xs flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+                >
+                  {resetting ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
+                  {resetting ? 'Updating Password...' : 'Set New Password'}
+                </button>
+              </form>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                setSubmitted(false);
+                setOtpCode('');
+                setOtpVerified(false);
+              }}
+              className="w-full py-2.5 bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] rounded-xl text-xs font-semibold text-[var(--text-secondary)] flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <RefreshCw size={13} /> Change Email Address
+            </button>
           </div>
         ) : (
           <form onSubmit={handleSubmit} className="space-y-5">
             <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-zinc-300 mb-1.5">Registered Email</label>
+              <label className="block text-xs font-bold uppercase tracking-wider text-[var(--text-secondary)] mb-1.5">
+                Registered Email
+              </label>
               <input
                 type="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                className="w-full px-4 py-3.5 bg-black/60 border border-white/10 rounded-xl focus:ring-2 focus:ring-blue-500/50 focus:border-blue-400 text-white placeholder-zinc-500 backdrop-blur-md outline-none transition-all text-sm"
+                className="w-full px-4 py-3.5 bg-[var(--bg-secondary)] border border-[var(--border-default)] rounded-xl focus:ring-2 focus:ring-[#2563EB]/40 focus:border-[#2563EB] text-[var(--text-primary)] placeholder-[var(--input-placeholder)] outline-none transition-all text-sm"
                 placeholder="you@example.com"
                 required
               />
@@ -110,9 +220,9 @@ export default function ForgotPasswordPage() {
             <button
               type="submit"
               disabled={loading}
-              className="w-full py-3.5 bg-blue-600 hover:bg-blue-500 text-white rounded-xl font-bold text-sm transition-all duration-300 shadow-[0_0_25px_rgba(37,99,235,0.3)] transform hover:scale-[1.01] active:scale-[0.99] disabled:opacity-50 flex items-center justify-center gap-2"
+              className="w-full py-3.5 bg-[#2563EB] hover:bg-[#1D4ED8] text-white rounded-xl font-bold text-sm transition-all disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer"
             >
-              {loading ? 'Dispatched Token...' : 'Dispatch Reset Link'} <Send size={15} />
+              {loading ? 'Sending Code...' : 'Send 6-Digit Code'} <Send size={15} />
             </button>
           </form>
         )}

@@ -5,7 +5,9 @@ import Link from 'next/link';
 import { ShieldAlert, AlertCircle, Loader2, CheckCircle2 } from 'lucide-react';
 import { ProtectedRoute } from '@/features/auth/ProtectedRoute';
 import { useAuth } from '@/providers/AuthProvider';
+import { useToast } from '@/providers/ToastProvider';
 import { apiClient } from '@/lib/apiClient';
+import { getRealtimeSocket, isDuplicateRealtimeEvent, type RealtimeAdminEvent } from '@/lib/socketClient';
 import { AdminShell } from '@/features/admin/AdminShell';
 import { OverviewSection } from '@/features/admin/OverviewSection';
 import { UsersSection } from '@/features/admin/UsersSection';
@@ -23,6 +25,7 @@ import type {
 
 function AdminControlCenterInner() {
   const { user, loading: authLoading } = useAuth();
+  const toast = useToast();
   const [tab, setTab] = useState<AdminTab>('overview');
   const [adminMe, setAdminMe] = useState<AdminMe | null>(null);
   const [accessState, setAccessState] = useState<'loading' | 'authorized' | 'forbidden' | 'backend_offline'>('loading');
@@ -220,11 +223,27 @@ function AdminControlCenterInner() {
 
   useEffect(() => {
     if (accessState !== 'authorized') return;
+
+    const socket = getRealtimeSocket();
+    const handleAdminEvent = (evt: RealtimeAdminEvent) => {
+      if (isDuplicateRealtimeEvent(evt?.eventId)) return;
+      void loadTabData();
+      if (evt?.title) {
+        toast.showInfo(evt.title, evt.summary);
+      }
+    };
+
+    socket?.on('admin:event', handleAdminEvent);
+
     const timer = setInterval(() => {
       void loadTabData();
     }, 30_000);
-    return () => clearInterval(timer);
-  }, [accessState, loadTabData]);
+
+    return () => {
+      socket?.off('admin:event', handleAdminEvent);
+      clearInterval(timer);
+    };
+  }, [accessState, loadTabData, toast]);
 
   const handleRefresh = async () => {
     if (refreshing) return;

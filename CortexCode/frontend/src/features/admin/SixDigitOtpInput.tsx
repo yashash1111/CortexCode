@@ -1,12 +1,13 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Mail, Loader2, Clock, CheckCircle2, AlertCircle } from 'lucide-react';
 
 interface SixDigitOtpInputProps {
   value: string;
   onChange: (code: string) => void;
   onRequestOtp: () => Promise<{ ok: boolean; expiresAt?: string; cooldownSeconds?: number; error?: string }>;
+  onComplete?: (code: string) => Promise<{ ok: boolean; message?: string } | void> | void;
   disabled?: boolean;
   label?: string;
 }
@@ -15,22 +16,27 @@ export function SixDigitOtpInput({
   value,
   onChange,
   onRequestOtp,
+  onComplete,
   disabled = false,
   label = '6-Digit Email OTP',
 }: SixDigitOtpInputProps) {
   const [digits, setDigits] = useState<string[]>(['', '', '', '', '', '']);
   const [sending, setSending] = useState(false);
+  const [verifying, setVerifying] = useState(false);
+  const [verifyState, setVerifyState] = useState<'idle' | 'verifying' | 'success' | 'error'>('idle');
   const [cooldown, setCooldown] = useState(0);
   const [expiresAtMs, setExpiresAtMs] = useState<number | null>(null);
   const [remainingSec, setRemainingSec] = useState(0);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [hasSentOnce, setHasSentOnce] = useState(false);
   const inputsRef = useRef<Array<HTMLInputElement | null>>([]);
+  const lastVerifiedCodeRef = useRef<string | null>(null);
 
-  // Sync external reset (e.g. after form submit)
   useEffect(() => {
     if (value === '') {
       setDigits(['', '', '', '', '', '']);
+      lastVerifiedCodeRef.current = null;
+      setVerifyState('idle');
     }
   }, [value]);
 
@@ -54,9 +60,51 @@ export function SixDigitOtpInput({
     return () => clearInterval(t);
   }, [expiresAtMs]);
 
+  const triggerAutoVerify = useCallback(
+    async (code: string) => {
+      if (!onComplete || code.length !== 6 || verifying || disabled) return;
+      if (lastVerifiedCodeRef.current === code) return;
+
+      lastVerifiedCodeRef.current = code;
+      setVerifying(true);
+      setVerifyState('verifying');
+      setFeedback(null);
+
+      try {
+        const res = await onComplete(code);
+        if (res && typeof res === 'object' && 'ok' in res) {
+          if (res.ok) {
+            setVerifyState('success');
+            setFeedback({ type: 'success', text: res.message || 'OTP verified successfully.' });
+          } else {
+            setVerifyState('error');
+            setFeedback({ type: 'error', text: res.message || 'Invalid or expired OTP. Please try again.' });
+            lastVerifiedCodeRef.current = null;
+          }
+        } else {
+          setVerifyState('idle');
+        }
+      } catch {
+        setVerifyState('error');
+        setFeedback({ type: 'error', text: 'OTP verification failed. Please retry.' });
+        lastVerifiedCodeRef.current = null;
+      } finally {
+        setVerifying(false);
+      }
+    },
+    [onComplete, verifying, disabled]
+  );
+
   const commitDigits = (next: string[]) => {
     setDigits(next);
-    onChange(next.join(''));
+    const joined = next.join('');
+    onChange(joined);
+    if (joined.length < 6) {
+      lastVerifiedCodeRef.current = null;
+      if (verifyState !== 'idle') setVerifyState('idle');
+    } else if (/^\d{6}$/.test(joined)) {
+      void triggerAutoVerify(joined);
+    }
   };
 
   const handleDigitChange = (index: number, raw: string) => {
@@ -69,7 +117,6 @@ export function SixDigitOtpInput({
     }
 
     if (cleaned.length > 1) {
-      // Handle paste/autofill
       const next = [...digits];
       for (let i = 0; i < 6 - index && i < cleaned.length; i++) {
         next[index + i] = cleaned[i];
@@ -112,12 +159,12 @@ export function SixDigitOtpInput({
 
   const handleSendOrResend = async () => {
     if (sending || cooldown > 0 || disabled) return;
-    // Immediately clear all six old OTP input fields and reset state
     setDigits(['', '', '', '', '', '']);
     onChange('');
+    lastVerifiedCodeRef.current = null;
+    setVerifyState('idle');
     setFeedback(null);
     setSending(true);
-
     try {
       const res = await onRequestOtp();
       if (res.ok) {
@@ -128,7 +175,7 @@ export function SixDigitOtpInput({
           type: 'success',
           text: hasSentOnce
             ? 'New 6-digit OTP sent. Previous code has been invalidated.'
-            : '6-digit OTP sent to your Super Admin email.',
+            : '6-digit OTP sent to your email.',
         });
         setTimeout(() => inputsRef.current[0]?.focus(), 40);
       } else {
@@ -178,18 +225,31 @@ export function SixDigitOtpInput({
             inputMode="numeric"
             autoComplete="one-time-code"
             maxLength={1}
-            disabled={disabled}
+            disabled={disabled || verifying || verifyState === 'success'}
             value={d}
             onChange={(e) => handleDigitChange(idx, e.target.value)}
             onKeyDown={(e) => handleKeyDown(idx, e)}
             onPaste={handlePaste}
             aria-label={`OTP digit ${idx + 1}`}
-            className="h-11 w-full text-center text-sm font-mono font-bold rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] text-[var(--text-primary)] focus:outline-none focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/25 transition-all"
+            className={`h-11 w-full text-center text-sm font-mono font-bold rounded-xl bg-[var(--bg-secondary)] border text-[var(--text-primary)] focus:outline-none focus:ring-2 transition-all ${
+              verifyState === 'error'
+                ? 'border-rose-500/60 focus:border-rose-500 focus:ring-rose-500/20'
+                : verifyState === 'success'
+                  ? 'border-emerald-500/60 focus:border-emerald-500 focus:ring-emerald-500/20'
+                  : 'border-[var(--border-default)] focus:border-[#2563EB] focus:ring-[#2563EB]/25'
+            }`}
           />
         ))}
       </div>
 
-      {feedback && (
+      {verifyState === 'verifying' && (
+        <div className="flex items-center gap-1.5 text-[11px] px-2.5 py-1.5 rounded-lg border bg-sky-500/10 border-sky-500/25 text-sky-400">
+          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+          <span>Verifying 6-digit code automatically...</span>
+        </div>
+      )}
+
+      {feedback && verifyState !== 'verifying' && (
         <div
           className={`flex items-center gap-1.5 text-[11px] px-2.5 py-1.5 rounded-lg border ${
             feedback.type === 'success'

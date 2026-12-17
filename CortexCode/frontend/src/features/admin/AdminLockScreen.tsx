@@ -38,28 +38,41 @@ export function AdminLockScreen({ adminEmail, lockedAt, onUnlocked }: AdminLockS
     }
   };
 
-  const handleUnlock = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!password || otpCode.length !== 6) {
-      setError('Enter your password and the 6-digit email OTP.');
-      return;
+  const verifyAndUnlock = async (codeToUse: string): Promise<{ ok: boolean; message?: string }> => {
+    if (!password) {
+      const msg = 'Enter your Super Admin password first.';
+      setError(msg);
+      return { ok: false, message: msg };
+    }
+    if (codeToUse.length !== 6) {
+      const msg = 'Enter the 6-digit email OTP.';
+      setError(msg);
+      return { ok: false, message: msg };
     }
     setUnlocking(true);
     setError(null);
     try {
       await apiClient.post(
         '/api/admin/control/session/unlock',
-        { password, otpCode },
+        { password, otpCode: codeToUse },
         { timeout: 25000 }
       );
       setPassword('');
       setOtpCode('');
       onUnlocked();
+      return { ok: true, message: 'Admin session unlocked.' };
     } catch (err: any) {
-      setError(err?.response?.data?.error?.message || 'Invalid password or OTP.');
+      const msg = err?.response?.data?.error?.message || 'Invalid password or OTP.';
+      setError(msg);
+      return { ok: false, message: msg };
     } finally {
       setUnlocking(false);
     }
+  };
+
+  const handleUnlock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await verifyAndUnlock(otpCode);
   };
 
   return (
@@ -113,13 +126,14 @@ export function AdminLockScreen({ adminEmail, lockedAt, onUnlocked }: AdminLockS
             value={otpCode}
             onChange={setOtpCode}
             onRequestOtp={handleRequestUnlockOtp}
-            label="Fresh 6-Digit Unlock OTP"
+            onComplete={verifyAndUnlock}
+            label="Fresh 6-Digit Unlock OTP (auto-verifies on 6th digit)"
           />
 
           <button
             type="submit"
             disabled={unlocking || !password || otpCode.length !== 6}
-            className="w-full py-3 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold shadow-lg shadow-[#2563EB]/25 transition-all cursor-pointer disabled:opacity-50 inline-flex items-center justify-center gap-2"
+            className="w-full py-2.5 rounded-xl bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-[var(--text-primary)] text-xs font-semibold transition-all cursor-pointer disabled:opacity-50 inline-flex items-center justify-center gap-2"
           >
             {unlocking ? (
               <>
@@ -127,7 +141,7 @@ export function AdminLockScreen({ adminEmail, lockedAt, onUnlocked }: AdminLockS
               </>
             ) : (
               <>
-                <Unlock className="w-4 h-4" /> Unlock Admin Session
+                <Unlock className="w-4 h-4" /> Unlock Manually
               </>
             )}
           </button>

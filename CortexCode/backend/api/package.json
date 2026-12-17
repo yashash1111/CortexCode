@@ -30,6 +30,7 @@
     "nodemailer": "^9.0.5",
     "pdf-parse": "^1.1.1",
     "razorpay": "^2.9.8",
+    "socket.io": "^4.8.4",
     "uuid": "^14.0.1",
     "zod": "^3.22.4"
   },

@@ -128,8 +128,19 @@ function getSmtpTransporter(): { transporter: nodemailer.Transporter; provider: 
 }
 
 export class EmailDispatcherService {
+  private static readonly MAX_RETRIES = 3;
+
+  private static isRetryableHttp(status: number): boolean {
+    return status === 429 || status >= 500;
+  }
+
+  private static async sleep(ms: number): Promise<void> {
+    await new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
   /**
-   * Dispatches an email using EITHER Resend HTTP API OR Nodemailer SMTP (never both for the same eventId).
+   * Dispatches an email using EITHER Resend HTTP API OR Nodemailer SMTP (never both for the same eventId),
+   * with automatic retries on transient failures and structured server-side logging.
    */
   static async sendEmail(input: EmailDispatchInput): Promise<EmailDispatchResult> {
     const cfg = getEmailProviderConfig();
@@ -151,22 +162,62 @@ export class EmailDispatcherService {
     const useResendApi = cfg.resendApiConfigured && cfg.preferredTransport !== 'smtp';
 
     if (useResendApi) {
-      const apiRes = await this.sendViaResendApi(input, cfg.from, cfg.resendApiKey);
-      if (apiRes.success) return apiRes;
+      let lastResult: EmailDispatchResult = {
+        success: false,
+        provider: 'resend_api',
+        error: 'Resend API request failed',
+      };
 
-      // If Resend API rejects due to unverified sender/domain restriction, fall back to custom/Gmail SMTP if configured
+      for (let attempt = 1; attempt <= this.MAX_RETRIES; attempt++) {
+        const res = await this.sendViaResendApi(input, cfg.from, cfg.resendApiKey, attempt);
+        lastResult = res;
+        if (res.success) return res;
+
+        const isDomainSandboxBlock =
+          res.error?.includes('You can only send testing emails to your own email address') ||
+          res.error?.includes('domain is not verified');
+        if (isDomainSandboxBlock) {
+          console.warn(
+            `[EmailDispatcher] Resend sandbox sender (${cfg.from}) rejected recipient ${input.to}: ${res.error}`
+          );
+          break;
+        }
+
+        if (attempt < this.MAX_RETRIES) {
+          const backoffMs = 400 * Math.pow(2, attempt - 1);
+          console.warn(
+            `[EmailDispatcher] Retrying Resend API (attempt ${attempt + 1}/${this.MAX_RETRIES}) for ${input.to} in ${backoffMs}ms`
+          );
+          await this.sleep(backoffMs);
+        }
+      }
+
+      // If Resend API rejects (e.g. unverified sender or network outage), fall back to custom/Gmail SMTP if configured
       if (cfg.customSmtpConfigured || cfg.gmailSmtpConfigured) {
         const fallbackSmtp = getSmtpTransporter();
         if (fallbackSmtp && fallbackSmtp.provider === 'smtp') {
+          console.info(`[EmailDispatcher] Falling back to ${fallbackSmtp.provider} for ${input.to}`);
           return this.sendViaSmtp(input, cfg.from, fallbackSmtp.transporter, 'smtp');
         }
       }
-      return apiRes;
+      return lastResult;
     }
 
     const smtp = getSmtpTransporter();
     if (smtp) {
-      return this.sendViaSmtp(input, cfg.from, smtp.transporter, smtp.provider);
+      let lastSmtpResult: EmailDispatchResult = {
+        success: false,
+        provider: smtp.provider,
+        error: 'SMTP delivery failed',
+      };
+      for (let attempt = 1; attempt <= this.MAX_RETRIES; attempt++) {
+        lastSmtpResult = await this.sendViaSmtp(input, cfg.from, smtp.transporter, smtp.provider);
+        if (lastSmtpResult.success) return lastSmtpResult;
+        if (attempt < this.MAX_RETRIES) {
+          await this.sleep(400 * Math.pow(2, attempt - 1));
+        }
+      }
+      return lastSmtpResult;
     }
 
     await prisma.notificationDeliveryLog.upsert({
@@ -198,7 +249,8 @@ export class EmailDispatcherService {
   private static async sendViaResendApi(
     input: EmailDispatchInput,
     from: string,
-    apiKey: string
+    apiKey: string,
+    attempt: number = 1
   ): Promise<EmailDispatchResult> {
     try {
       const body: Record<string, unknown> = {
@@ -231,14 +283,17 @@ export class EmailDispatcherService {
       if (!res.ok || !data.id) {
         const errMsg = data.message || `Resend API returned HTTP ${res.status}`;
         await this.recordAttempt(input, 'resend_api', 'failed', undefined, errMsg);
+        console.error(`[EmailDispatcher] Resend API failed (attempt ${attempt}) to=${input.to}: ${errMsg}`);
         return { success: false, provider: 'resend_api', error: errMsg };
       }
 
       await this.recordAttempt(input, 'resend_api', 'sent', data.id);
+      console.info(`[EmailDispatcher] Sent via resend_api id=${data.id} to=${input.to}`);
       return { success: true, provider: 'resend_api', providerMessageId: data.id };
     } catch (err: any) {
       const errMsg = err?.message || 'Resend API request failed';
       await this.recordAttempt(input, 'resend_api', 'failed', undefined, errMsg);
+      console.error(`[EmailDispatcher] Resend API exception (attempt ${attempt}) to=${input.to}: ${errMsg}`);
       return { success: false, provider: 'resend_api', error: errMsg };
     }
   }
