@@ -197,9 +197,12 @@ export class AdminControlController {
     }
   }
 
-  static async getMonitoring(_req: Request, res: Response) {
+  static async getMonitoring(req: Request, res: Response) {
     try {
-      const data = await AdminDashboardService.getPlatformMonitoring();
+      const range = (req.query.range ? String(req.query.range) : 'all') as OverviewDateRange;
+      const from = req.query.from ? String(req.query.from) : undefined;
+      const to = req.query.to ? String(req.query.to) : undefined;
+      const data = await AdminDashboardService.getPlatformMonitoring({ range, from, to });
       return res.json({ success: true, data });
     } catch {
       return res.status(500).json({ success: false, error: { message: 'Failed to load monitoring data.' } });

@@ -1,6 +1,6 @@
 import { Request, Response } from 'express';
 import { ConversationService } from '../services/conversation.service';
-import { AIGateway, GatewayMessage } from '../../ai/services/aiGateway';
+import { AIGateway, GatewayMessage, persistUsageLog } from '../../ai/services/aiGateway';
 import { AIService } from '../../ai/services/aiService';
 import { normalizeChatMode } from '../../ai/services/modePrompts';
 import { redactSecrets } from '../../ai/services/secretRedactor';
@@ -109,14 +109,23 @@ export class ConversationController {
   static async streamMessage(req: Request, res: Response) {
     const requestId = `req-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     let clientDisconnected = false;
-    req.on('close', () => {
-      clientDisconnected = true;
+    let onDisconnectResolve: (() => void) | null = null;
+    const disconnectPromise = new Promise<'disconnected'>((resolve) => {
+      onDisconnectResolve = () => resolve('disconnected');
+    });
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        clientDisconnected = true;
+        onDisconnectResolve?.();
+      }
     });
 
     try {
       const userId = req.user!.userId;
       const { id } = req.params;
-      const { content, attachments, mode = 'chat', model } = req.body;
+      const { content, attachments, mode = 'chat', model, provider, feature, requestId: clientRequestId } = req.body;
+      const resolvedRequestId =
+        typeof clientRequestId === 'string' && clientRequestId.trim() ? clientRequestId.trim() : requestId;
 
       if (!content || typeof content !== 'string' || !content.trim()) {
         return res.status(400).json({ success: false, error: { message: 'Message content required' } });
@@ -300,8 +309,11 @@ export class ConversationController {
       const gen = AIGateway.stream({
         messages: gatewayMessages,
         model: model || ctx.conversation.model,
+        provider,
         userId,
         requestType: activeMode,
+        feature: typeof feature === 'string' && feature.trim() ? feature.trim() : 'workspace_chat',
+        requestId: resolvedRequestId,
       });
 
       while (true) {
@@ -309,7 +321,32 @@ export class ConversationController {
           await gen.return?.(undefined as any);
           break;
         }
-        const next = await gen.next();
+        const raced = await Promise.race([
+          gen.next().then((r) => ({ kind: 'next' as const, r })),
+          disconnectPromise.then(() => ({ kind: 'disconnected' as const })),
+        ]);
+        if (raced.kind === 'disconnected') {
+          void gen.return?.(undefined as any);
+          await persistUsageLog({
+            requestId: resolvedRequestId,
+            userId,
+            provider: finalMeta.provider || provider || 'gemini',
+            model: finalMeta.model || model || ctx.conversation.model || 'cancelled_stream',
+            requestType: activeMode,
+            feature: typeof feature === 'string' && feature.trim() ? feature.trim() : 'workspace_chat',
+            latencyMs: 0,
+            inputTokens: 0,
+            outputTokens: 0,
+            totalTokens: 0,
+            usageEstimated: true,
+            estimatedCost: 0,
+            status: 'cancelled',
+            errorCategory: 'client_aborted',
+            errorMessage: 'Stream cancelled by client before completion',
+          });
+          break;
+        }
+        const next = raced.r;
         if (next.done) {
           if (next.value) {
             finalMeta = {

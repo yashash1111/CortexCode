@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useMemo } from 'react';
+import { apiClient } from '@/lib/apiClient';
 import {
   Target,
   Plus,
@@ -269,13 +270,17 @@ export default function GoalTracker() {
     setIsGeneratingTasks(true);
     try {
       const prompt = `Generate 3 concise, actionable daily study/coding tasks for the goal "${activeGoal.title}" (Category: ${activeGoal.category}, Day ${activeGoal.currentDay} of ${activeGoal.targetDays}). Return ONLY a plain numbered list of 3 short tasks, one per line, no extra intro or outro.`;
-      const res = await fetch('/api/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: prompt, mode: 'notes' }),
+      const gtRequestId =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? `gt-${crypto.randomUUID()}`
+          : `gt-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const res = await apiClient.post('/api/chat', {
+        message: prompt,
+        mode: 'notes',
+        feature: 'goal_tracker',
+        requestId: gtRequestId,
       });
-      const json = await res.json().catch(() => ({}));
-      const rawText = String(json?.data?.content || '');
+      const rawText = String(res.data?.data?.content || '');
       const lines = rawText
         .split('\n')
         .map((l) => l.trim())

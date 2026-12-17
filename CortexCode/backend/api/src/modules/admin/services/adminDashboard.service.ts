@@ -1122,8 +1122,12 @@ export class AdminDashboardService {
     };
   }
 
-  static async getPlatformMonitoring() {
-    const [dbOk, redisOk, aiServiceOk, providerEvents, failedAuthEvents, ingestionCounts, recentIngestionJobs, usageGrouped] =
+  static async getPlatformMonitoring(params?: { range?: OverviewDateRange; from?: string; to?: string }) {
+    const range = params?.range || 'all';
+    const bounds = resolveDateBounds(range, params?.from, params?.to);
+    const createdAtFilter = bounds.gte || bounds.lte ? { createdAt: bounds } : {};
+
+    const [dbOk, redisOk, aiServiceOk, providerEvents, failedAuthEvents, ingestionCounts, recentIngestionJobs, usageRows] =
       await Promise.all([
         prisma.$queryRaw`SELECT 1`.then(() => true).catch(() => false),
         checkRedisHealth(),
@@ -1152,51 +1156,275 @@ export class AdminDashboardService {
             completedAt: true,
           },
         }),
-        prisma.usageLog.groupBy({
-          by: ['provider', 'model', 'status'],
-          _count: { id: true },
-          _sum: { totalTokens: true, estimatedCost: true },
-          _avg: { latencyMs: true },
+        prisma.usageLog.findMany({
+          where: createdAtFilter,
+          select: {
+            provider: true,
+            model: true,
+            requestType: true,
+            status: true,
+            inputTokens: true,
+            outputTokens: true,
+            totalTokens: true,
+            latencyMs: true,
+            estimatedCost: true,
+            metadata: true,
+            createdAt: true,
+          },
+          orderBy: { createdAt: 'asc' },
+          take: 20000,
         }),
       ]);
 
+    let totalRequests = 0;
+    let successfulRequests = 0;
+    let failedRequests = 0;
+    let cancelledRequests = 0;
+    let rateLimitedRequests = 0;
+    let totalInputTokens = 0;
+    let totalOutputTokens = 0;
+    let totalTokens = 0;
+    let totalLatency = 0;
+    let totalEstimatedCost = 0;
+
     const modelMap = new Map<
       string,
-      { provider: string; model: string; requests: number; errors: number; tokens: number; latencyWeighted: number }
+      {
+        provider: string;
+        model: string;
+        requests: number;
+        successful: number;
+        errors: number;
+        cancelled: number;
+        rateLimited: number;
+        inputTokens: number;
+        outputTokens: number;
+        tokens: number;
+        latencyTotal: number;
+        estimatedCost: number;
+      }
     >();
-    for (const row of usageGrouped) {
-      const key = `${row.provider}::${row.model}`;
-      const cur = modelMap.get(key) || {
+
+    const providerMap = new Map<
+      string,
+      {
+        provider: string;
+        requests: number;
+        successful: number;
+        failed: number;
+        cancelled: number;
+        rateLimited: number;
+        tokens: number;
+        latencyTotal: number;
+        estimatedCost: number;
+      }
+    >();
+
+    const featureMap = new Map<
+      string,
+      {
+        mode: string;
+        feature: string;
+        requests: number;
+        successful: number;
+        failed: number;
+        tokens: number;
+        latencyTotal: number;
+      }
+    >();
+
+    const trendMap = new Map<
+      string,
+      { label: string; requests: number; successful: number; failed: number; tokens: number }
+    >();
+
+    const useMonthlyTrend = range === 'all';
+
+    for (const row of usageRows) {
+      totalRequests += 1;
+      const isSuccess = row.status === 'success';
+      const isCancelled = row.status === 'cancelled';
+      const isRateLimited = row.status === 'rate_limited';
+      const isFailed = !isSuccess && !isCancelled;
+
+      if (isSuccess) successfulRequests += 1;
+      else if (isCancelled) cancelledRequests += 1;
+      else if (isRateLimited) {
+        rateLimitedRequests += 1;
+        failedRequests += 1;
+      } else {
+        failedRequests += 1;
+      }
+
+      const inTok = row.inputTokens || 0;
+      const outTok = row.outputTokens || 0;
+      const totTok = row.totalTokens || 0;
+      const lat = row.latencyMs || 0;
+      const cost = row.estimatedCost || 0;
+
+      totalInputTokens += inTok;
+      totalOutputTokens += outTok;
+      totalTokens += totTok;
+      totalLatency += lat;
+      totalEstimatedCost += cost;
+
+      // Model bucket
+      const mKey = `${row.provider}::${row.model}`;
+      const mCur = modelMap.get(mKey) || {
         provider: row.provider,
         model: row.model,
         requests: 0,
+        successful: 0,
         errors: 0,
+        cancelled: 0,
+        rateLimited: 0,
+        inputTokens: 0,
+        outputTokens: 0,
         tokens: 0,
-        latencyWeighted: 0,
+        latencyTotal: 0,
+        estimatedCost: 0,
       };
-      const count = row._count.id || 0;
-      cur.requests += count;
-      if (row.status !== 'success') cur.errors += count;
-      cur.tokens += row._sum.totalTokens || 0;
-      cur.latencyWeighted += (row._avg.latencyMs || 0) * count;
-      modelMap.set(key, cur);
+      mCur.requests += 1;
+      if (isSuccess) mCur.successful += 1;
+      else if (isCancelled) mCur.cancelled += 1;
+      else {
+        mCur.errors += 1;
+        if (isRateLimited) mCur.rateLimited += 1;
+      }
+      mCur.inputTokens += inTok;
+      mCur.outputTokens += outTok;
+      mCur.tokens += totTok;
+      mCur.latencyTotal += lat;
+      mCur.estimatedCost += cost;
+      modelMap.set(mKey, mCur);
+
+      // Provider bucket
+      const pCur = providerMap.get(row.provider) || {
+        provider: row.provider,
+        requests: 0,
+        successful: 0,
+        failed: 0,
+        cancelled: 0,
+        rateLimited: 0,
+        tokens: 0,
+        latencyTotal: 0,
+        estimatedCost: 0,
+      };
+      pCur.requests += 1;
+      if (isSuccess) pCur.successful += 1;
+      else if (isCancelled) pCur.cancelled += 1;
+      else {
+        pCur.failed += 1;
+        if (isRateLimited) pCur.rateLimited += 1;
+      }
+      pCur.tokens += totTok;
+      pCur.latencyTotal += lat;
+      pCur.estimatedCost += cost;
+      providerMap.set(row.provider, pCur);
+
+      // Feature & Mode bucket
+      const meta = (row.metadata && typeof row.metadata === 'object' ? row.metadata : {}) as Record<string, unknown>;
+      const featureName =
+        typeof meta.feature === 'string' && meta.feature.trim()
+          ? meta.feature.trim()
+          : row.requestType || 'chat';
+      const modeName = row.requestType || 'chat';
+      const fKey = `${featureName}::${modeName}`;
+      const fCur = featureMap.get(fKey) || {
+        mode: modeName,
+        feature: featureName,
+        requests: 0,
+        successful: 0,
+        failed: 0,
+        tokens: 0,
+        latencyTotal: 0,
+      };
+      fCur.requests += 1;
+      if (isSuccess) fCur.successful += 1;
+      else if (isFailed) fCur.failed += 1;
+      fCur.tokens += totTok;
+      fCur.latencyTotal += lat;
+      featureMap.set(fKey, fCur);
+
+      // Trend bucket (YYYY-MM for all-time, YYYY-MM-DD for bounded ranges)
+      const iso = row.createdAt.toISOString();
+      const bucketKey = useMonthlyTrend ? iso.slice(0, 7) : iso.slice(0, 10);
+      const tCur = trendMap.get(bucketKey) || {
+        label: bucketKey,
+        requests: 0,
+        successful: 0,
+        failed: 0,
+        tokens: 0,
+      };
+      tCur.requests += 1;
+      if (isSuccess) tCur.successful += 1;
+      else if (isFailed) tCur.failed += 1;
+      tCur.tokens += totTok;
+      trendMap.set(bucketKey, tCur);
     }
 
     return {
+      range,
       health: {
         database: dbOk ? 'healthy' : 'unhealthy',
         redis: redisOk ? 'healthy' : 'unhealthy',
         aiService: aiServiceOk ? 'healthy' : 'unreachable',
         providersConfigured: AIGateway.getConfiguredProviders(),
       },
+      aiAnalytics: {
+        summary: {
+          totalRequests,
+          successfulRequests,
+          failedRequests,
+          cancelledRequests,
+          rateLimitedRequests,
+          successRate: totalRequests > 0 ? Math.round((successfulRequests / totalRequests) * 1000) / 10 : 0,
+          totalInputTokens,
+          totalOutputTokens,
+          totalTokens,
+          avgLatencyMs: totalRequests > 0 ? Math.round(totalLatency / totalRequests) : 0,
+          totalEstimatedCost: Math.round(totalEstimatedCost * 10000) / 10000,
+        },
+        byProvider: Array.from(providerMap.values())
+          .map((p) => ({
+            provider: p.provider,
+            requests: p.requests,
+            successful: p.successful,
+            failed: p.failed,
+            cancelled: p.cancelled,
+            rateLimited: p.rateLimited,
+            tokens: p.tokens,
+            avgLatencyMs: p.requests > 0 ? Math.round(p.latencyTotal / p.requests) : 0,
+            estimatedCost: Math.round(p.estimatedCost * 10000) / 10000,
+          }))
+          .sort((a, b) => b.requests - a.requests),
+        byFeatureAndMode: Array.from(featureMap.values())
+          .map((f) => ({
+            mode: f.mode,
+            feature: f.feature,
+            requests: f.requests,
+            successful: f.successful,
+            failed: f.failed,
+            tokens: f.tokens,
+            avgLatencyMs: f.requests > 0 ? Math.round(f.latencyTotal / f.requests) : 0,
+          }))
+          .sort((a, b) => b.requests - a.requests),
+        dailyTrend: Array.from(trendMap.values()).slice(-30),
+      },
       aiModelStats: Array.from(modelMap.values())
         .map((m) => ({
           provider: m.provider,
           model: m.model,
           requests: m.requests,
+          successful: m.successful,
           errors: m.errors,
+          cancelled: m.cancelled,
+          rateLimited: m.rateLimited,
+          inputTokens: m.inputTokens,
+          outputTokens: m.outputTokens,
           tokens: m.tokens,
-          avgLatencyMs: m.requests > 0 ? Math.round(m.latencyWeighted / m.requests) : 0,
+          avgLatencyMs: m.requests > 0 ? Math.round(m.latencyTotal / m.requests) : 0,
+          estimatedCost: Math.round(m.estimatedCost * 10000) / 10000,
         }))
         .sort((a, b) => b.requests - a.requests),
       providerEvents,

@@ -197,7 +197,13 @@ function AdminControlCenterInner() {
         if (res.data?.success) setBillingData(res.data.data);
       } else if (tab === 'monitoring') {
         const [monRes, notifRes] = await Promise.all([
-          apiClient.get('/api/admin/control/monitoring'),
+          apiClient.get('/api/admin/control/monitoring', {
+            params: {
+              range: dateRange,
+              ...(dateRange === 'custom' && customFrom ? { from: customFrom } : {}),
+              ...(dateRange === 'custom' && customTo ? { to: customTo } : {}),
+            },
+          }),
           apiClient.get('/api/admin/control/notifications').catch(() => null),
         ]);
         if (monRes.data?.success) setMonitoring(monRes.data.data);

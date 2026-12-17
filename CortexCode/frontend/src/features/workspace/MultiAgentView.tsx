@@ -21,6 +21,8 @@ import {
   FolderOpen,
 } from 'lucide-react';
 import { useToast } from '@/providers/ToastProvider';
+import { getApiUrl } from '@/lib/apiConfig';
+import { getAuthHeaders } from '@/lib/apiClient';
 import FileAttachments from '@/features/chat/FileAttachments';
 import VoiceInput from '@/features/chat/VoiceInput';
 import {
@@ -562,16 +564,25 @@ export default function MultiAgentView() {
     ];
 
     let streamedText = '';
+    const maRequestId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? `ma-${crypto.randomUUID()}`
+        : `ma-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
     try {
-      const res = await fetch('/api/chat', {
+      const targetEndpoint = mediaParts.length > 0 ? '/api/chat' : `${getApiUrl()}/api/chat/stream`;
+      const res = await fetch(targetEndpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+        credentials: 'include',
         signal: controller.signal,
         body: JSON.stringify({
           message: combinedMessage,
           history: historyPayload,
           mediaParts: mediaParts.length > 0 ? mediaParts : undefined,
           mode: 'chat',
+          feature: 'multi_agent',
+          requestId: maRequestId,
           stream: true,
         }),
       });

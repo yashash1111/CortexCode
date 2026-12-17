@@ -23,7 +23,7 @@ import { useToast } from '@/providers/ToastProvider';
 import { useAuth } from '@/providers/AuthProvider';
 import { ProtectedRoute } from '@/features/auth/ProtectedRoute';
 import { getApiUrl } from '@/lib/apiConfig';
-import { apiClient } from '@/lib/apiClient';
+import { apiClient, getAuthHeaders } from '@/lib/apiClient';
 import { getAPIErrorMessage } from '@/lib/aiResponseEngine';
 import type { AttachedFile } from '@/features/chat/types';
 
@@ -809,21 +809,24 @@ function WorkspaceContent() {
       return;
     }
 
-    try {
-      if (backendOfflineRef.current) {
-        throw new Error('BACKEND_OFFLINE');
-      }
+    const chatRequestId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? `ws-${crypto.randomUUID()}`
+        : `ws-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
+    try {
       const makeStreamRequest = (signal: AbortSignal) =>
         fetch(`${getApiUrl()}/api/conversations/${targetConvId}/messages/stream`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
           credentials: 'include',
           signal,
           body: JSON.stringify({
             content: fullPrompt,
             mode: activeMode,
             model: selectedModel,
+            feature: 'workspace_chat',
+            requestId: chatRequestId,
             attachments: currentFiles,
           }),
         });
@@ -831,14 +834,14 @@ function WorkspaceContent() {
       const connectTimeout = new AbortController();
       const onUserAbort = () => connectTimeout.abort();
       controller.signal.addEventListener('abort', onUserAbort, { once: true });
-      const connectTimer = setTimeout(() => connectTimeout.abort(), 2500);
+      const connectTimer = setTimeout(() => connectTimeout.abort(), 15000);
 
       let resp: Response;
       try {
         resp = await makeStreamRequest(connectTimeout.signal);
         clearTimeout(connectTimer);
         if (resp.status === 401) {
-          await apiClient.post('/api/auth/refresh', undefined, { timeout: 2000 }).catch(() => {});
+          await apiClient.post('/api/auth/refresh', undefined, { timeout: 4000 }).catch(() => {});
           resp = await makeStreamRequest(controller.signal);
         }
       } finally {
@@ -926,12 +929,7 @@ function WorkspaceContent() {
           prev.map(m => (m.id === tempAiMsgId ? { ...m, isThinking: false, isStreaming: false } : m))
         );
       } else {
-        if (e?.message !== 'BACKEND_OFFLINE') {
-          backendOfflineRef.current = true;
-          try { sessionStorage.setItem('cortexcode_backend_offline', '1'); } catch { /* ignore */ }
-        }
-
-        // Stream directly from local Next.js /api/chat route for instant first-token latency
+        // Fallback to /api/chat (which proxies authenticated calls through Express AIGateway)
         let streamedContent = '';
         let localErrorMsg = '';
         try {
@@ -972,13 +970,17 @@ function WorkspaceContent() {
 
           const localRes = await fetch('/api/chat', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+            credentials: 'include',
             signal: controller.signal,
             body: JSON.stringify({
               message: fullPrompt,
               history: historyPayload,
               mode: activeMode,
               model: selectedModel,
+              feature: 'workspace_chat',
+              requestId: `${chatRequestId}-fb`,
+              conversationId: targetConvId,
               mediaParts,
               relevantMemories,
               stream: true,

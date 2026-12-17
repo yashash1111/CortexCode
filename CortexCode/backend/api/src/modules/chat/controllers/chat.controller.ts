@@ -1,5 +1,5 @@
 import { Request, Response } from 'express';
-import { AIGateway, GatewayMessage } from '../../ai/services/aiGateway';
+import { AIGateway, GatewayMessage, persistUsageLog } from '../../ai/services/aiGateway';
 import { AIService } from '../../ai/services/aiService';
 import { normalizeChatMode } from '../../ai/services/modePrompts';
 import { redactSecrets } from '../../ai/services/secretRedactor';
@@ -18,6 +18,8 @@ export class ChatController {
         model,
         provider,
         workspaceId,
+        feature,
+        requestId,
       } = req.body;
 
       const promptText = message || (messages.length > 0 ? messages[messages.length - 1]?.content : '');
@@ -49,7 +51,9 @@ export class ChatController {
         provider,
         userId: req.user?.userId,
         workspaceId,
-        requestType: mode,
+        requestType: normalizeChatMode(mode),
+        feature: typeof feature === 'string' && feature.trim() ? feature.trim() : 'chat',
+        requestId: typeof requestId === 'string' && requestId.trim() ? requestId.trim() : undefined,
       });
 
       if (req.user?.userId) {
@@ -102,13 +106,21 @@ export class ChatController {
   static async streamChat(req: Request, res: Response) {
     const requestId = `chat-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     let clientDisconnected = false;
-    req.on('close', () => {
-      clientDisconnected = true;
+    let onDisconnectResolve: (() => void) | null = null;
+    const disconnectPromise = new Promise<'disconnected'>((resolve) => {
+      onDisconnectResolve = () => resolve('disconnected');
+    });
+    res.on('close', () => {
+      if (!res.writableEnded) {
+        clientDisconnected = true;
+        onDisconnectResolve?.();
+      }
     });
 
     try {
       const userId = req.user?.userId;
-      const { message, messages = [], conversationId, history = [], mode = 'chat', model, workspaceId } = req.body;
+      const { message, messages = [], conversationId, history = [], mode = 'chat', model, provider, workspaceId, feature, requestId: clientRequestId } = req.body;
+      const resolvedRequestId = typeof clientRequestId === 'string' && clientRequestId.trim() ? clientRequestId.trim() : requestId;
       const promptText = message || (messages.length > 0 ? messages[messages.length - 1]?.content : '');
 
       if (!promptText || typeof promptText !== 'string' || !promptText.trim()) {
@@ -177,9 +189,12 @@ export class ChatController {
       const gen = AIGateway.stream({
         messages: gatewayMessages,
         model,
+        provider,
         userId,
         workspaceId,
         requestType: activeMode,
+        feature: typeof feature === 'string' && feature.trim() ? feature.trim() : 'chat_stream',
+        requestId: resolvedRequestId,
       });
 
       while (true) {
@@ -187,7 +202,33 @@ export class ChatController {
           await gen.return?.(undefined as any);
           break;
         }
-        const next = await gen.next();
+        const raced = await Promise.race([
+          gen.next().then((r) => ({ kind: 'next' as const, r })),
+          disconnectPromise.then(() => ({ kind: 'disconnected' as const })),
+        ]);
+        if (raced.kind === 'disconnected') {
+          void gen.return?.(undefined as any);
+          await persistUsageLog({
+            requestId: resolvedRequestId,
+            userId,
+            workspaceId,
+            provider: finalMeta.provider || provider || 'gemini',
+            model: finalMeta.model || model || 'cancelled_stream',
+            requestType: activeMode,
+            feature: typeof feature === 'string' && feature.trim() ? feature.trim() : 'chat_stream',
+            latencyMs: 0,
+            inputTokens: 0,
+            outputTokens: 0,
+            totalTokens: 0,
+            usageEstimated: true,
+            estimatedCost: 0,
+            status: 'cancelled',
+            errorCategory: 'client_aborted',
+            errorMessage: 'Stream cancelled by client before completion',
+          });
+          break;
+        }
+        const next = raced.r;
         if (next.done) {
           if (next.value) finalMeta = next.value;
           break;

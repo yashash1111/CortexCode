@@ -11,7 +11,7 @@ export const apiClient = axios.create({
   },
 });
 
-function readValidAccessToken(): string | null {
+export function readValidAccessToken(): string | null {
   if (typeof window === 'undefined') return null;
   try {
     const token = localStorage.getItem('accessToken')?.trim();
@@ -20,6 +20,11 @@ function readValidAccessToken(): string | null {
   } catch {
     return null;
   }
+}
+
+export function getAuthHeaders(): Record<string, string> {
+  const token = readValidAccessToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
 // Request Interceptor: attach Authorization Bearer token for trusted CortexCode API origins

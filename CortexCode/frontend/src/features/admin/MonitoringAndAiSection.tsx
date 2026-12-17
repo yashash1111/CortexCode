@@ -350,12 +350,147 @@ export function MonitoringAndAiSection({
         </div>
       </div>
 
+      {/* Real AI Usage Summary KPIs (Date-Filtered from PostgreSQL UsageLog) */}
+      {data.aiAnalytics && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)]">
+              <div className="text-[11px] font-medium text-[var(--text-muted)]">Total AI Requests</div>
+              <div className="text-2xl font-bold text-[var(--text-primary)] mt-1">
+                {data.aiAnalytics.summary.totalRequests.toLocaleString()}
+              </div>
+              <div className="text-[11px] text-emerald-500 font-medium mt-0.5">
+                {data.aiAnalytics.summary.successRate}% success ({data.aiAnalytics.summary.successfulRequests.toLocaleString()} ok)
+              </div>
+            </div>
+            <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)]">
+              <div className="text-[11px] font-medium text-[var(--text-muted)]">Failed / Cancelled / 429</div>
+              <div className="text-2xl font-bold text-[var(--text-primary)] mt-1">
+                <span className={data.aiAnalytics.summary.failedRequests > 0 ? 'text-rose-500' : ''}>
+                  {data.aiAnalytics.summary.failedRequests.toLocaleString()}
+                </span>
+                <span className="text-sm font-normal text-[var(--text-muted)]">
+                  {' '}
+                  / {data.aiAnalytics.summary.cancelledRequests} / {data.aiAnalytics.summary.rateLimitedRequests}
+                </span>
+              </div>
+              <div className="text-[11px] text-[var(--text-muted)] mt-0.5">Errors · Cancelled · Rate-limited</div>
+            </div>
+            <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)]">
+              <div className="text-[11px] font-medium text-[var(--text-muted)]">Token Consumption</div>
+              <div className="text-2xl font-bold text-[var(--text-primary)] mt-1">
+                {data.aiAnalytics.summary.totalTokens.toLocaleString()}
+              </div>
+              <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                In: {data.aiAnalytics.summary.totalInputTokens.toLocaleString()} · Out:{' '}
+                {data.aiAnalytics.summary.totalOutputTokens.toLocaleString()}
+              </div>
+            </div>
+            <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)]">
+              <div className="text-[11px] font-medium text-[var(--text-muted)]">Avg Response Latency</div>
+              <div className="text-2xl font-bold text-[var(--text-primary)] mt-1">
+                {data.aiAnalytics.summary.avgLatencyMs.toLocaleString()}ms
+              </div>
+              <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                Est. Cost: ${data.aiAnalytics.summary.totalEstimatedCost.toFixed(4)}
+              </div>
+            </div>
+          </div>
+
+          {/* Usage Trend & Feature/Mode Breakdown */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] p-4">
+              <div className="flex items-center justify-between mb-3">
+                <h3 className="text-sm font-semibold text-[var(--text-primary)] flex items-center gap-2">
+                  <Activity className="w-4 h-4 text-[#2563EB]" />
+                  AI Usage Trend ({data.range === 'all' ? 'Monthly' : 'Daily'})
+                </h3>
+                <span className="text-[11px] text-[var(--text-muted)]">
+                  {data.aiAnalytics.dailyTrend.length} periods
+                </span>
+              </div>
+              {data.aiAnalytics.dailyTrend.length === 0 ? (
+                <div className="py-10 text-center text-xs text-[var(--text-muted)]">
+                  No AI usage recorded in the selected date range.
+                </div>
+              ) : (
+                <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                  {(() => {
+                    const maxReq = Math.max(1, ...data.aiAnalytics.dailyTrend.map((d) => d.requests));
+                    return data.aiAnalytics.dailyTrend.map((pt) => (
+                      <div key={pt.label} className="flex items-center gap-3 text-xs">
+                        <span className="w-20 shrink-0 font-mono text-[11px] text-[var(--text-muted)]">
+                          {pt.label}
+                        </span>
+                        <div className="flex-1 h-2.5 rounded-full bg-[var(--bg-secondary)] overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-[#2563EB]"
+                            style={{ width: `${Math.max(4, Math.round((pt.requests / maxReq) * 100))}%` }}
+                          />
+                        </div>
+                        <span className="w-28 shrink-0 text-right text-[11px] text-[var(--text-primary)] font-semibold">
+                          {pt.requests} req · {pt.tokens.toLocaleString()}t
+                        </span>
+                      </div>
+                    ));
+                  })()}
+                </div>
+              )}
+            </div>
+
+            <div className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] overflow-hidden">
+              <div className="px-4 py-3 border-b border-[var(--border-default)] flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-[var(--text-primary)] flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-[#2563EB]" />
+                  Usage by Feature &amp; AI Mode
+                </h3>
+                <span className="text-[11px] text-[var(--text-muted)]">
+                  {data.aiAnalytics.byFeatureAndMode.length} active
+                </span>
+              </div>
+              <div className="overflow-x-auto max-h-60 overflow-y-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-[var(--bg-secondary)] text-[11px] text-[var(--text-muted)] border-b border-[var(--border-default)]">
+                    <tr>
+                      <th className="py-2 px-3 font-semibold">Feature</th>
+                      <th className="py-2 px-3 font-semibold">Mode</th>
+                      <th className="py-2 px-3 font-semibold text-right">Requests</th>
+                      <th className="py-2 px-3 font-semibold text-right">Tokens</th>
+                      <th className="py-2 px-3 font-semibold text-right">Latency</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border-default)]">
+                    {data.aiAnalytics.byFeatureAndMode.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-8 text-center text-[var(--text-muted)]">
+                          No AI feature activity in this period.
+                        </td>
+                      </tr>
+                    ) : (
+                      data.aiAnalytics.byFeatureAndMode.map((f) => (
+                        <tr key={`${f.feature}-${f.mode}`}>
+                          <td className="py-2 px-3 font-semibold text-[var(--text-primary)]">{f.feature}</td>
+                          <td className="py-2 px-3 font-mono text-[11px] text-[var(--text-muted)]">{f.mode}</td>
+                          <td className="py-2 px-3 text-right font-semibold">{f.requests.toLocaleString()}</td>
+                          <td className="py-2 px-3 text-right">{f.tokens.toLocaleString()}</td>
+                          <td className="py-2 px-3 text-right">{f.avgLatencyMs}ms</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* AI Model Usage Table */}
       <div className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] overflow-hidden">
         <div className="px-4 py-3 border-b border-[var(--border-default)] flex items-center justify-between">
           <h3 className="text-sm font-semibold text-[var(--text-primary)] flex items-center gap-2">
             <Server className="w-4 h-4 text-[#2563EB]" />
-            AI Model Usage &amp; Latency (All-Time UsageLog)
+            AI Model Usage &amp; Latency (PostgreSQL UsageLog{data.range ? ` · ${data.range}` : ''})
           </h3>
         </div>
         <div className="overflow-x-auto">

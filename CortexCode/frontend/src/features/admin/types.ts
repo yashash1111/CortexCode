@@ -309,14 +309,68 @@ export interface AdminUserDetail {
   };
 }
 
+export interface MonitoringAiAnalytics {
+  summary: {
+    totalRequests: number;
+    successfulRequests: number;
+    failedRequests: number;
+    cancelledRequests: number;
+    rateLimitedRequests: number;
+    successRate: number;
+    totalInputTokens: number;
+    totalOutputTokens: number;
+    totalTokens: number;
+    avgLatencyMs: number;
+    totalEstimatedCost: number;
+  };
+  byProvider: Array<{
+    provider: string;
+    requests: number;
+    successful: number;
+    failed: number;
+    cancelled: number;
+    rateLimited: number;
+    tokens: number;
+    avgLatencyMs: number;
+    estimatedCost: number;
+  }>;
+  byFeatureAndMode: Array<{
+    mode: string;
+    feature: string;
+    requests: number;
+    successful: number;
+    failed: number;
+    tokens: number;
+    avgLatencyMs: number;
+  }>;
+  dailyTrend: Array<{
+    label: string;
+    requests: number;
+    successful: number;
+    failed: number;
+    tokens: number;
+  }>;
+}
+
 export interface MonitoringData {
+  range?: string;
   health: {
     database: string;
     redis: string;
     aiService: string;
     providersConfigured: Record<string, boolean>;
   };
-  aiModelStats: AiModelBreakdownRow[];
+  aiAnalytics?: MonitoringAiAnalytics;
+  aiModelStats: Array<
+    AiModelBreakdownRow & {
+      successful?: number;
+      cancelled?: number;
+      rateLimited?: number;
+      inputTokens?: number;
+      outputTokens?: number;
+      estimatedCost?: number;
+    }
+  >;
   providerEvents: Array<{
     id: string;
     provider: string;
