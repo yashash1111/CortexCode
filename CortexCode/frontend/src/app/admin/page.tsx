@@ -256,14 +256,20 @@ function AdminControlCenterInner() {
     }
   };
 
-  const handleRequestOtp = async () => {
+  const handleRequestOtp = async (): Promise<boolean> => {
     setOtpSending(true);
     setStatusMsg(null);
     try {
-      await apiClient.post('/api/admin/control/otp/request', { purpose: 'create_secondary_admin' });
+      await apiClient.post(
+        '/api/admin/control/otp/request',
+        { purpose: 'create_secondary_admin' },
+        { timeout: 25000 }
+      );
       setStatusMsg({ type: 'success', text: '6-digit verification OTP dispatched to your Super Admin email.' });
+      return true;
     } catch (err: any) {
       setStatusMsg({ type: 'error', text: err?.response?.data?.error?.message || 'Failed to send OTP.' });
+      return false;
     } finally {
       setOtpSending(false);
     }
@@ -275,14 +281,18 @@ function AdminControlCenterInner() {
     setStatusMsg(null);
     setCreatedActivationUrl(null);
     try {
-      const res = await apiClient.post('/api/admin/control/admins/invite', {
-        email: inviteEmail.trim(),
-        name: inviteName.trim(),
-        title: inviteTitle.trim(),
-        permissions: invitePerms,
-        currentPassword: superPassword,
-        otpCode: otpCode.trim(),
-      });
+      const res = await apiClient.post(
+        '/api/admin/control/admins/invite',
+        {
+          email: inviteEmail.trim(),
+          name: inviteName.trim(),
+          title: inviteTitle.trim(),
+          permissions: invitePerms,
+          currentPassword: superPassword,
+          otpCode: otpCode.trim(),
+        },
+        { timeout: 25000 }
+      );
       setCreatedActivationUrl(res.data?.data?.activationUrl || null);
       setInviteEmail('');
       setInviteName('');
@@ -486,9 +496,10 @@ function AdminControlCenterInner() {
           onTogglePerm={(p) =>
             setInvitePerms((prev) => (prev.includes(p) ? prev.filter((x) => x !== p) : [...prev, p]))
           }
+          onApplyPreset={(perms) => setInvitePerms(perms)}
           onSuperPasswordChange={setSuperPassword}
           onOtpCodeChange={setOtpCode}
-          onRequestOtp={() => void handleRequestOtp()}
+          onRequestOtp={() => handleRequestOtp()}
           onSubmitInvite={(e) => void handleInviteAdmin(e)}
           onRevokeAllSecondary={async () => {
             await apiClient.post('/api/admin/control/admins/revoke-all-sessions');

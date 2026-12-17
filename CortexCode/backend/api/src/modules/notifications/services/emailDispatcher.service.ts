@@ -151,7 +151,17 @@ export class EmailDispatcherService {
     const useResendApi = cfg.resendApiConfigured && cfg.preferredTransport !== 'smtp';
 
     if (useResendApi) {
-      return this.sendViaResendApi(input, cfg.from, cfg.resendApiKey);
+      const apiRes = await this.sendViaResendApi(input, cfg.from, cfg.resendApiKey);
+      if (apiRes.success) return apiRes;
+
+      // If Resend API rejects due to unverified sender/domain restriction, fall back to custom/Gmail SMTP if configured
+      if (cfg.customSmtpConfigured || cfg.gmailSmtpConfigured) {
+        const fallbackSmtp = getSmtpTransporter();
+        if (fallbackSmtp && fallbackSmtp.provider === 'smtp') {
+          return this.sendViaSmtp(input, cfg.from, fallbackSmtp.transporter, 'smtp');
+        }
+      }
+      return apiRes;
     }
 
     const smtp = getSmtpTransporter();
