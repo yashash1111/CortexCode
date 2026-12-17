@@ -633,7 +633,7 @@ function WorkspaceContent() {
 
     if (isImageRequest) {
       setMessages(prev =>
-        prev.map(m => (m.id === tempAiMsgId ? { ...m, thinkingText: 'Searching external image sources...' } : m))
+        prev.map(m => (m.id === tempAiMsgId ? { ...m, thinkingText: 'Generating image...' } : m))
       );
       try {
         const excludeUrls = messages
@@ -641,11 +641,20 @@ function WorkspaceContent() {
           .map((a) => a.sourceUrl)
           .filter((u): u is string => Boolean(u));
 
+        const referenceImages = currentFiles
+          .filter((f) => f.type === 'image' && typeof f.preview === 'string' && f.preview.startsWith('data:'))
+          .map((f) => {
+            const [meta, b64] = f.preview!.split(',');
+            const mimeMatch = meta.match(/data:([^;]+);/);
+            return { mimeType: mimeMatch?.[1] || f.mimeType || 'image/png', data: b64 || '' };
+          })
+          .filter((r) => Boolean(r.data));
+
         const imgRes = await fetch('/api/generate-image', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal: controller.signal,
-          body: JSON.stringify({ prompt: userMsg.content, excludeUrls }),
+          body: JSON.stringify({ prompt: userMsg.content, excludeUrls, mode: activeMode, referenceImages }),
         });
         const imgJson = await imgRes.json().catch(() => ({}));
         if (!imgRes.ok || !imgJson?.success || !imgJson?.data?.imageUrl) {
@@ -849,6 +858,30 @@ function WorkspaceContent() {
               return { role: m.role, content: `${m.content}${fileNote}` };
             });
 
+          const mediaParts = currentFiles
+            .filter((f) => typeof f.preview === 'string' && f.preview.startsWith('data:') && (f.type === 'image' || f.type === 'audio' || f.mimeType?.startsWith('video/') || f.mimeType === 'application/pdf'))
+            .map((f) => {
+              const [meta, b64] = f.preview!.split(',');
+              const mimeMatch = meta.match(/data:([^;]+);/);
+              return { mimeType: mimeMatch?.[1] || f.mimeType, data: b64 || '', name: f.name };
+            })
+            .filter((m) => Boolean(m.data));
+
+          let relevantMemories: Array<{ category?: string; key: string; value: string }> = [];
+          try {
+            if (localStorage.getItem('cortexcode_memory_enabled') !== 'false') {
+              const rawMem = localStorage.getItem('cortexcode_user_memories');
+              const parsedMem = rawMem ? (JSON.parse(rawMem) as Array<{ category?: string; key: string; value: string }>) : [];
+              const qTokens = new Set(userMsg.content.toLowerCase().split(/[^a-z0-9]+/).filter((t) => t.length >= 2));
+              relevantMemories = parsedMem
+                .filter((mem) => {
+                  const text = `${mem.category || ''} ${mem.key} ${mem.value}`.toLowerCase();
+                  return Array.from(qTokens).some((tok) => text.includes(tok));
+                })
+                .slice(0, 5);
+            }
+          } catch { /* ignore */ }
+
           const localRes = await fetch('/api/chat', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -857,6 +890,8 @@ function WorkspaceContent() {
               message: fullPrompt,
               history: historyPayload,
               mode: activeMode,
+              mediaParts,
+              relevantMemories,
               stream: true,
             }),
           });

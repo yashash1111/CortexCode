@@ -238,19 +238,114 @@ async function searchWikipediaImages(query: string): Promise<ExternalImageCandid
   }
 }
 
+async function generateWithGeminiImage(
+  prompt: string,
+  referenceImages: Array<{ mimeType: string; data: string }> = []
+): Promise<{ imageUrl: string; mimeType: string; model: string; caption?: string } | null> {
+  const geminiKey = process.env.GEMINI_API_KEY?.trim();
+  if (!geminiKey) return null;
+
+  const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [
+    {
+      text:
+        referenceImages.length > 0
+          ? `Generate or edit an image based on the attached reference image(s) and these exact instructions: ${prompt}`
+          : `Generate a high-quality, accurate image matching this prompt: ${prompt}`,
+    },
+    ...referenceImages
+      .filter((r) => r && r.mimeType && r.data)
+      .slice(0, 3)
+      .map((r) => ({ inlineData: { mimeType: r.mimeType, data: r.data } })),
+  ];
+
+  for (const model of ['gemini-3.1-flash-image-preview', 'gemini-2.5-flash-image']) {
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(geminiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(15000),
+          body: JSON.stringify({
+            contents: [{ role: 'user', parts }],
+            generationConfig: {
+              responseModalities: ['TEXT', 'IMAGE'],
+            },
+          }),
+        }
+      );
+      if (!res.ok) continue;
+      const json = (await res.json()) as {
+        candidates?: Array<{
+          content?: {
+            parts?: Array<{
+              text?: string;
+              inlineData?: { mimeType?: string; data?: string };
+              inline_data?: { mime_type?: string; data?: string };
+            }>;
+          };
+        }>;
+      };
+      const outParts = json?.candidates?.[0]?.content?.parts || [];
+      const imgPart = outParts.find((p) => p.inlineData?.data || p.inline_data?.data);
+      const b64 = imgPart?.inlineData?.data || imgPart?.inline_data?.data;
+      const mime = imgPart?.inlineData?.mimeType || imgPart?.inline_data?.mime_type || 'image/png';
+      const caption = outParts.find((p) => typeof p.text === 'string')?.text;
+      if (b64) {
+        return {
+          imageUrl: `data:${mime};base64,${b64}`,
+          mimeType: mime,
+          model,
+          caption,
+        };
+      }
+    } catch {
+      // try next image model
+    }
+  }
+  return null;
+}
+
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
     const rawPrompt = typeof body?.prompt === 'string' ? body.prompt.trim() : '';
+    const mode = typeof body?.mode === 'string' ? body.mode : '';
+    const referenceImages = Array.isArray(body?.referenceImages) ? body.referenceImages : [];
     const excludeUrls = Array.isArray(body?.excludeUrls)
       ? new Set<string>(body.excludeUrls.filter((u: unknown): u is string => typeof u === 'string'))
       : new Set<string>();
 
     if (!rawPrompt) {
       return NextResponse.json(
-        { success: false, error: { message: 'Image search query is required.' } },
+        { success: false, error: { message: 'Image prompt or search query is required.' } },
         { status: 400 }
       );
+    }
+
+    const isExplicitSearch =
+      /\b(find|search|look\s+up|fetch|show\s+me)\b/i.test(rawPrompt) &&
+      !/\b(generate|create|draw|design|render|paint|illustrate|variation)\b/i.test(rawPrompt) &&
+      referenceImages.length === 0 &&
+      mode !== 'image';
+
+    if (!isExplicitSearch) {
+      const generatedImg = await generateWithGeminiImage(rawPrompt, referenceImages);
+      if (generatedImg) {
+        return NextResponse.json({
+          success: true,
+          data: {
+            imageUrl: generatedImg.imageUrl,
+            mimeType: generatedImg.mimeType,
+            title: rawPrompt,
+            caption: generatedImg.caption,
+            query: rawPrompt,
+            provider: 'Google Gemini Image',
+            model: generatedImg.model,
+            isGenerated: true,
+          },
+        });
+      }
     }
 
     const searchQuery = cleanImageSearchQuery(rawPrompt);

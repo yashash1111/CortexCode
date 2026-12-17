@@ -7,6 +7,8 @@ export async function POST(req: NextRequest) {
     const message = body.message || body.content || '';
     const history = Array.isArray(body.history) ? body.history : [];
     const mode = typeof body.mode === 'string' ? body.mode : 'chat';
+    const mediaParts = Array.isArray(body.mediaParts) ? body.mediaParts : [];
+    const relevantMemories = Array.isArray(body.relevantMemories) ? body.relevantMemories : [];
     const stream = Boolean(body.stream);
 
     if (!message || typeof message !== 'string' || message.trim() === '') {
@@ -17,7 +19,13 @@ export async function POST(req: NextRequest) {
     }
 
     if (stream) {
-      const sseStream = await generateAiStreamServer(message.trim(), history, mode);
+      const sseStream = await generateAiStreamServer(
+        message.trim(),
+        history,
+        mode,
+        mediaParts,
+        relevantMemories
+      );
       return new Response(sseStream, {
         headers: {
           'Content-Type': 'text/event-stream; charset=utf-8',
@@ -27,7 +35,13 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    const content = await generateAiResponseServer(message.trim(), history, mode);
+    const content = await generateAiResponseServer(
+      message.trim(),
+      history,
+      mode,
+      mediaParts,
+      relevantMemories
+    );
 
     return NextResponse.json({
       success: true,

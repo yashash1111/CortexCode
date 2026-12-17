@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import { Cpu, Plus, Trash2, Edit2, ShieldAlert, Folder, Code, UserCheck, Target, Search, X } from 'lucide-react';
+import { apiClient } from '@/lib/apiClient';
 
 export interface MemoryItem {
   id: string;
@@ -38,6 +39,7 @@ export default function MemoryManager() {
   const [editValue, setEditValue] = useState('');
 
   useEffect(() => {
+    let active = true;
     queueMicrotask(() => {
       try {
         const saved = localStorage.getItem('cortexcode_user_memories');
@@ -46,6 +48,20 @@ export default function MemoryManager() {
         if (enabled !== null) setMemoryEnabled(enabled === 'true');
       } catch { /* ignore */ }
     });
+    apiClient
+      .get('/api/memories')
+      .then((res) => {
+        if (!active) return;
+        const remote = res.data?.data?.memories;
+        if (Array.isArray(remote) && remote.length > 0) {
+          setMemories(remote);
+          try {
+            localStorage.setItem('cortexcode_user_memories', JSON.stringify(remote));
+          } catch { /* ignore */ }
+        }
+      })
+      .catch(() => { /* Keep local cache when unauthenticated/offline */ });
+    return () => { active = false; };
   }, []);
 
   const saveMemories = (updated: MemoryItem[]) => {
@@ -63,12 +79,13 @@ export default function MemoryManager() {
     } catch { /* ignore */ }
   };
 
-  const handleAddMemory = (e: React.FormEvent) => {
+  const handleAddMemory = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newKey.trim() || !newValue.trim()) return;
 
+    const tempId = 'mem-' + Date.now();
     const item: MemoryItem = {
-      id: 'mem-' + Date.now(),
+      id: tempId,
       category: newCategory,
       key: newKey.trim(),
       value: newValue.trim(),
@@ -80,24 +97,39 @@ export default function MemoryManager() {
     setNewKey('');
     setNewValue('');
     setShowAddModal(false);
+
+    try {
+      const res = await apiClient.post('/api/memories', {
+        category: item.category,
+        key: item.key,
+        value: item.value,
+      });
+      const saved = res.data?.data?.memory as MemoryItem | undefined;
+      if (saved) {
+        saveMemories([saved, ...memories.filter((m) => m.id !== tempId && m.key !== saved.key)]);
+      }
+    } catch { /* Keep local cache */ }
   };
 
-  const handleDelete = (id: string) => {
+  const handleDelete = async (id: string) => {
     const updated = memories.filter(m => m.id !== id);
     saveMemories(updated);
+    await apiClient.delete(`/api/memories/${encodeURIComponent(id)}`).catch(() => {});
   };
 
-  const handleSaveEdit = (id: string) => {
+  const handleSaveEdit = async (id: string) => {
     const updated = memories.map(m =>
       m.id === id ? { ...m, value: editValue, updatedAt: new Date().toLocaleDateString() } : m
     );
     saveMemories(updated);
     setEditingId(null);
+    await apiClient.patch(`/api/memories/${encodeURIComponent(id)}`, { value: editValue }).catch(() => {});
   };
 
-  const handleClearAll = () => {
+  const handleClearAll = async () => {
     if (confirm('Are you sure you want to clear all stored long-term AI memories?')) {
       saveMemories([]);
+      await apiClient.delete('/api/memories').catch(() => {});
     }
   };
 

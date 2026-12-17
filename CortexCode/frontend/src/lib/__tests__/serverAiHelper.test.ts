@@ -90,7 +90,7 @@ test('6. Code review requests include review instructions without fabricating in
   const out = await generateAiResponseServer('Review my authentication implementation.', [], 'review');
   assert.match(out, /authentication implementation/i);
   const body = getBody() as { systemInstruction?: { parts?: Array<{ text: string }> } };
-  assert.match(body.systemInstruction?.parts?.[0]?.text || '', /Active mode: REVIEW/);
+  assert.match(body.systemInstruction?.parts?.[0]?.text || '', /ACTIVE MODE: REVIEW/i);
 
   globalThis.fetch = ORIGINAL_FETCH;
   process.env = { ...ORIGINAL_ENV };
@@ -231,6 +231,28 @@ test('14. Independent conversations & malformed/unsupported roles are filtered c
   assert.equal(convA[2].parts[0].text, 'Follow-up A');
 
   assert.equal(convB.length, 1);
-  assert.equal(convB[0].parts[0].text, 'Topic B\n\nFollow-up B');
+  assert.equal(convB[0].parts.map((p) => p.text).join('\n\n'), 'Topic B\n\nFollow-up B');
   assert.match(buildSystemPrompt('chat'), /CortexCode AI/);
+});
+
+test('15. Mode isolation, relevant memories, and multimodal mediaParts are formatted accurately', () => {
+  const debugPrompt = buildSystemPrompt('debug', [{ category: 'Preferences', key: 'Lang', value: 'TypeScript' }]);
+  const explainPrompt = buildSystemPrompt('explain');
+  const notesPrompt = buildSystemPrompt('notes');
+  const reviewPrompt = buildSystemPrompt('review');
+
+  assert.match(debugPrompt, /\[ACTIVE MODE: DEBUG\]/);
+  assert.doesNotMatch(debugPrompt, /\[ACTIVE MODE: REVIEW\]/);
+  assert.match(debugPrompt, /Lang: TypeScript/);
+
+  assert.match(explainPrompt, /\[ACTIVE MODE: EXPLAIN\]/);
+  assert.match(notesPrompt, /\[ACTIVE MODE: NOTES\]/);
+  assert.match(reviewPrompt, /\[ACTIVE MODE: REVIEW\]/);
+
+  const contents = buildGeminiContents([], 'Describe this screenshot', [
+    { mimeType: 'image/png', data: 'iVBORw0KGgo=', name: 'shot.png' },
+  ]);
+  assert.equal(contents.length, 1);
+  assert.equal(contents[0].parts.length, 2);
+  assert.equal(contents[0].parts[1].inlineData?.mimeType, 'image/png');
 });

@@ -3,6 +3,7 @@ import { AIGateway, GatewayMessage } from '../../ai/services/aiGateway';
 import { AIService } from '../../ai/services/aiService';
 import { normalizeChatMode } from '../../ai/services/modePrompts';
 import { ProfileService } from '../../profile/services/profile.service';
+import { MemoryService } from '../../ai/services/memory.service';
 
 export interface MessageItemDTO {
   id: string;
@@ -355,7 +356,17 @@ export class ConversationService {
       attachments,
     });
 
-    const systemPrompt = AIService.buildSystemInstructions(activeMode, content);
+    const [systemPromptBase, relevantMemories] = await Promise.all([
+      Promise.resolve(AIService.buildSystemInstructions(activeMode, content)),
+      MemoryService.retrieveRelevantMemories(userId, content, 5).catch(() => []),
+    ]);
+    const memoryContext =
+      relevantMemories.length > 0
+        ? `\n\n[RELEVANT USER MEMORY CONTEXT — use only where directly helpful]\n${relevantMemories
+            .map((m) => `- (${m.category}) ${m.key}: ${m.value}`)
+            .join('\n')}`
+        : '';
+    const systemPrompt = `${systemPromptBase}${memoryContext}`;
     const gatewayMessages: GatewayMessage[] = [
       { role: 'system', content: systemPrompt },
       ...ctx.priorHistory,

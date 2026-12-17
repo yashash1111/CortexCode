@@ -28,11 +28,20 @@ export class AiProviderError extends Error {
 }
 
 export type ChatHistoryItem = { role?: string; content?: string };
+export type MediaPart = { mimeType: string; data: string; name?: string };
+export type MemoryContextItem = { category?: string; key: string; value: string };
 
 const GEMINI_FAST_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash'] as const;
 
-export function buildGeminiContents(history: ChatHistoryItem[], prompt: string) {
-  const normalized: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
+export function buildGeminiContents(
+  history: ChatHistoryItem[],
+  prompt: string,
+  mediaParts: MediaPart[] = []
+) {
+  const normalized: Array<{
+    role: 'user' | 'model';
+    parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }>;
+  }> = [];
 
   for (const item of history.slice(-30)) {
     if (!item || typeof item.content !== 'string') continue;
@@ -47,46 +56,75 @@ export function buildGeminiContents(history: ChatHistoryItem[], prompt: string) 
 
     const prev = normalized[normalized.length - 1];
     if (prev && prev.role === role) {
-      prev.parts[0].text += `\n\n${text}`;
+      prev.parts[0].text = `${prev.parts[0].text || ''}\n\n${text}`;
     } else {
       normalized.push({ role, parts: [{ text }] });
     }
   }
 
+  const userParts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [
+    { text: prompt },
+    ...mediaParts
+      .filter((m) => m && m.mimeType && m.data)
+      .slice(0, 6)
+      .map((m) => ({ inlineData: { mimeType: m.mimeType, data: m.data } })),
+  ];
+
   const prev = normalized[normalized.length - 1];
   if (prev && prev.role === 'user') {
-    prev.parts[0].text += `\n\n${prompt}`;
+    prev.parts.push(...userParts);
   } else {
-    normalized.push({ role: 'user', parts: [{ text: prompt }] });
+    normalized.push({ role: 'user', parts: userParts });
   }
 
   return normalized;
 }
 
-export function buildSystemPrompt(mode: string = 'chat'): string {
+export function buildSystemPrompt(
+  mode: string = 'chat',
+  relevantMemories: MemoryContextItem[] = []
+): string {
   const normalizedMode = (mode || 'chat').toLowerCase().trim();
-  const base =
-    `You are CortexCode AI, a genuine, intelligent conversational AI assistant, software engineering partner, technical project analyst, debugger, code reviewer, and interview preparation coach.\n` +
-    `Understand the user's actual intent and respond directly and helpfully:\n` +
-    `- For casual greetings, identity questions ("What's your name?"), or general knowledge questions, respond naturally and accurately without forcing code-review or programming templates.\n` +
-    `- For interview preparation requests, provide structured, practical preparation advice and ask clarifying questions about target role, tech stack, or timeline when helpful.\n` +
-    `- For programming, debugging, or technical explanations, provide accurate explanations and complete, runnable code in the requested language.\n` +
-    `- For code review requests, inspect the code actually provided in the conversation or ask the user to share the relevant files/snippets—never fabricate repository inspections, file reads, or test results.\n` +
+  const memoryBlock =
+    relevantMemories.length > 0
+      ? `\n\n[RELEVANT USER MEMORY CONTEXT — use only when directly helpful to the current request]\n${relevantMemories
+          .slice(0, 5)
+          .map((m) => `- (${m.category || 'Facts'}) ${m.key}: ${m.value}`)
+          .join('\n')}`
+      : '';
+
+  const core =
+    `You are CortexCode AI, a genuine, intelligent software engineering and conversational AI assistant.\n` +
+    `Core rules:\n` +
     `- Preserve and use conversation history across turns for follow-up questions.\n` +
+    `- If files, images, audio, video, or repository excerpts are attached, analyze their actual contents before answering.\n` +
+    `- Never fabricate file paths, repository inspections, execution outputs, or test results.\n` +
     `- Format responses cleanly using Markdown headings, lists, bold text, and fenced code blocks where appropriate.`;
 
   switch (normalizedMode) {
     case 'debug':
-      return `${base}\n\nActive mode: DEBUG — Focus on diagnosing errors, root causes, minimal fixes, and verification steps for the provided code/logs.`;
+      return `${core}\n\n[ACTIVE MODE: DEBUG]\n` +
+        `- Focus strictly on diagnosing real bugs from the provided code, stack traces, and logs.\n` +
+        `- Structure: 1) Symptom & Affected Flow, 2) Exact Root Cause (file paths/lines when visible), 3) Dependency / Execution Trace, 4) Minimal Safe Fix (complete runnable code in the user's language), 5) Verification & Test Commands.\n` +
+        `- Never claim code was executed unless verified execution output is provided.${memoryBlock}`;
     case 'explain':
-      return `${base}\n\nActive mode: EXPLAIN — Teach concepts clearly with intuition, step-by-step breakdowns, and concrete examples.`;
+      return `${core}\n\n[ACTIVE MODE: EXPLAIN]\n` +
+        `- Teach clearly and accurately: explain code line-by-line when requested, why it works, step-by-step execution, and practical examples.\n` +
+        `- Adapt depth to beginner, intermediate, or advanced level based on the user's prompt.\n` +
+        `- When codebases or documents are uploaded, ground every explanation in the actual uploaded content.${memoryBlock}`;
     case 'notes':
-      return `${base}\n\nActive mode: NOTES — Produce clear, well-structured study/revision notes.`;
+      return `${core}\n\n[ACTIVE MODE: NOTES]\n` +
+        `- Generate well-organized, structured technical study/engineering notes with clear headings (## / ###), concise summaries, preserved key details from large documents, worked examples, and concrete action items.${memoryBlock}`;
     case 'review':
-      return `${base}\n\nActive mode: REVIEW — Focus on correctness, security, performance, and maintainability of code shared by the user.`;
+      return `${core}\n\n[ACTIVE MODE: REVIEW]\n` +
+        `- Perform a thorough code, repository, security, performance, and architecture review.\n` +
+        `- Prioritize findings by severity (**CRITICAL**, **HIGH**, **MEDIUM**, **LOW**), citing actual file paths/evidence and providing corrected code.\n` +
+        `- Clearly distinguish verified issues from potential risks; if no code was provided, ask the user to share the relevant files.${memoryBlock}`;
     case 'chat':
     default:
-      return base;
+      return `${core}\n\n[ACTIVE MODE: CHAT]\n` +
+        `- Understand the user's actual intent and respond naturally and directly.\n` +
+        `- Support casual conversation, identity questions ("What's your name?" -> CortexCode AI), general knowledge, interview preparation, and coding assistance without forcing code-review or debugging templates unless asked.${memoryBlock}`;
   }
 }
 
@@ -152,7 +190,9 @@ function hasAnyProviderKey(): boolean {
 async function tryDirectProviderCall(
   prompt: string,
   history: ChatHistoryItem[],
-  mode: string
+  mode: string,
+  mediaParts: MediaPart[] = [],
+  relevantMemories: MemoryContextItem[] = []
 ): Promise<string> {
   if (!hasAnyProviderKey()) {
     throw new AiProviderError(
@@ -163,11 +203,11 @@ async function tryDirectProviderCall(
   }
 
   let lastError: AiProviderError | null = null;
-  const systemPrompt = buildSystemPrompt(mode);
+  const systemPrompt = buildSystemPrompt(mode, relevantMemories);
 
   const geminiKey = process.env.GEMINI_API_KEY?.trim();
   if (geminiKey) {
-    const contents = buildGeminiContents(history, prompt);
+    const contents = buildGeminiContents(history, prompt, mediaParts);
     for (const model of GEMINI_FAST_MODELS) {
       try {
         const res = await fetch(
@@ -303,14 +343,16 @@ async function tryDirectProviderCall(
 export async function generateAiResponseServer(
   prompt: string,
   history: ChatHistoryItem[] = [],
-  mode: string = 'chat'
+  mode: string = 'chat',
+  mediaParts: MediaPart[] = [],
+  relevantMemories: MemoryContextItem[] = []
 ): Promise<string> {
   const backendUrl =
     process.env.API_URL ||
     process.env.NEXT_PUBLIC_API_URL ||
     'http://localhost:3001';
 
-  if (!isBackendKnownOffline()) {
+  if (mediaParts.length === 0 && !isBackendKnownOffline()) {
     try {
       const res = await fetch(`${backendUrl}/api/demo/chat`, {
         method: 'POST',
@@ -335,7 +377,7 @@ export async function generateAiResponseServer(
     }
   }
 
-  return await tryDirectProviderCall(prompt, history, mode);
+  return await tryDirectProviderCall(prompt, history, mode, mediaParts, relevantMemories);
 }
 
 /**
@@ -346,14 +388,16 @@ export async function generateAiResponseServer(
 export async function generateAiStreamServer(
   prompt: string,
   history: ChatHistoryItem[] = [],
-  mode: string = 'chat'
+  mode: string = 'chat',
+  mediaParts: MediaPart[] = [],
+  relevantMemories: MemoryContextItem[] = []
 ): Promise<ReadableStream<Uint8Array>> {
   const encoder = new TextEncoder();
   const geminiKey = process.env.GEMINI_API_KEY?.trim();
-  const systemPrompt = buildSystemPrompt(mode);
+  const systemPrompt = buildSystemPrompt(mode, relevantMemories);
 
   if (geminiKey) {
-    const contents = buildGeminiContents(history, prompt);
+    const contents = buildGeminiContents(history, prompt, mediaParts);
 
     for (const model of GEMINI_FAST_MODELS) {
       try {
@@ -440,7 +484,7 @@ export async function generateAiStreamServer(
   }
 
   // Fallback to non-streaming direct/backend provider call (still throws AiProviderError on failure!)
-  const reply = await generateAiResponseServer(prompt, history, mode);
+  const reply = await generateAiResponseServer(prompt, history, mode, mediaParts, relevantMemories);
   return new ReadableStream<Uint8Array>({
     start(controller) {
       controller.enqueue(encoder.encode(`data: ${JSON.stringify({ content: reply })}\n\n`));

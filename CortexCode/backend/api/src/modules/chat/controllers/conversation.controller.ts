@@ -6,6 +6,7 @@ import { normalizeChatMode } from '../../ai/services/modePrompts';
 import { redactSecrets } from '../../ai/services/secretRedactor';
 import { classifyImageIntent } from '../../ai/services/imageIntent';
 import { ImageGenerationService } from '../../ai/services/imageGeneration.service';
+import { MemoryService } from '../../ai/services/memory.service';
 
 function writeSseEvent(res: Response, event: string, data: unknown) {
   if (res.writableEnded) return;
@@ -270,7 +271,17 @@ export class ConversationController {
         detail: `Running ${activeMode.toUpperCase()} mode via centralized AI gateway...`,
       });
 
-      const systemPrompt = AIService.buildSystemInstructions(activeMode, content);
+      const [systemPromptBase, relevantMemories] = await Promise.all([
+        Promise.resolve(AIService.buildSystemInstructions(activeMode, content)),
+        MemoryService.retrieveRelevantMemories(userId, content, 5).catch(() => []),
+      ]);
+      const memoryContext =
+        relevantMemories.length > 0
+          ? `\n\n[RELEVANT USER MEMORY CONTEXT — use only where directly helpful]\n${relevantMemories
+              .map((m) => `- (${m.category}) ${m.key}: ${m.value}`)
+              .join('\n')}`
+          : '';
+      const systemPrompt = `${systemPromptBase}${memoryContext}`;
       const gatewayMessages: GatewayMessage[] = [
         { role: 'system', content: systemPrompt },
         ...ctx.priorHistory,

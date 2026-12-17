@@ -128,12 +128,29 @@ export default function Composer({
       } catch { /* skip preview */ }
     } else if (type === 'audio') {
       try {
-        attached.audioUrl = await readFileAsDataURL(file);
+        const dataUrl = await readFileAsDataURL(file);
+        attached.audioUrl = dataUrl;
+        attached.preview = dataUrl;
       } catch { /* skip audio */ }
-    } else if (isTextReadable(type)) {
+    } else if (isTextReadable(type) && !file.name.toLowerCase().endsWith('.zip')) {
       try {
         attached.extractedText = await readFileAsText(file);
       } catch { /* skip text extraction */ }
+    } else {
+      try {
+        const form = new FormData();
+        form.append('file', file);
+        const ingestRes = await fetch('/api/ingest', { method: 'POST', body: form });
+        const ingestJson = await ingestRes.json().catch(() => ({}));
+        if (ingestRes.ok && ingestJson?.success && ingestJson?.data) {
+          if (typeof ingestJson.data.extractedText === 'string') {
+            attached.extractedText = ingestJson.data.extractedText;
+          }
+          if (ingestJson.data.mediaPart?.data && ingestJson.data.mediaPart?.mimeType) {
+            attached.preview = `data:${ingestJson.data.mediaPart.mimeType};base64,${ingestJson.data.mediaPart.data}`;
+          }
+        }
+      } catch { /* fall back to filename metadata */ }
     }
 
     return attached;
