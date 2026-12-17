@@ -73,7 +73,7 @@ app.use((req: Request, res: Response, next: NextFunction) => {
 // Razorpay & Resend webhooks MUST receive raw body for HMAC-SHA256 signature verification
 app.post('/api/billing/webhook', express.raw({ type: 'application/json' }), BillingController.handleWebhook);
 app.post('/api/notifications/webhooks/resend', express.raw({ type: 'application/json' }), NotificationController.handleResendWebhook);
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({ limit: '10mb' }));
 
 // Strict CORS configuration
 const allowedOrigins = [

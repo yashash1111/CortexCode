@@ -36,15 +36,12 @@ import {
   type FolderFile,
 } from '@/features/chat/types';
 
-const MAX_AGENT_FILES = 10;
-const MAX_AGENT_FILE_SIZE = 15 * 1024 * 1024;
-const AGENT_SUPPORTED_ACCEPT = [
-  '.js', '.ts', '.jsx', '.tsx', '.py', '.java', '.c', '.cpp', '.cs', '.go',
-  '.rs', '.php', '.rb', '.html', '.css', '.scss', '.sql', '.sh', '.yaml', '.yml',
-  '.json', '.xml', '.csv', '.md', '.txt', '.log', '.env', '.toml', '.ini',
-  '.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg', '.avif', '.heic',
-  '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx', '.zip',
-].join(',');
+const MAX_AGENT_FILES = 25;
+const MAX_INLINE_TEXT_BYTES = 250 * 1024; // Read first 250KB of huge text/log/csv files safely
+const MAX_INLINE_BASE64_BYTES = 2 * 1024 * 1024; // Only base64-encode images <= 2MB for multimodal AI
+const MAX_SERVER_INGEST_BYTES = 4 * 1024 * 1024; // Stay under Vercel 4.5MB serverless body limit
+const MAX_FOLDER_FILES = 500;
+const MAX_FOLDER_TEXT_READS = 40;
 
 /**
  * Capitalizes the first letter of the prompt and after sentence-ending punctuation (. ? !)
@@ -364,11 +361,6 @@ export default function MultiAgentView() {
   }, [promptInput]);
 
   const processSingleFile = useCallback(async (file: File): Promise<AttachedFile | null> => {
-    if (file.size > MAX_AGENT_FILE_SIZE) {
-      toast.showError('File Too Large', `${file.name} exceeds the 15MB limit.`);
-      return null;
-    }
-
     const type = detectFileType(file.name, file.type);
     const attached: AttachedFile = {
       id: generateFileId(),
@@ -380,14 +372,40 @@ export default function MultiAgentView() {
     };
 
     if (type === 'image') {
-      try {
-        attached.preview = await readFileAsDataURL(file);
-      } catch { /* skip preview */ }
+      if (file.size <= MAX_INLINE_BASE64_BYTES) {
+        try {
+          attached.preview = await readFileAsDataURL(file);
+        } catch {
+          attached.preview = URL.createObjectURL(file);
+        }
+      } else {
+        // Large images use lightweight object URL so browser memory never spikes
+        attached.preview = URL.createObjectURL(file);
+      }
+    } else if (type === 'audio' || file.type.startsWith('video/') || file.type === 'application/pdf') {
+      attached.preview = URL.createObjectURL(file);
+      if (file.type === 'application/pdf' && file.size <= MAX_SERVER_INGEST_BYTES) {
+        try {
+          const form = new FormData();
+          form.append('file', file);
+          const ingestRes = await fetch('/api/ingest', { method: 'POST', body: form });
+          const ingestJson = await ingestRes.json().catch(() => ({}));
+          if (ingestRes.ok && ingestJson?.success && ingestJson?.data?.extractedText) {
+            attached.extractedText = String(ingestJson.data.extractedText).slice(0, 40000);
+          }
+        } catch { /* keep metadata + object URL preview */ }
+      }
     } else if (isTextReadable(type) && !file.name.toLowerCase().endsWith('.zip')) {
       try {
-        attached.extractedText = await readFileAsText(file);
+        // Slice huge text/code/log/csv files so attaching 100MB+ logs is instant and never crashes the tab
+        const slice = file.size > MAX_INLINE_TEXT_BYTES ? file.slice(0, MAX_INLINE_TEXT_BYTES) : file;
+        const textChunk = await readFileAsText(slice as File);
+        attached.extractedText =
+          file.size > MAX_INLINE_TEXT_BYTES
+            ? `${textChunk}\n\n[Truncated preview: showing first 250 KB of ${(file.size / (1024 * 1024)).toFixed(2)} MB file]`
+            : textChunk;
       } catch { /* skip */ }
-    } else {
+    } else if (file.size <= MAX_SERVER_INGEST_BYTES) {
       try {
         const form = new FormData();
         form.append('file', file);
@@ -395,9 +413,13 @@ export default function MultiAgentView() {
         const ingestJson = await ingestRes.json().catch(() => ({}));
         if (ingestRes.ok && ingestJson?.success && ingestJson?.data) {
           if (typeof ingestJson.data.extractedText === 'string') {
-            attached.extractedText = ingestJson.data.extractedText;
+            attached.extractedText = ingestJson.data.extractedText.slice(0, 40000);
           }
-          if (ingestJson.data.mediaPart?.data && ingestJson.data.mediaPart?.mimeType) {
+          if (
+            ingestJson.data.mediaPart?.data &&
+            ingestJson.data.mediaPart?.mimeType &&
+            String(ingestJson.data.mediaPart.data).length < MAX_INLINE_BASE64_BYTES * 1.4
+          ) {
             attached.preview = `data:${ingestJson.data.mediaPart.mimeType};base64,${ingestJson.data.mediaPart.data}`;
           }
         }
@@ -405,16 +427,25 @@ export default function MultiAgentView() {
     }
 
     return attached;
-  }, [toast]);
+  }, []);
 
   const processFiles = useCallback(async (fileList: FileList | File[]) => {
     const incoming = Array.from(fileList);
-    if (attachedFiles.length + incoming.length > MAX_AGENT_FILES) {
-      toast.showWarning('Attachment Limit', `Up to ${MAX_AGENT_FILES} attachments per run.`);
+    if (incoming.length === 0) return;
+
+    const remainingSlots = Math.max(0, MAX_AGENT_FILES - attachedFiles.length);
+    if (remainingSlots === 0) {
+      toast.showWarning('Attachment Limit', `Up to ${MAX_AGENT_FILES} attachments per run. Remove an item to add more.`);
       return;
     }
+
+    const toProcess = incoming.slice(0, remainingSlots);
+    if (incoming.length > remainingSlots) {
+      toast.showInfo('Attachment Cap', `Attached the first ${remainingSlots} files (max ${MAX_AGENT_FILES} per run).`);
+    }
+
     const processed: AttachedFile[] = [];
-    for (const file of incoming) {
+    for (const file of toProcess) {
       const item = await processSingleFile(file);
       if (item) processed.push(item);
     }
@@ -422,26 +453,30 @@ export default function MultiAgentView() {
       setAttachedFiles((prev) => [...prev, ...processed]);
       toast.showSuccess(
         processed.length === 1 ? 'File Attached' : `${processed.length} Files Attached`,
-        processed.map((f) => f.name).join(', ')
+        processed.slice(0, 3).map((f) => f.name).join(', ') + (processed.length > 3 ? ` +${processed.length - 3} more` : '')
       );
       requestAnimationFrame(() => textareaRef.current?.focus());
     }
   }, [attachedFiles.length, processSingleFile, toast]);
 
-  const processFolderFiles = useCallback(async (fileList: FileList) => {
+  const processFolderFiles = useCallback(async (fileList: FileList | File[]) => {
     const files = Array.from(fileList);
     const validFiles = files.filter((file) => {
       const parts = (file as File & { webkitRelativePath?: string }).webkitRelativePath?.split('/') || [];
       return !parts.some((p) => IGNORED_FOLDERS.has(p));
     });
     if (validFiles.length === 0) {
-      toast.showInfo('Empty Folder', 'No supported source files found in that folder.');
+      toast.showInfo('Empty Folder', 'No files found in that folder (ignored build/node_modules directories).');
       return;
     }
+
+    const cappedFiles = validFiles.slice(0, MAX_FOLDER_FILES);
     const folderName =
-      (validFiles[0] as File & { webkitRelativePath?: string }).webkitRelativePath?.split('/')[0] || 'Folder';
+      (cappedFiles[0] as File & { webkitRelativePath?: string }).webkitRelativePath?.split('/')[0] || 'Folder';
     const folderContents: FolderFile[] = [];
-    for (const file of validFiles) {
+    let textReadCount = 0;
+
+    for (const file of cappedFiles) {
       const relativePath = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
       const type = detectFileType(file.name, file.type);
       const item: FolderFile = {
@@ -451,17 +486,20 @@ export default function MultiAgentView() {
         mimeType: file.type || 'application/octet-stream',
         type: type === 'folder' ? 'code' : (type as FolderFile['type']),
       };
-      if (isTextReadable(type) && file.size < 500 * 1024) {
+      if (isTextReadable(type) && textReadCount < MAX_FOLDER_TEXT_READS) {
         try {
-          item.extractedText = await readFileAsText(file);
+          const slice = file.size > 30 * 1024 ? file.slice(0, 30 * 1024) : file;
+          item.extractedText = await readFileAsText(slice as File);
+          textReadCount += 1;
         } catch { /* skip */ }
       }
       folderContents.push(item);
     }
+
     const totalSize = validFiles.reduce((sum, f) => sum + f.size, 0);
     const folderAttachment: AttachedFile = {
       id: generateFileId(),
-      file: validFiles[0],
+      file: cappedFiles[0],
       name: folderName,
       type: 'folder',
       mimeType: 'inode/directory',
@@ -469,11 +507,88 @@ export default function MultiAgentView() {
       isFolder: true,
       folderName,
       folderContents,
+      folderFileCount: validFiles.length,
     };
     setAttachedFiles((prev) => [...prev, folderAttachment]);
-    toast.showSuccess('Folder Attached', `${folderName} (${validFiles.length} files)`);
+    toast.showSuccess(
+      'Folder Attached',
+      `${folderName} (${validFiles.length} file${validFiles.length === 1 ? '' : 's'})`
+    );
     requestAnimationFrame(() => textareaRef.current?.focus());
   }, [toast]);
+
+  // Prevent browser default navigation when dragging/dropping files or folders onto Multi-Agent
+  useEffect(() => {
+    const preventNav = (e: DragEvent) => {
+      e.preventDefault();
+    };
+    const handleGlobalDrop = async (e: DragEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const dt = e.dataTransfer;
+      if (!dt) return;
+
+      // Support dropped folders via FileSystemEntry API when available
+      const items = Array.from(dt.items || []);
+      const entries = items
+        .map((it) => (it as DataTransferItem & { webkitGetAsEntry?: () => any }).webkitGetAsEntry?.())
+        .filter(Boolean);
+
+      const hasDir = entries.some((entry) => entry?.isDirectory);
+      if (hasDir) {
+        const collected: File[] = [];
+        const walkEntry = async (entry: any, prefix: string): Promise<void> => {
+          if (collected.length >= MAX_FOLDER_FILES) return;
+          if (entry.isFile) {
+            await new Promise<void>((resolve) => {
+              entry.file(
+                (f: File) => {
+                  const relPath = prefix ? `${prefix}/${f.name}` : f.name;
+                  try {
+                    Object.defineProperty(f, 'webkitRelativePath', { value: relPath, configurable: true });
+                  } catch { /* ignore */ }
+                  collected.push(f);
+                  resolve();
+                },
+                () => resolve()
+              );
+            });
+          } else if (entry.isDirectory) {
+            if (IGNORED_FOLDERS.has(entry.name)) return;
+            const reader = entry.createReader();
+            const readBatch = (): Promise<any[]> =>
+              new Promise((resolve) => reader.readEntries((res: any[]) => resolve(res || []), () => resolve([])));
+            let batch = await readBatch();
+            while (batch.length > 0 && collected.length < MAX_FOLDER_FILES) {
+              for (const child of batch) {
+                await walkEntry(child, prefix ? `${prefix}/${entry.name}` : entry.name);
+              }
+              batch = await readBatch();
+            }
+          }
+        };
+
+        for (const entry of entries) {
+          await walkEntry(entry, '');
+        }
+        if (collected.length > 0) {
+          await processFolderFiles(collected);
+          return;
+        }
+      }
+
+      if (dt.files && dt.files.length > 0) {
+        await processFiles(dt.files);
+      }
+    };
+
+    window.addEventListener('dragover', preventNav);
+    window.addEventListener('drop', handleGlobalDrop);
+    return () => {
+      window.removeEventListener('dragover', preventNav);
+      window.removeEventListener('drop', handleGlobalDrop);
+    };
+  }, [processFiles, processFolderFiles]);
 
   const handleRunAgent = async (customPrompt?: string) => {
     const rawText = (customPrompt ?? promptInput).trim();
@@ -518,6 +633,7 @@ export default function MultiAgentView() {
 
     const attachmentContextParts: string[] = [];
     const mediaParts: Array<{ mimeType: string; data: string }> = [];
+    let totalMediaBase64Chars = 0;
 
     for (const f of filesSnapshot) {
       if (f.isFolder && f.folderContents) {
@@ -525,17 +641,20 @@ export default function MultiAgentView() {
           .slice(0, 40)
           .map((fc) =>
             fc.extractedText
-              ? `--- ${fc.path} (${fc.size} B) ---\n${fc.extractedText.slice(0, 8000)}`
+              ? `--- ${fc.path} (${fc.size} B) ---\n${fc.extractedText.slice(0, 6000)}`
               : `--- ${fc.path} (${fc.size} B, ${fc.mimeType}) ---`
           )
           .join('\n\n');
         attachmentContextParts.push(
-          `[Attached Folder: ${f.folderName || f.name} | ${f.folderContents.length} files | ${f.size} B]\n${tree}`
+          `[Attached Folder: ${f.folderName || f.name} | ${f.folderFileCount || f.folderContents.length} files | ${f.size} B]\n${tree}`
         );
-      } else if (f.type === 'image' && f.preview?.includes(',')) {
+      } else if (f.type === 'image' && f.preview?.startsWith('data:') && f.preview.includes(',')) {
         const [meta, base64] = f.preview.split(',');
         const mime = meta.match(/data:([^;]+)/)?.[1] || f.mimeType || 'image/png';
-        if (base64) mediaParts.push({ mimeType: mime, data: base64 });
+        if (base64 && totalMediaBase64Chars + base64.length <= 2_800_000) {
+          mediaParts.push({ mimeType: mime, data: base64 });
+          totalMediaBase64Chars += base64.length;
+        }
         attachmentContextParts.push(`[Attached Image: ${f.name} (${f.size} B)]`);
       } else if (f.extractedText) {
         attachmentContextParts.push(
@@ -546,9 +665,10 @@ export default function MultiAgentView() {
       }
     }
 
+    const joinedAttachments = attachmentContextParts.join('\n\n').slice(0, 80000);
     const combinedMessage =
-      attachmentContextParts.length > 0
-        ? `${attachmentContextParts.join('\n\n')}\n\nUser Prompt:\n${text || 'Analyze the attached files.'}`
+      joinedAttachments.length > 0
+        ? `${joinedAttachments}\n\nUser Prompt:\n${text || 'Analyze the attached files.'}`
         : text;
 
     const agentSystemContext =
@@ -1076,7 +1196,6 @@ export default function MultiAgentView() {
               ref={fileInputRef}
               type="file"
               multiple
-              accept={AGENT_SUPPORTED_ACCEPT}
               onChange={(e) => {
                 if (e.target.files?.length) {
                   void processFiles(e.target.files);
