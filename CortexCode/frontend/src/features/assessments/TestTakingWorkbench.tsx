@@ -311,6 +311,7 @@ export default function TestTakingWorkbench({
 
     try {
       const res = await axios.post(`${getApiUrl()}/api/assessments/sessions/${sessionId}/code/run`, {
+        questionId: currentQ.id,
         code,
         language: selectedLanguage,
         testCases: currentQ.testCases || []

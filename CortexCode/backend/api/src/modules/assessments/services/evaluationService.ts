@@ -292,6 +292,30 @@ export class EvaluationService {
             : 0;
     const objectiveMarks = EvaluationService.formatScore(passedRatio * maxMarks);
 
+    if (execResult.serviceUnavailable) {
+      return {
+        questionId: question.id,
+        compilationStatus: 'ERROR',
+        passedTests: 0,
+        totalTests: execResult.totalCount,
+        runtimeMs: execResult.runtimeMs,
+        memoryMb: 0,
+        marksAwarded: 0,
+        maxMarks,
+        aiCodeReview: {
+          timeComplexity: 'N/A',
+          spaceComplexity: 'N/A',
+          codeQualityScore: 0,
+          readabilityScore: 0,
+          maintainabilityScore: 0,
+          strengths: [],
+          improvements: ['Isolated code execution service was unavailable during evaluation; 0 coding marks awarded.'],
+          securityNotes: 'Execution deferred (fail-closed).'
+        },
+        evaluatedAt: new Date().toISOString()
+      };
+    }
+
     // 2. AI Code Analysis (Complexity & Quality Analysis)
     const detectedComplexity = code.includes('for (') && code.split('for (').length > 2
       ? { time: 'O(N^2)', space: 'O(1)' }

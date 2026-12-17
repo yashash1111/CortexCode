@@ -720,7 +720,7 @@ export class AssessmentController {
   static async startSession(req: Request, res: Response) {
     try {
       const { id } = req.params;
-      const userId = req.user?.userId || 'usr-candidate-' + (req.ip || 'local');
+      const userId = req.user!.userId;
       let assessment = inMemoryAssessments.get(id) || SEED_ASSESSMENTS.find(a => a.id === id) || SEED_ASSESSMENTS[0];
 
       if (assessment.status === 'DRAFT' || assessment.status === 'ARCHIVED') {
@@ -919,7 +919,7 @@ export class AssessmentController {
         });
       }
 
-      const { code, language, testCases } = req.body;
+      const { code, language, testCases, questionId } = req.body;
       if (typeof code !== 'string' || code.length > 100_000) {
         return res.status(400).json({
           success: false,
@@ -933,7 +933,24 @@ export class AssessmentController {
         });
       }
 
-      const result = await executeCandidateCode(code, language, testCases || []);
+      // Resolve server-controlled public testCases when questionId is provided (never expose hiddenTests)
+      let casesToExecute = testCases || [];
+      if (questionId && typeof questionId === 'string') {
+        const assessmentId = existingSession?.assessmentId || 'asm-101';
+        const assessment =
+          inMemoryAssessments.get(assessmentId) ||
+          SEED_ASSESSMENTS.find((a) => a.id === assessmentId) ||
+          SEED_ASSESSMENTS[0];
+        const serverQ = (assessment?.questions || []).find((q: any) => q.id === questionId);
+        if (serverQ && Array.isArray(serverQ.testCases) && serverQ.testCases.length > 0) {
+          casesToExecute = serverQ.testCases.map((tc: any) => ({
+            input: String(tc.input ?? ''),
+            expectedOutput: String(tc.expectedOutput ?? tc.output ?? ''),
+          }));
+        }
+      }
+
+      const result = await executeCandidateCode(code, language, casesToExecute);
       if (result.serviceUnavailable) {
         return res.status(503).json({
           success: false,
@@ -1069,11 +1086,14 @@ export class AssessmentController {
       const { type, details } = req.body;
 
       let session = inMemorySessions.get(sessionId);
+      if (session && !isSessionOwnerOrAdmin(session, req)) {
+        return res.status(403).json({ success: false, error: { message: 'Access denied to this assessment session.' } });
+      }
       if (!session) {
         session = {
           id: sessionId,
           assessmentId: 'asm-101',
-          userId: 'usr-candidate',
+          userId: req.user!.userId,
           status: 'ACTIVE',
           fullscreenExitCount: 0,
           tabSwitchCount: 0,
@@ -1129,7 +1149,14 @@ export class AssessmentController {
   static async getEvaluationStatus(req: Request, res: Response) {
     try {
       const { sessionId } = req.params;
+      const session = inMemorySessions.get(sessionId);
+      if (session && !isSessionOwnerOrAdmin(session, req)) {
+        return res.status(403).json({ success: false, error: { message: 'Access denied to this assessment session.' } });
+      }
       const result = inMemoryResults.get(sessionId);
+      if (result && result.userId && result.userId !== req.user?.userId) {
+        return res.status(403).json({ success: false, error: { message: 'Access denied to this assessment result.' } });
+      }
 
       if (!result) {
         return res.status(200).json({
@@ -1170,96 +1197,23 @@ export class AssessmentController {
   static async getResult(req: Request, res: Response) {
     try {
       const { sessionId } = req.params;
-      let result = inMemoryResults.get(sessionId);
-
-      if (!result) {
-        // Fallback robust result
-        result = {
-          id: `res-${sessionId}`,
-          sessionId,
-          assessmentTitle: 'Data Structures & Algorithms Screening',
-          overallScore: 84,
-          totalMarks: 100,
-          obtainedMarks: 84,
-          mcqScore: 90,
-          codingScore: 85,
-          subjectiveScore: 80,
-          comprehensionScore: 80,
-          subjectBreakdown: {
-            'Data Structures': 90,
-            'Algorithms': 84,
-            'Java': 91,
-            'DBMS': 76
-          },
-          topicAnalysis: [
-            { topic: 'Trees & Complexity', subject: 'Data Structures', earnedPoints: 10, totalPoints: 10, percentage: 100, status: 'Strong' },
-            { topic: 'Arrays & Hashing', subject: 'Algorithms', earnedPoints: 26, totalPoints: 30, percentage: 86.67, status: 'Strong' },
-            { topic: 'Collections & Hash Tables', subject: 'Java', earnedPoints: 21, totalPoints: 25, percentage: 84, status: 'Strong' },
-            { topic: 'Hardware Locality', subject: 'Operating Systems', earnedPoints: 19, totalPoints: 25, percentage: 76, status: 'Developing' }
-          ],
-          knowledgeGaps: {
-            strong: ['Trees & Complexity', 'Arrays & Hashing', 'Collections & Hash Tables'],
-            developing: ['Hardware Locality'],
-            needsImprovement: ['Graph Algorithms']
-          },
-          recommendations: [
-            {
-              id: 'rec-1',
-              topic: 'Graph Algorithms',
-              subject: 'Data Structures',
-              actionType: 'coding_challenge',
-              actionLabel: 'Solve 5 Graph Problems',
-              description: 'Practice BFS/DFS traversal and shortest-path DAG algorithms.',
-              targetCount: 5,
-              difficulty: 'Intermediate'
-            },
-            {
-              id: 'rec-2',
-              topic: 'Hardware Locality',
-              subject: 'Operating Systems',
-              actionType: 'study',
-              actionLabel: 'Start OS Memory Architecture Session',
-              description: 'Review cache lines, spatial locality, and page fault dynamics.',
-              targetCount: 1,
-              difficulty: 'Intermediate'
-            }
-          ],
-          learningPath: {
-            currentLevel: 'Intermediate',
-            targetDomain: 'Software Engineering',
-            progressionSteps: [
-              { step: 1, title: 'Foundational Graph Theory', description: 'Review adjacency representations & BFS/DFS.', estimatedHours: 3 },
-              { step: 2, title: 'Shortest Paths & Spanning Trees', description: 'Implement Dijkstra and Kruskal algorithms.', estimatedHours: 4 },
-              { step: 3, title: 'Advanced Dynamic Programming on Trees', description: 'Tree knapsack and centroid decomposition.', estimatedHours: 6 }
-            ]
-          },
-          integritySummary: {
-            status: 'Normal',
-            cameraMaintained: true,
-            microphoneMaintained: true,
-            screenShareMaintained: true,
-            fullscreenExits: 0,
-            tabSwitches: 1,
-            terminated: false,
-            integrityNotes: ['Consistent focus maintained throughout testing window.']
-          },
-          strengths: ['Strong algorithmic complexity reasoning', 'Clean, type-safe coding solutions'],
-          weaknesses: ['Review complex cache line locality mechanics'],
-          aiReport: `### AI Performance Intelligence Report\n\nOverall Rating: **Strong (84%)**\n\nCandidate demonstrated deep foundational awareness in Data Structures and algorithmic problem solving.`,
-          evaluationStatus: 'COMPLETED',
-          evaluatorVersion: 'v3.2.0-cortex',
-          auditTrail: [
-            { event: 'Assessment Submitted', timestamp: new Date().toISOString(), actor: 'candidate' },
-            { event: 'Result Finalized', timestamp: new Date().toISOString(), actor: 'ResultAggregator' }
-          ],
-          submittedAt: 'Today'
-        };
+      const session = inMemorySessions.get(sessionId);
+      if (session && !isSessionOwnerOrAdmin(session, req)) {
+        return res.status(403).json({ success: false, error: { message: 'Access denied to this assessment result.' } });
+      }
+      const result = inMemoryResults.get(sessionId);
+      if (result && result.userId && result.userId !== req.user?.userId) {
+        return res.status(403).json({ success: false, error: { message: 'Access denied to this assessment result.' } });
       }
 
-      return res.status(200).json({
-        success: true,
-        data: { result }
-      });
+      if (!result) {
+        return res.status(404).json({
+          success: false,
+          error: { message: 'Assessment result not found.' }
+        });
+      }
+
+      return res.status(200).json({ success: true, data: { result } });
     } catch {
       return res.status(500).json({ success: false, error: { message: 'Failed to load assessment result.' } });
     }
