@@ -430,10 +430,14 @@ test('Proctoring violations terminate session at 3 violations and block further 
   await AssessmentController.startSession({ ...userReq, params: { id: 'asm-101' } } as any, startRes);
   const sessionId = startRes.body.data.session.id;
 
+  const eventTypes = ['TAB_SWITCH', 'FULLSCREEN_EXIT', 'TAB_SWITCH'];
   for (let i = 0; i < 3; i++) {
+    if (i === 2) {
+      await new Promise((res) => setTimeout(res, 2100));
+    }
     const r = createMockRes();
     await AssessmentController.recordProctoringViolation(
-      { ...userReq, params: { sessionId }, body: { type: 'TAB_SWITCH', details: `Switch #${i + 1}` } } as any,
+      { ...userReq, params: { sessionId }, body: { type: eventTypes[i], details: `Violation #${i + 1}` } } as any,
       r
     );
     assert.equal(r.statusCode, 200);

@@ -9,7 +9,7 @@ import {
 } from '../services/aiAssessmentService';
 import { executeCandidateCode } from '../services/codeExecutionService';
 import { EvaluationService, EvaluationResultPayload } from '../services/evaluationService';
-import { resolveAdminContext } from '../../admin/services/adminHierarchy';
+import { resolveAdminContext, GranularAdminPermission } from '../../admin/services/adminHierarchy';
 
 
 
@@ -21,6 +21,8 @@ const inMemoryResults = new Map<string, any>();
 const inMemoryQuestionBank = new Map<string, GeneratedQuestion>();
 const inFlightSubmissions = new Map<string, Promise<any>>();
 const codeRunRateLimits = new Map<string, { count: number; resetAt: number }>();
+const proctorRateLimits = new Map<string, { count: number; resetAt: number }>();
+const proctorLastEventMap = new Map<string, number>();
 
 const ALLOWED_PROCTOR_EVENT_TYPES = new Set([
   'FULLSCREEN_EXIT',
@@ -30,6 +32,30 @@ const ALLOWED_PROCTOR_EVENT_TYPES = new Set([
   'CAMERA_LOST',
   'SECURITY_EVENT',
 ]);
+
+function checkProctorQuota(userId: string, sessionId: string): boolean {
+  const key = `${userId}:${sessionId}`;
+  const now = Date.now();
+  const entry = proctorRateLimits.get(key);
+  if (!entry || now >= entry.resetAt) {
+    proctorRateLimits.set(key, { count: 1, resetAt: now + 60_000 });
+    return true;
+  }
+  if (entry.count >= 30) return false;
+  entry.count += 1;
+  return true;
+}
+
+function isDuplicateProctorEvent(sessionId: string, eventType: string, windowMs = 2000): boolean {
+  const key = `${sessionId}:${eventType}`;
+  const now = Date.now();
+  const last = proctorLastEventMap.get(key);
+  if (last !== undefined && now - last < windowMs) {
+    return true;
+  }
+  proctorLastEventMap.set(key, now);
+  return false;
+}
 
 function sanitizeQuestionsForCandidate(questions: any[] = []) {
   return questions.map((q: any) => {
@@ -70,20 +96,33 @@ function checkCodeRunQuota(userId: string): boolean {
   return true;
 }
 
-async function isSessionOwnerOrAdmin(session: any, req: Request): Promise<boolean> {
+async function hasAdminPermission(userId: string, permission: GranularAdminPermission): Promise<boolean> {
+  const adminCtx = await resolveAdminContext(userId).catch(() => null);
+  if (!adminCtx || adminCtx.isLocked) return false;
+  if (adminCtx.isMainSuperAdmin) return true;
+  return adminCtx.permissions.has(permission);
+}
+
+async function isSessionOwnerOrAdmin(
+  session: any,
+  req: Request,
+  requiredPermission: GranularAdminPermission = 'sessions.manage'
+): Promise<boolean> {
   const userId = req.user?.userId;
   if (!userId) return false;
   if (!session?.userId || session.userId === userId) return true;
-  const adminCtx = await resolveAdminContext(userId).catch(() => null);
-  return !!adminCtx;
+  return hasAdminPermission(userId, requiredPermission);
 }
 
-async function isAssessmentCreatorOrAdmin(assessment: any, req: Request): Promise<boolean> {
+async function isAssessmentCreatorOrAdmin(
+  assessment: any,
+  req: Request,
+  requiredPermission: GranularAdminPermission = 'sessions.manage'
+): Promise<boolean> {
   const userId = req.user?.userId;
   if (!userId) return false;
   if (assessment?.createdBy === userId) return true;
-  const adminCtx = await resolveAdminContext(userId).catch(() => null);
-  return !!adminCtx;
+  return hasAdminPermission(userId, requiredPermission);
 }
 
 // Seed default Question Bank into memory
@@ -354,9 +393,11 @@ export class AssessmentController {
         if (statusFilter && statusFilter !== 'ALL') {
           filtered = allAssessments.filter(a => (a.status || 'PUBLISHED').toUpperCase() === statusFilter.toUpperCase());
         }
-        const adminCtx = req.user?.userId ? await resolveAdminContext(req.user.userId).catch(() => null) : null;
+        const canReadAll = req.user?.userId
+          ? await hasAdminPermission(req.user.userId, 'analytics.read')
+          : false;
         filtered = filtered.map(a =>
-          adminCtx || a.createdBy === req.user?.userId
+          canReadAll || a.createdBy === req.user?.userId
             ? a
             : { ...a, questions: sanitizeQuestionsForCandidate(a.questions || []) }
         );
@@ -408,7 +449,7 @@ export class AssessmentController {
 
       // If creator view requested, verify creator or admin ownership before returning answers/hidden tests
       if (view === 'creator') {
-        if (!(await isAssessmentCreatorOrAdmin(assessment, req))) {
+        if (!(await isAssessmentCreatorOrAdmin(assessment, req, 'analytics.read'))) {
           return res.status(403).json({
             success: false,
             error: { message: 'Creator or Admin authorization required for un-sanitized assessment view.' }
@@ -1089,6 +1130,17 @@ export class AssessmentController {
       const { answers } = req.body;
 
       let session = inMemorySessions.get(sessionId);
+      let dbSession: any = null;
+      if (!session) {
+        dbSession = await prisma.assessmentSession.findUnique({ where: { id: sessionId } }).catch(() => null);
+        if (dbSession) {
+          session = dbSession;
+          inMemorySessions.set(sessionId, session);
+        }
+      } else {
+        dbSession = await prisma.assessmentSession.findUnique({ where: { id: sessionId } }).catch(() => null);
+      }
+
       if (session && !(await isSessionOwnerOrAdmin(session, req))) {
         return res.status(403).json({ success: false, error: { message: 'Access denied to this assessment session.' } });
       }
@@ -1097,15 +1149,17 @@ export class AssessmentController {
         inMemorySessions.set(sessionId, session);
       }
 
-      // Idempotent return if already submitted
-      if (session.status === 'SUBMITTED' && inMemoryResults.has(sessionId)) {
-        return res.status(200).json({
-          success: true,
-          message: 'Assessment was already submitted.',
-          data: { result: inMemoryResults.get(sessionId) }
-        });
-      }
+      // Idempotent return if already submitted (check both memory and DB for process restart survival)
       if (session.status === 'SUBMITTED') {
+        const cached = inMemoryResults.get(sessionId) || await prisma.assessmentResult.findUnique({ where: { sessionId } }).catch(() => null);
+        if (cached) {
+          inMemoryResults.set(sessionId, cached);
+          return res.status(200).json({
+            success: true,
+            message: 'Assessment was already submitted.',
+            data: { result: cached }
+          });
+        }
         return res.status(409).json({ success: false, error: { message: 'Assessment session was already submitted.' } });
       }
       if (session.status === 'TERMINATED') {
@@ -1114,17 +1168,53 @@ export class AssessmentController {
       // Allow 60s grace window for auto-submit at timer expiration
       if (session.status === 'EXPIRED' || isSessionExpired(session, 60_000)) {
         session.status = 'EXPIRED';
+        if (dbSession) {
+          await prisma.assessmentSession.updateMany({
+            where: { id: sessionId, status: 'ACTIVE' },
+            data: { status: 'EXPIRED' }
+          }).catch(() => {});
+        }
         return res.status(409).json({ success: false, error: { message: 'Assessment session submission deadline has expired.' } });
       }
 
-      // Prevent concurrent duplicate evaluations for the same sessionId
-      if (inFlightSubmissions.has(sessionId)) {
-        const resultData = await inFlightSubmissions.get(sessionId);
-        return res.status(200).json({
-          success: true,
-          message: 'Assessment was already submitted.',
-          data: { result: resultData }
+      // Distributed DB-backed atomic claim when session exists in PostgreSQL
+      let claimedInDb = false;
+      if (dbSession) {
+        const claimed = await prisma.assessmentSession.updateMany({
+          where: { id: sessionId, status: 'ACTIVE' },
+          data: { status: 'SUBMITTING' }
         });
+        if (claimed.count === 0) {
+          const existingDbResult = await prisma.assessmentResult.findUnique({ where: { sessionId } }).catch(() => null);
+          if (existingDbResult) {
+            inMemoryResults.set(sessionId, existingDbResult);
+            return res.status(200).json({
+              success: true,
+              message: 'Assessment was already submitted.',
+              data: { result: existingDbResult }
+            });
+          }
+          return res.status(409).json({
+            success: false,
+            error: { message: 'Assessment submission is already in progress.' }
+          });
+        }
+        claimedInDb = true;
+      } else {
+        if (session.status === 'SUBMITTING' && !inFlightSubmissions.has(sessionId)) {
+          return res.status(409).json({
+            success: false,
+            error: { message: 'Assessment submission is already in progress.' }
+          });
+        }
+        if (inFlightSubmissions.has(sessionId)) {
+          const resultData = await inFlightSubmissions.get(sessionId);
+          return res.status(200).json({
+            success: true,
+            message: 'Assessment was already submitted.',
+            data: { result: resultData }
+          });
+        }
       }
 
       const submissionPromise = (async () => {
@@ -1148,6 +1238,7 @@ export class AssessmentController {
           });
         }
 
+        // Long AI/Judge0 evaluation runs OUTSIDE any DB transaction
         const evaluatedPayload: EvaluationResultPayload = await EvaluationService.evaluateAssessmentSubmission(
           assessment,
           session,
@@ -1165,10 +1256,7 @@ export class AssessmentController {
           submittedAt: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
         };
 
-        session.status = 'SUBMITTED';
-        session.submittedAt = new Date().toISOString();
-        inMemoryResults.set(sessionId, resultData);
-
+        // Short atomic DB transaction for final result + session completion
         try {
           await prisma.$transaction(async (tx) => {
             await tx.assessmentResult.upsert({
@@ -1206,8 +1294,27 @@ export class AssessmentController {
               },
               update: {}
             });
+            if (claimedInDb) {
+              await tx.assessmentSession.updateMany({
+                where: { id: sessionId, status: 'SUBMITTING' },
+                data: { status: 'SUBMITTED', submittedAt: new Date() }
+              });
+            }
           });
-        } catch { /* memory store serves request when seed assessment is not persisted in DB */ }
+        } catch (txErr) {
+          if (claimedInDb) {
+            await prisma.assessmentSession.updateMany({
+              where: { id: sessionId, status: 'SUBMITTING' },
+              data: { status: 'ACTIVE' }
+            }).catch(() => {});
+            throw txErr;
+          }
+          // When running against in-memory seed assessments without DB rows, memory store serves request
+        }
+
+        session.status = 'SUBMITTED';
+        session.submittedAt = new Date().toISOString();
+        inMemoryResults.set(sessionId, resultData);
 
         return resultData;
       })();
@@ -1222,6 +1329,12 @@ export class AssessmentController {
         });
       } catch (err) {
         if (session.status === 'SUBMITTING') session.status = 'ACTIVE';
+        if (claimedInDb) {
+          await prisma.assessmentSession.updateMany({
+            where: { id: sessionId, status: 'SUBMITTING' },
+            data: { status: 'ACTIVE' }
+          }).catch(() => {});
+        }
         throw err;
       } finally {
         inFlightSubmissions.delete(sessionId);
@@ -1242,26 +1355,43 @@ export class AssessmentController {
       if (!eventType) {
         return res.status(400).json({ success: false, error: { message: 'Invalid proctoring event type.' } });
       }
+      if (!checkProctorQuota(req.user!.userId, sessionId)) {
+        return res.status(429).json({ success: false, error: { message: 'Proctoring event rate limit exceeded.' } });
+      }
       const safeDetails = typeof details === 'string' ? details.slice(0, 500) : 'Proctoring event logged.';
 
       let session = inMemorySessions.get(sessionId);
-      if (session && !(await isSessionOwnerOrAdmin(session, req))) {
-        return res.status(403).json({ success: false, error: { message: 'Access denied to this assessment session.' } });
-      }
-      if (session && session.status === 'SUBMITTED') {
-        return res.status(409).json({ success: false, error: { message: 'Cannot record proctoring events after submission.' } });
+      if (!session) {
+        const dbSession = await prisma.assessmentSession.findUnique({ where: { id: sessionId } }).catch(() => null);
+        if (dbSession) {
+          session = dbSession;
+          inMemorySessions.set(sessionId, session);
+        }
       }
       if (!session) {
-        session = {
-          id: sessionId,
-          assessmentId: 'asm-101',
-          userId: req.user!.userId,
-          status: 'ACTIVE',
-          fullscreenExitCount: 0,
-          tabSwitchCount: 0,
-          proctoringEvents: []
-        };
-        inMemorySessions.set(sessionId, session);
+        return res.status(404).json({ success: false, error: { message: 'Active session not found.' } });
+      }
+      if (!(await isSessionOwnerOrAdmin(session, req, 'sessions.manage'))) {
+        return res.status(403).json({ success: false, error: { message: 'Access denied to this assessment session.' } });
+      }
+      if (session.status === 'SUBMITTED' || session.status === 'TERMINATED' || session.status === 'EXPIRED') {
+        return res.status(409).json({ success: false, error: { message: `Cannot record proctoring events for a ${session.status.toLowerCase()} session.` } });
+      }
+
+      if (isDuplicateProctorEvent(sessionId, eventType)) {
+        const totalViolations = (session.fullscreenExitCount || 0) + (session.tabSwitchCount || 0);
+        return res.status(200).json({
+          success: true,
+          deduplicated: true,
+          data: {
+            fullscreenExitCount: session.fullscreenExitCount || 0,
+            tabSwitchCount: session.tabSwitchCount || 0,
+            totalViolations,
+            status: session.status,
+            terminated: session.status === 'TERMINATED',
+            terminationReason: session.terminationReason
+          }
+        });
       }
 
       if (!session.proctoringEvents) session.proctoringEvents = [];
@@ -1373,12 +1503,12 @@ export class AssessmentController {
   static async getResult(req: Request, res: Response) {
     try {
       const { sessionId } = req.params;
-      const session = inMemorySessions.get(sessionId);
-      if (session && !(await isSessionOwnerOrAdmin(session, req))) {
+      const session = inMemorySessions.get(sessionId) || await prisma.assessmentSession.findUnique({ where: { id: sessionId } }).catch(() => null);
+      if (session && !(await isSessionOwnerOrAdmin(session, req, 'analytics.read'))) {
         return res.status(403).json({ success: false, error: { message: 'Access denied to this assessment result.' } });
       }
-      const result = inMemoryResults.get(sessionId);
-      if (result && result.userId && !(await isSessionOwnerOrAdmin({ userId: result.userId }, req))) {
+      const result = inMemoryResults.get(sessionId) || await prisma.assessmentResult.findUnique({ where: { sessionId } }).catch(() => null);
+      if (result && result.userId && !(await isSessionOwnerOrAdmin({ userId: result.userId }, req, 'analytics.read'))) {
         return res.status(403).json({ success: false, error: { message: 'Access denied to this assessment result.' } });
       }
 
@@ -1473,7 +1603,7 @@ export class AssessmentController {
       if (!assessment) {
         return res.status(404).json({ success: false, error: { message: 'Assessment not found.' } });
       }
-      if (!(await isAssessmentCreatorOrAdmin(assessment, req))) {
+      if (!(await isAssessmentCreatorOrAdmin(assessment, req, 'analytics.read'))) {
         return res.status(403).json({ success: false, error: { message: 'Creator or Admin authorization required for analytics.' } });
       }
 
@@ -1539,7 +1669,7 @@ export class AssessmentController {
     try {
       const { id } = req.params;
       const assessment = inMemoryAssessments.get(id) || SEED_ASSESSMENTS.find(a => a.id === id);
-      if (!(await isAssessmentCreatorOrAdmin(assessment, req))) {
+      if (!(await isAssessmentCreatorOrAdmin(assessment, req, 'analytics.read'))) {
         return res.status(403).json({ success: false, error: { message: 'Creator or Admin authorization required to export results.' } });
       }
       const format = (req.query.format as string) || 'json';
@@ -1571,10 +1701,12 @@ export class AssessmentController {
   static async getHistory(req: Request, res: Response) {
     try {
       const userId = req.user!.userId;
+      const seenSessionIds = new Set<string>();
       const historyList: any[] = [];
 
       inMemoryResults.forEach((resItem, sId) => {
         if (resItem.userId === userId) {
+          seenSessionIds.add(sId);
           historyList.unshift({
             id: sId,
             sessionId: sId,
@@ -1586,6 +1718,26 @@ export class AssessmentController {
           });
         }
       });
+
+      const dbResults = await prisma.assessmentResult.findMany({
+        where: { userId },
+        orderBy: { createdAt: 'desc' },
+        take: 50,
+      }).catch(() => []);
+      for (const r of dbResults) {
+        if (!seenSessionIds.has(r.sessionId)) {
+          seenSessionIds.add(r.sessionId);
+          historyList.push({
+            id: r.sessionId,
+            sessionId: r.sessionId,
+            assessmentTitle: r.assessmentTitle || 'Technical Assessment',
+            date: r.createdAt.toISOString(),
+            score: r.overallScore,
+            status: 'Completed',
+            durationMinutes: 60
+          });
+        }
+      }
 
       return res.status(200).json({
         success: true,
@@ -1602,9 +1754,9 @@ export class AssessmentController {
   static async getCreatorResults(req: Request, res: Response) {
     try {
       const userId = req.user!.userId;
-      const adminCtx = await resolveAdminContext(userId).catch(() => null);
+      const canReadAll = await hasAdminPermission(userId, 'analytics.read');
       const resultsList = Array.from(inMemoryResults.values()).filter(r => {
-        if (adminCtx) return true;
+        if (canReadAll) return true;
         const asm = inMemoryAssessments.get(r.assessmentId);
         return asm?.createdBy === userId;
       });
