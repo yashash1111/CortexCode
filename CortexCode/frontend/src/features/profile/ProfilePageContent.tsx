@@ -1,59 +1,53 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
-  User as UserIcon,
+  Award,
+  BookOpen,
   Briefcase,
-  ShieldCheck,
-  Link2,
-  Activity,
-  Sliders,
-  AlertTriangle,
+  Calendar,
   Camera,
-  Trash2,
-  Save,
-  Loader2,
+  Check,
   CheckCircle2,
-  AlertCircle,
-  Plus,
-  X,
-  Mail,
-  Phone,
-  MapPin,
-  Globe,
   Code2,
-  Lock,
+  CreditCard,
+  Edit3,
+  ExternalLink,
   Eye,
   EyeOff,
-  LogOut,
-  Monitor,
-  MessageSquare,
   FileText,
-  Award,
   FolderGit2,
-  BookOpen,
+  GitBranch,
+  Globe,
+  GraduationCap,
+  Link2,
+  Loader2,
+  Lock,
+  Mail,
+  MapPin,
+  MessageSquare,
+  Phone,
+  Plus,
+  RefreshCw,
+  Save,
+  Settings,
+  Shield,
   Sparkles,
-  ExternalLink,
+  Trash2,
+  User as UserIcon,
+  X,
 } from 'lucide-react';
-import { useAuth } from '@/providers/AuthProvider';
-import { useTheme } from '@/providers/ThemeProvider';
+import { apiClient } from '@/lib/apiClient';
 import { ActivityHeatmap } from './ActivityHeatmap';
 import {
-  changeAccountPassword,
-  deleteUserAccount,
   fetchComprehensiveActivity,
   fetchConnectedAccounts,
   fetchProfile,
   fetchProfileActivity,
-  fetchProfileSessions,
   removeProfileAvatar,
-  revokeAllOtherSessions,
-  revokeSingleSession,
   saveProfilePreferences,
   saveProfileSkills,
-  updateAccountEmail,
   updateProfileDetails,
   uploadProfileAvatar,
 } from './profile.api';
@@ -62,1304 +56,1272 @@ import type {
   ComprehensiveActivityData,
   ConnectedAccountsData,
   ProfilePreferences,
-  ProfileSessionItem,
   ProfileSkill,
   ProfileStats,
   ProfileUser,
 } from './profile.types';
 
-type ProfileSection =
-  | 'overview'
-  | 'personal'
-  | 'professional'
-  | 'security'
-  | 'connected'
-  | 'activity'
-  | 'preferences'
-  | 'danger';
+const COVER_PRESETS = [
+  {
+    id: 'aurora',
+    label: 'Aurora Indigo',
+    value: 'linear-gradient(135deg, #4f46e5 0%, #7c3aed 45%, #0ea5e9 100%)',
+  },
+  {
+    id: 'obsidian',
+    label: 'Obsidian Slate',
+    value: 'linear-gradient(135deg, #0f172a 0%, #1e293b 50%, #334155 100%)',
+  },
+  {
+    id: 'emerald',
+    label: 'Emerald Matrix',
+    value: 'linear-gradient(135deg, #065f46 0%, #059669 50%, #0d9488 100%)',
+  },
+  {
+    id: 'sunset',
+    label: 'Crimson Dusk',
+    value: 'linear-gradient(135deg, #9f1239 0%, #e11d48 50%, #f59e0b 100%)',
+  },
+];
 
-const SECTION_TABS: Array<{
-  id: ProfileSection;
-  label: string;
-  icon: React.ComponentType<{ className?: string }>;
-}> = [
-  { id: 'overview', label: 'Overview', icon: UserIcon },
-  { id: 'personal', label: 'Personal Info', icon: Mail },
-  { id: 'professional', label: 'Professional', icon: Briefcase },
-  { id: 'security', label: 'Security', icon: ShieldCheck },
-  { id: 'connected', label: 'Connected Accounts', icon: Link2 },
-  { id: 'activity', label: 'Activity', icon: Activity },
-  { id: 'preferences', label: 'Preferences', icon: Sliders },
-  { id: 'danger', label: 'Danger Zone', icon: AlertTriangle },
+const SKILL_CATEGORIES: ProfileSkill['category'][] = [
+  'language',
+  'framework',
+  'tool',
+  'other',
+];
+
+const SKILL_LEVELS: ProfileSkill['level'][] = [
+  'beginner',
+  'intermediate',
+  'advanced',
+  'expert',
 ];
 
 export function ProfilePageContent() {
-  const router = useRouter();
-  const { setUserProfile, logout } = useAuth();
-  const { setTheme, setAccentColor, setDensity, setReducedMotion } = useTheme();
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [section, setSection] = useState<ProfileSection>('overview');
   const [loading, setLoading] = useState(true);
-  const [user, setUser] = useState<ProfileUser | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [profile, setProfile] = useState<ProfileUser | null>(null);
   const [stats, setStats] = useState<ProfileStats | null>(null);
   const [activity, setActivity] = useState<ActivityResponse | null>(null);
   const [comprehensive, setComprehensive] = useState<ComprehensiveActivityData | null>(null);
-  const [sessions, setSessions] = useState<ProfileSessionItem[]>([]);
   const [connected, setConnected] = useState<ConnectedAccountsData | null>(null);
+  const [billing, setBilling] = useState<any | null>(null);
 
-  const [statusBanner, setStatusBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
-  const [saving, setSaving] = useState(false);
-  const avatarInputRef = useRef<HTMLInputElement>(null);
-  const [avatarBusy, setAvatarBusy] = useState(false);
+  const [toast, setToast] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const [showCoverPicker, setShowCoverPicker] = useState(false);
+  const [customCoverUrl, setCustomCoverUrl] = useState('');
 
-  // Personal form
+  // Inline section edit modes
+  const [editingPersonal, setEditingPersonal] = useState(false);
+  const [editingAcademic, setEditingAcademic] = useState(false);
+  const [editingSocials, setEditingSocials] = useState(false);
+  const [savingSection, setSavingSection] = useState<string | null>(null);
+
+  // Personal form state
   const [name, setName] = useState('');
   const [username, setUsername] = useState('');
+  const [bio, setBio] = useState('');
   const [phone, setPhone] = useState('');
   const [location, setLocation] = useState('');
-  const [bio, setBio] = useState('');
 
-  // Professional form
+  // Academic & Professional form state
   const [developerRole, setDeveloperRole] = useState('');
-  const [yearsOfExperience, setYearsOfExperience] = useState('');
-  const [portfolioUrl, setPortfolioUrl] = useState('');
-  const [websiteUrl, setWebsiteUrl] = useState('');
+  const [yearsOfExperience, setYearsOfExperience] = useState<string>('');
+  const [education, setEducation] = useState('');
+  const [college, setCollege] = useState('');
+  const [achievements, setAchievements] = useState<string[]>([]);
+  const [newAchievement, setNewAchievement] = useState('');
+
+  // Social links form state
   const [githubUrl, setGithubUrl] = useState('');
+  const [websiteUrl, setWebsiteUrl] = useState('');
   const [linkedinUrl, setLinkedinUrl] = useState('');
+
+  // Skills state
   const [skills, setSkills] = useState<ProfileSkill[]>([]);
   const [newSkillName, setNewSkillName] = useState('');
   const [newSkillCategory, setNewSkillCategory] = useState<ProfileSkill['category']>('language');
   const [newSkillLevel, setNewSkillLevel] = useState<ProfileSkill['level']>('intermediate');
-  const [careerInterests, setCareerInterests] = useState<string[]>([]);
-  const [newInterest, setNewInterest] = useState('');
 
-  // Email & Password
-  const [newEmail, setNewEmail] = useState('');
-  const [emailPassword, setEmailPassword] = useState('');
-  const [currentPassword, setCurrentPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [showPasswords, setShowPasswords] = useState(false);
+  // Privacy & Visibility state
+  const [visibility, setVisibility] = useState<'private' | 'workspace' | 'public'>('private');
+  const [publicFields, setPublicFields] = useState<Record<string, boolean>>({});
 
-  // Preferences
-  const [prefs, setPrefs] = useState<ProfilePreferences>({
-    theme: 'system',
-    accentColor: 'blue',
-    density: 'comfortable',
-    reducedMotion: false,
-    emailNotifications: true,
-    securityAlerts: true,
-    productUpdates: false,
-    profileVisibility: 'workspace',
-    defaultWorkspaceTab: 'chat',
-    preferredLanguage: 'TypeScript',
-    aiTone: 'balanced',
-    aiModelPreference: 'gemini-3.5-flash-lite',
-  });
+  const showNotice = useCallback((type: 'success' | 'error', text: string) => {
+    setToast({ type, text });
+    window.setTimeout(() => {
+      setToast((prev) => (prev?.text === text ? null : prev));
+    }, 3500);
+  }, []);
 
-  // Danger zone
-  const [deleteConfirmText, setDeleteConfirmText] = useState('');
-  const [deletePassword, setDeletePassword] = useState('');
-  const [deleting, setDeleting] = useState(false);
-
-  const hydrateFromUser = (u: ProfileUser) => {
-    setUser(u);
+  const hydrateFromUser = useCallback((u: ProfileUser) => {
+    setProfile(u);
     setName(u.name || '');
     setUsername(u.username || '');
+    setBio(u.bio || '');
     setPhone(u.phone || '');
     setLocation(u.location || '');
-    setBio(u.bio || '');
     setDeveloperRole(u.developerRole || '');
-    setYearsOfExperience(u.yearsOfExperience || '');
-    setPortfolioUrl(u.portfolioUrl || '');
-    setWebsiteUrl(u.websiteUrl || '');
+    setYearsOfExperience(u.yearsOfExperience ? String(u.yearsOfExperience) : '');
     setGithubUrl(u.githubUrl || '');
+    setWebsiteUrl(u.websiteUrl || '');
     setLinkedinUrl(u.linkedinUrl || '');
     setSkills(Array.isArray(u.skills) ? u.skills : []);
-    setCareerInterests(Array.isArray(u.careerInterests) ? u.careerInterests : []);
-    setNewEmail(u.email || '');
-    if (u.preferences) {
-      setPrefs((prev) => ({ ...prev, ...u.preferences }));
+
+    const prefs = (u.preferences || {}) as ProfilePreferences & {
+      education?: string;
+      college?: string;
+      achievements?: string[];
+      coverImageUrl?: string;
+      publicFields?: Record<string, boolean>;
+    };
+    setEducation(prefs.education || '');
+    setCollege(prefs.college || '');
+    setAchievements(Array.isArray(prefs.achievements) ? prefs.achievements : []);
+    setCustomCoverUrl(prefs.coverImageUrl || '');
+    setVisibility((prefs.profileVisibility as 'private' | 'workspace' | 'public') || 'private');
+    setPublicFields(prefs.publicFields || {});
+  }, []);
+
+  const loadAll = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const [userRes, actRes, compRes, connRes, billRes] = await Promise.all([
+        fetchProfile(),
+        fetchProfileActivity(180).catch(() => null),
+        fetchComprehensiveActivity().catch(() => null),
+        fetchConnectedAccounts().catch(() => null),
+        apiClient.get('/api/billing/status').then((r) => r.data?.data).catch(() => null),
+      ]);
+      hydrateFromUser(userRes.user);
+      setStats(userRes.stats);
+      setActivity(actRes);
+      setComprehensive(compRes);
+      setConnected(connRes);
+      setBilling(billRes);
+    } catch (err: any) {
+      setError(err?.response?.data?.message || err?.message || 'Failed to load profile.');
+    } finally {
+      setLoading(false);
+    }
+  }, [hydrateFromUser]);
+
+  useEffect(() => {
+    loadAll();
+  }, [loadAll]);
+
+  const completion = useMemo(() => {
+    if (!profile) return { percent: 0, missing: [] as string[] };
+    const checks = [
+      { label: 'Profile photo', ok: Boolean(profile.avatarUrl) },
+      { label: 'Display name', ok: Boolean(profile.name?.trim()) },
+      { label: 'Bio', ok: Boolean(profile.bio?.trim()) },
+      { label: 'Developer role', ok: Boolean(profile.developerRole?.trim()) },
+      { label: 'Education or college', ok: Boolean(education.trim() || college.trim()) },
+      { label: 'Skills (at least 1)', ok: skills.length > 0 },
+      { label: 'GitHub or portfolio link', ok: Boolean(githubUrl.trim() || websiteUrl.trim()) },
+      { label: 'Location', ok: Boolean(location.trim()) },
+    ];
+    const doneCount = checks.filter((c) => c.ok).length;
+    return {
+      percent: Math.round((doneCount / checks.length) * 100),
+      missing: checks.filter((c) => !c.ok).map((c) => c.label),
+    };
+  }, [profile, education, college, skills.length, githubUrl, websiteUrl, location]);
+
+  const coverStyle = useMemo(() => {
+    const raw = (profile?.preferences as any)?.coverImageUrl || customCoverUrl || COVER_PRESETS[0].value;
+    if (raw.startsWith('http://') || raw.startsWith('https://') || raw.startsWith('/')) {
+      return {
+        backgroundImage: `linear-gradient(to bottom, rgba(15,23,42,0.15), rgba(15,23,42,0.55)), url(${raw})`,
+        backgroundSize: 'cover',
+        backgroundPosition: 'center',
+      };
+    }
+    return { backgroundImage: raw };
+  }, [profile, customCoverUrl]);
+
+  const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      showNotice('error', 'Avatar must be 5 MB or smaller.');
+      return;
+    }
+    setUploadingAvatar(true);
+    try {
+      const updated = await uploadProfileAvatar(file);
+      hydrateFromUser(updated);
+      showNotice('success', 'Profile photo updated.');
+    } catch (err: any) {
+      showNotice('error', err?.response?.data?.message || 'Failed to upload avatar.');
+    } finally {
+      setUploadingAvatar(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
     }
   };
 
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const sec = new URLSearchParams(window.location.search).get('section') as ProfileSection | null;
-      if (sec && SECTION_TABS.some((t) => t.id === sec)) {
-        setSection(sec);
-      }
+  const handleAvatarRemove = async () => {
+    setUploadingAvatar(true);
+    try {
+      const updated = await removeProfileAvatar();
+      hydrateFromUser(updated);
+      showNotice('success', 'Profile photo removed.');
+    } catch (err: any) {
+      showNotice('error', err?.response?.data?.message || 'Failed to remove avatar.');
+    } finally {
+      setUploadingAvatar(false);
     }
-  }, []);
+  };
 
-  useEffect(() => {
-    let mounted = true;
-    Promise.all([
-      fetchProfile(),
-      fetchProfileActivity(365),
-      fetchComprehensiveActivity(),
-      fetchProfileSessions(),
-      fetchConnectedAccounts(),
-    ])
-      .then(([prof, act, comp, sess, conn]) => {
-        if (!mounted) return;
-        hydrateFromUser(prof.user);
-        setStats(prof.stats);
-        setActivity(act);
-        setComprehensive(comp);
-        setSessions(sess);
-        setConnected(conn);
-      })
-      .finally(() => {
-        if (mounted) setLoading(false);
-      });
-    return () => {
-      mounted = false;
-    };
-  }, []);
-
-  const showSuccess = (text: string) => setStatusBanner({ type: 'success', text });
-  const showError = (text: string) => setStatusBanner({ type: 'error', text });
+  const handleSaveCover = async (coverValue: string) => {
+    setSavingSection('cover');
+    try {
+      const updated = await saveProfilePreferences({ coverImageUrl: coverValue } as any);
+      hydrateFromUser(updated);
+      setShowCoverPicker(false);
+      showNotice('success', 'Cover theme saved.');
+    } catch (err: any) {
+      showNotice('error', err?.response?.data?.message || 'Failed to save cover.');
+    } finally {
+      setSavingSection(null);
+    }
+  };
 
   const handleSavePersonal = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) {
-      showError('Full name is required.');
+      showNotice('error', 'Full name cannot be empty.');
       return;
     }
-    setSaving(true);
-    setStatusBanner(null);
+    setSavingSection('personal');
     try {
       const updated = await updateProfileDetails({
         name: name.trim(),
-        username: username.trim() || null,
-        phone: phone.trim() || null,
-        location: location.trim() || null,
-        bio: bio.trim() || null,
+        username: username.trim() || undefined,
+        bio: bio.trim(),
+        phone: phone.trim(),
+        location: location.trim(),
       });
       hydrateFromUser(updated);
-      setUserProfile({ name: updated.name, username: updated.username, avatarUrl: updated.avatarUrl });
-      showSuccess('Personal information saved and synchronized across your workspace.');
-    } catch (err: unknown) {
-      showError(err instanceof Error ? err.message : 'Failed to save personal information.');
+      setEditingPersonal(false);
+      showNotice('success', 'Personal details saved.');
+    } catch (err: any) {
+      showNotice('error', err?.response?.data?.message || 'Failed to update personal info.');
     } finally {
-      setSaving(false);
+      setSavingSection(null);
     }
   };
 
-  const handleSaveProfessional = async (e: React.FormEvent) => {
+  const handleSaveAcademic = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSaving(true);
-    setStatusBanner(null);
+    setSavingSection('academic');
+    try {
+      await updateProfileDetails({
+        developerRole: developerRole.trim(),
+        yearsOfExperience: yearsOfExperience.trim() || null,
+      });
+      const updated = await saveProfilePreferences({
+        education: education.trim(),
+        college: college.trim(),
+        achievements,
+      } as any);
+      hydrateFromUser(updated);
+      setEditingAcademic(false);
+      showNotice('success', 'Academic & professional info saved.');
+    } catch (err: any) {
+      showNotice('error', err?.response?.data?.message || 'Failed to save academic & professional info.');
+    } finally {
+      setSavingSection(null);
+    }
+  };
+
+  const handleSaveSocials = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingSection('socials');
     try {
       const updated = await updateProfileDetails({
-        name: name.trim() || user?.name || 'Developer',
-        developerRole: developerRole.trim() || null,
-        yearsOfExperience: yearsOfExperience.trim() || null,
-        portfolioUrl: portfolioUrl.trim() || null,
-        websiteUrl: websiteUrl.trim() || null,
-        githubUrl: githubUrl.trim() || null,
-        linkedinUrl: linkedinUrl.trim() || null,
-        careerInterests,
+        githubUrl: githubUrl.trim(),
+        websiteUrl: websiteUrl.trim(),
+        linkedinUrl: linkedinUrl.trim(),
       });
-      await saveProfileSkills(skills);
-      hydrateFromUser({ ...updated, skills });
-      showSuccess('Professional profile, skills, and links updated.');
-    } catch (err: unknown) {
-      showError(err instanceof Error ? err.message : 'Failed to save professional profile.');
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleAvatarUpload = async (file: File) => {
-    setAvatarBusy(true);
-    setStatusBanner(null);
-    try {
-      const updated = await uploadProfileAvatar(file);
       hydrateFromUser(updated);
-      setUserProfile({ avatarUrl: updated.avatarUrl });
-      showSuccess('Profile avatar updated.');
-    } catch (err: unknown) {
-      showError(err instanceof Error ? err.message : 'Avatar upload failed.');
+      setEditingSocials(false);
+      showNotice('success', 'Links updated.');
+    } catch (err: any) {
+      showNotice('error', err?.response?.data?.message || 'Failed to update links (check URL format).');
     } finally {
-      setAvatarBusy(false);
+      setSavingSection(null);
     }
   };
 
-  const handleRemoveAvatar = async () => {
-    setAvatarBusy(true);
-    setStatusBanner(null);
-    try {
-      const updated = await removeProfileAvatar();
-      hydrateFromUser(updated);
-      setUserProfile({ avatarUrl: null });
-      showSuccess('Profile avatar removed.');
-    } catch (err: unknown) {
-      showError(err instanceof Error ? err.message : 'Could not remove avatar.');
-    } finally {
-      setAvatarBusy(false);
-    }
-  };
-
-  const handleAddSkill = () => {
+  const handleAddSkill = async () => {
     const trimmed = newSkillName.trim();
     if (!trimmed) return;
     if (skills.some((s) => s.name.toLowerCase() === trimmed.toLowerCase())) {
-      showError('Skill already added.');
+      showNotice('error', 'That skill is already listed.');
       return;
     }
-    setSkills((prev) => [
-      ...prev,
-      { id: `sk-${Date.now()}`, name: trimmed, category: newSkillCategory, level: newSkillLevel },
-    ]);
-    setNewSkillName('');
-  };
-
-  const handleAddInterest = () => {
-    const trimmed = newInterest.trim();
-    if (!trimmed) return;
-    if (!careerInterests.includes(trimmed)) {
-      setCareerInterests((prev) => [...prev, trimmed]);
-    }
-    setNewInterest('');
-  };
-
-  const handleUpdateEmail = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newEmail.trim()) return;
-    setSaving(true);
-    setStatusBanner(null);
+    const next: ProfileSkill[] = [
+      ...skills,
+      {
+        id: `skill-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        name: trimmed,
+        category: newSkillCategory,
+        level: newSkillLevel,
+      },
+    ];
+    setSavingSection('skills');
     try {
-      const updated = await updateAccountEmail({
-        newEmail: newEmail.trim(),
-        currentPassword: emailPassword || undefined,
+      const updated = await saveProfileSkills(next);
+      hydrateFromUser(updated);
+      setNewSkillName('');
+      showNotice('success', `Added ${trimmed}.`);
+    } catch (err: any) {
+      showNotice('error', err?.response?.data?.message || 'Failed to save skill.');
+    } finally {
+      setSavingSection(null);
+    }
+  };
+
+  const handleRemoveSkill = async (skillName: string) => {
+    const next = skills.filter((s) => s.name !== skillName);
+    setSavingSection('skills');
+    try {
+      const updated = await saveProfileSkills(next);
+      hydrateFromUser(updated);
+      showNotice('success', `Removed ${skillName}.`);
+    } catch (err: any) {
+      showNotice('error', err?.response?.data?.message || 'Failed to remove skill.');
+    } finally {
+      setSavingSection(null);
+    }
+  };
+
+  const handleVisibilityChange = async (nextVis: 'private' | 'workspace' | 'public') => {
+    setVisibility(nextVis);
+    setSavingSection('visibility');
+    try {
+      const updated = await saveProfilePreferences({ profileVisibility: nextVis });
+      hydrateFromUser(updated);
+      showNotice('success', `Profile visibility set to ${nextVis}.`);
+    } catch (err: any) {
+      showNotice('error', err?.response?.data?.message || 'Failed to update visibility.');
+    } finally {
+      setSavingSection(null);
+    }
+  };
+
+  const handleTogglePublicField = async (field: string) => {
+    const nextMap = { ...publicFields, [field]: !(publicFields[field] ?? true) };
+    setPublicFields(nextMap);
+    setSavingSection('visibility');
+    try {
+      const updated = await saveProfilePreferences({ publicFields: nextMap } as any);
+      hydrateFromUser(updated);
+      showNotice('success', 'Field visibility saved.');
+    } catch (err: any) {
+      showNotice('error', err?.response?.data?.message || 'Failed to save field visibility.');
+    } finally {
+      setSavingSection(null);
+    }
+  };
+
+  // Build real timeline items from comprehensive activity
+  const timelineItems = useMemo(() => {
+    if (!comprehensive) return [];
+    const items: Array<{ id: string; title: string; subtitle: string; timestamp: string; kind: string }> = [];
+    for (const c of comprehensive.conversations || []) {
+      items.push({
+        id: `conv-${c.id}`,
+        title: c.title || 'AI Chat Session',
+        subtitle: 'AI conversation',
+        timestamp: c.updatedAt,
+        kind: 'AI Chat',
       });
-      hydrateFromUser(updated);
-      setUserProfile({ email: updated.email, emailVerified: updated.emailVerified });
-      setEmailPassword('');
-      showSuccess('Account email updated. Please verify your new address when prompted.');
-    } catch (err: unknown) {
-      showError(err instanceof Error ? err.message : 'Failed to update email.');
-    } finally {
-      setSaving(false);
     }
-  };
+    for (const r of comprehensive.resumeAnalyses || []) {
+      items.push({
+        id: `res-${r.id}`,
+        title: r.fileName || 'Resume Analysis',
+        subtitle: r.atsScore != null ? `ATS Score: ${r.atsScore}%` : r.status || 'Resume analyzed',
+        timestamp: r.createdAt,
+        kind: 'Resume',
+      });
+    }
+    for (const m of comprehensive.mockInterviews || []) {
+      items.push({
+        id: `int-${m.id}`,
+        title: m.role || 'Mock Interview',
+        subtitle: `${m.interviewType} • ${m.status}`,
+        timestamp: m.updatedAt,
+        kind: 'Interview',
+      });
+    }
+    for (const d of comprehensive.documents || []) {
+      items.push({
+        id: `doc-${d.id}`,
+        title: d.title || 'Uploaded File',
+        subtitle: d.status || 'Document',
+        timestamp: d.createdAt,
+        kind: 'File',
+      });
+    }
+    return items
+      .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
+      .slice(0, 8);
+  }, [comprehensive]);
 
-  const handleChangePassword = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (newPassword.length < 8) {
-      showError('New password must be at least 8 characters.');
-      return;
-    }
-    if (newPassword !== confirmPassword) {
-      showError('New passwords do not match.');
-      return;
-    }
-    setSaving(true);
-    setStatusBanner(null);
-    try {
-      await changeAccountPassword({ currentPassword, newPassword });
-      setCurrentPassword('');
-      setNewPassword('');
-      setConfirmPassword('');
-      showSuccess('Password updated successfully.');
-    } catch (err: unknown) {
-      showError(err instanceof Error ? err.message : 'Password change failed.');
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleRevokeSession = async (sessionId: string) => {
-    await revokeSingleSession(sessionId);
-    setSessions((prev) => prev.filter((s) => s.id !== sessionId));
-    showSuccess('Session revoked.');
-  };
-
-  const handleRevokeAllOthers = async () => {
-    await revokeAllOtherSessions();
-    setSessions((prev) => prev.filter((s) => s.isCurrent));
-    showSuccess('All other active sessions have been signed out.');
-  };
-
-  const handleSavePreferences = async (nextPrefs: ProfilePreferences) => {
-    setPrefs(nextPrefs);
-    setTheme(nextPrefs.theme);
-    setAccentColor(nextPrefs.accentColor);
-    setDensity(nextPrefs.density);
-    setReducedMotion(nextPrefs.reducedMotion);
-    try {
-      const updated = await saveProfilePreferences(nextPrefs);
-      hydrateFromUser(updated);
-      setUserProfile({ preferences: updated.preferences });
-      showSuccess('Workspace preferences saved.');
-    } catch (err: unknown) {
-      showError(err instanceof Error ? err.message : 'Could not save preferences.');
-    }
-  };
-
-  const handleDeleteAccount = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (deleteConfirmText !== 'DELETE') {
-      showError('Type DELETE in all caps to confirm account deletion.');
-      return;
-    }
-    setDeleting(true);
-    setStatusBanner(null);
-    try {
-      await deleteUserAccount(deletePassword || undefined);
-      await logout().catch(() => {});
-      router.replace('/login');
-    } catch (err: unknown) {
-      showError(err instanceof Error ? err.message : 'Account deletion failed.');
-      setDeleting(false);
-    }
-  };
-
-  if (loading || !user) {
+  if (loading) {
     return (
-      <div className="flex items-center justify-center py-20 text-xs text-[var(--text-muted)] gap-2">
-        <Loader2 className="w-5 h-5 animate-spin text-[#2563EB]" />
-        <span>Loading Account &amp; Workspace Center...</span>
+      <div className="mx-auto max-w-6xl space-y-6 animate-pulse">
+        <div className="h-56 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)]" />
+        <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+          {[1, 2, 3, 4].map((i) => (
+            <div key={i} className="h-24 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)]" />
+          ))}
+        </div>
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+          <div className="h-80 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] lg:col-span-2" />
+          <div className="h-80 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)]" />
+        </div>
       </div>
     );
   }
 
-  return (
-    <div className="max-w-6xl mx-auto space-y-6 pb-12 animate-auth-card">
-      {/* Profile Hero Header */}
-      <div className="relative overflow-hidden p-5 sm:p-6 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] shadow-lg">
-        <div className="absolute -top-24 -right-24 w-72 h-72 rounded-full bg-[#2563EB]/10 blur-3xl pointer-events-none" />
-        <div className="relative flex flex-col md:flex-row md:items-center justify-between gap-5">
-          <div className="flex items-center gap-4">
-            <div className="relative shrink-0">
-              {user.avatarUrl ? (
-                <img
-                  src={user.avatarUrl}
-                  alt={user.name}
-                  className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl object-cover border-2 border-[#2563EB]/40 shadow-md"
-                />
-              ) : (
-                <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-gradient-to-br from-[#2563EB] to-[#38BDF8] flex items-center justify-center text-white text-2xl font-bold shadow-lg shadow-[#2563EB]/25">
-                  {user.name.charAt(0).toUpperCase()}
-                </div>
-              )}
-              <input
-                ref={avatarInputRef}
-                type="file"
-                accept="image/png,image/jpeg,image/webp,image/gif"
-                className="hidden"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) handleAvatarUpload(f);
-                  e.target.value = '';
-                }}
-              />
-              <button
-                type="button"
-                disabled={avatarBusy}
-                onClick={() => avatarInputRef.current?.click()}
-                title="Upload avatar"
-                className="absolute -bottom-1.5 -right-1.5 w-7 h-7 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white flex items-center justify-center shadow-md cursor-pointer"
-              >
-                {avatarBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Camera className="w-3.5 h-3.5" />}
-              </button>
-            </div>
-
-            <div className="min-w-0">
-              <div className="flex items-center gap-2.5 flex-wrap">
-                <h1 className="text-xl font-bold text-[var(--text-primary)] truncate">{user.name}</h1>
-                {user.username && (
-                  <span className="text-xs font-mono text-[#38BDF8]">@{user.username}</span>
-                )}
-                <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-emerald-500 text-[10px] font-semibold">
-                  {user.emailVerified ? 'Verified Account' : 'Verification Pending'}
-                </span>
-              </div>
-              <p className="text-xs sm:text-sm text-[var(--text-secondary)] mt-0.5">
-                {user.developerRole || 'Software Developer'}
-                {user.location ? ` · ${user.location}` : ''}
-              </p>
-              <p className="text-[11px] text-[var(--text-muted)] mt-1">
-                {user.email} · Member since {new Date(user.createdAt).toLocaleDateString()}
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 flex-wrap shrink-0">
-            <Link
-              href="/workspace"
-              className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#0EA5E9] hover:from-[#1D4ED8] hover:to-[#0284C7] text-white text-xs font-semibold shadow-sm"
-            >
-              Open Workspace
-            </Link>
-            {user.avatarUrl && (
-              <button
-                type="button"
-                onClick={handleRemoveAvatar}
-                disabled={avatarBusy}
-                className="px-3 py-2 rounded-xl bg-[var(--bg-secondary)] hover:bg-rose-500/10 border border-[var(--border-default)] hover:border-rose-500/30 text-xs font-medium text-[var(--text-muted)] hover:text-rose-500 cursor-pointer"
-              >
-                Remove Avatar
-              </button>
-            )}
-          </div>
-        </div>
+  if (error || !profile) {
+    return (
+      <div className="mx-auto max-w-2xl rounded-2xl border border-rose-500/30 bg-rose-500/5 p-8 text-center">
+        <p className="text-sm font-medium text-rose-400">{error || 'Unable to load your profile.'}</p>
+        <button
+          onClick={loadAll}
+          className="mt-4 inline-flex items-center gap-2 rounded-lg bg-[var(--accent)] px-4 py-2 text-xs font-medium text-white hover:opacity-90"
+        >
+          <RefreshCw className="h-3.5 w-3.5" />
+          Retry
+        </button>
       </div>
+    );
+  }
 
-      {statusBanner && (
+  const planLabel = billing?.entitlement?.isPro
+    ? String(billing.entitlement.planCode || 'Pro').replace('_', ' ').toUpperCase()
+    : 'FREE PLAN';
+
+  const initials = (profile.name || profile.email || 'U')
+    .split(' ')
+    .map((p) => p[0])
+    .join('')
+    .slice(0, 2)
+    .toUpperCase();
+
+  return (
+    <div className="mx-auto max-w-6xl space-y-6 pb-12">
+      {/* Toast Feedback */}
+      {toast && (
         <div
-          className={`flex items-center gap-2.5 p-3.5 rounded-xl border text-xs ${
-            statusBanner.type === 'success'
-              ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-500'
-              : 'bg-rose-500/10 border-rose-500/30 text-rose-500'
+          className={`fixed bottom-5 right-5 z-50 flex items-center gap-2 rounded-xl border px-4 py-2.5 text-sm shadow-lg backdrop-blur-md transition-all ${
+            toast.type === 'success'
+              ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+              : 'border-rose-500/40 bg-rose-500/15 text-rose-300'
           }`}
         >
-          {statusBanner.type === 'success' ? (
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-          ) : (
-            <AlertCircle className="w-4 h-4 shrink-0" />
-          )}
-          <span>{statusBanner.text}</span>
+          {toast.type === 'success' ? <CheckCircle2 className="h-4 w-4" /> : <X className="h-4 w-4" />}
+          <span>{toast.text}</span>
         </div>
       )}
 
-      {/* Section Navigation */}
-      <div className="flex items-center gap-1.5 p-1.5 rounded-2xl bg-[var(--bg-secondary)] border border-[var(--border-default)] overflow-x-auto">
-        {SECTION_TABS.map((tab) => {
-          const Icon = tab.icon;
-          const active = section === tab.id;
-          return (
+      {/* Profile Header Card with Cover & Avatar */}
+      <section className="overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-sm">
+        <div className="relative h-40 w-full sm:h-48" style={coverStyle}>
+          <div className="absolute right-4 top-4 flex items-center gap-2">
             <button
-              key={tab.id}
               type="button"
-              onClick={() => {
-                setSection(tab.id);
-                setStatusBanner(null);
-              }}
-              className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold whitespace-nowrap transition-all cursor-pointer ${
-                active
-                  ? tab.id === 'danger'
-                    ? 'bg-rose-600 text-white shadow-sm'
-                    : 'bg-[#2563EB] text-white shadow-sm'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-              }`}
+              onClick={() => setShowCoverPicker((v) => !v)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-black/40 px-3 py-1.5 text-xs font-medium text-white backdrop-blur-md transition hover:bg-black/60"
             >
-              <Icon className="w-3.5 h-3.5" />
-              <span>{tab.label}</span>
+              <Sparkles className="h-3.5 w-3.5" />
+              Customize Cover
             </button>
-          );
-        })}
-      </div>
-
-      {/* SECTION 1: OVERVIEW */}
-      {section === 'overview' && (
-        <div className="space-y-6 animate-auth-card">
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-            {[
-              { label: 'AI Conversations', val: stats?.totalConversations ?? 0, icon: MessageSquare },
-              { label: 'Mock Interviews', val: stats?.totalMockInterviews ?? 0, icon: Briefcase },
-              { label: 'Resume Analyses', val: stats?.totalResumeAnalyses ?? 0, icon: FileText },
-              { label: 'Active Days (365d)', val: stats?.totalActiveDays ?? 0, icon: Activity },
-            ].map((item) => {
-              const Icon = item.icon;
-              return (
-                <div
-                  key={item.label}
-                  className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)]"
-                >
-                  <div className="flex items-center justify-between mb-2">
-                    <span className="text-[11px] font-medium text-[var(--text-muted)]">{item.label}</span>
-                    <Icon className="w-4 h-4 text-[#38BDF8]" />
-                  </div>
-                  <div className="text-2xl font-bold text-[var(--text-primary)]">{item.val}</div>
-                </div>
-              );
-            })}
+            <Link
+              href="/settings"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-black/40 px-3 py-1.5 text-xs font-medium text-white backdrop-blur-md transition hover:bg-black/60"
+            >
+              <Settings className="h-3.5 w-3.5" />
+              Settings
+            </Link>
           </div>
 
-          {activity && (
-            <div className="p-5 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)]">
-              <ActivityHeatmap activity={activity} />
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="p-5 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] space-y-3">
-              <h3 className="text-sm font-bold text-[var(--text-primary)]">Profile Summary</h3>
-              <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-                {user.bio || 'No bio added yet. Head to Personal Info to tell teams about your engineering focus.'}
-              </p>
-              <div className="flex flex-wrap gap-2 pt-1 text-xs">
-                {user.githubUrl && (
-                  <a
-                    href={user.githubUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-default)] text-[var(--text-primary)]"
-                  >
-                    <Code2 className="w-3.5 h-3.5" /> GitHub
-                  </a>
-                )}
-                {user.linkedinUrl && (
-                  <a
-                    href={user.linkedinUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-default)] text-[var(--text-primary)]"
-                  >
-                    <Briefcase className="w-3.5 h-3.5" /> LinkedIn
-                  </a>
-                )}
-                {(user.portfolioUrl || user.websiteUrl) && (
-                  <a
-                    href={user.portfolioUrl || user.websiteUrl || '#'}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-default)] text-[var(--text-primary)]"
-                  >
-                    <Globe className="w-3.5 h-3.5" /> Portfolio
-                  </a>
-                )}
-              </div>
-            </div>
-
-            <div className="p-5 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] space-y-3">
-              <h3 className="text-sm font-bold text-[var(--text-primary)]">Quick Actions</h3>
-              <div className="grid grid-cols-2 gap-2.5">
-                {[
-                  { label: 'Edit Personal Info', target: 'personal' as ProfileSection },
-                  { label: 'Update Skills', target: 'professional' as ProfileSection },
-                  { label: 'Manage Sessions', target: 'security' as ProfileSection },
-                  { label: 'Workspace Prefs', target: 'preferences' as ProfileSection },
-                ].map((act) => (
+          {showCoverPicker && (
+            <div className="absolute right-4 top-14 z-20 w-72 rounded-xl border border-[var(--border-default)] bg-[var(--bg-elevated)] p-3 shadow-xl">
+              <p className="mb-2 text-xs font-semibold text-[var(--text-primary)]">Cover Theme</p>
+              <div className="grid grid-cols-2 gap-2">
+                {COVER_PRESETS.map((preset) => (
                   <button
-                    key={act.label}
+                    key={preset.id}
                     type="button"
-                    onClick={() => setSection(act.target)}
-                    className="p-3 rounded-xl bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-left text-xs font-semibold text-[var(--text-primary)] cursor-pointer transition-colors"
+                    onClick={() => handleSaveCover(preset.value)}
+                    className="group relative h-10 overflow-hidden rounded-lg border border-white/10 text-left"
+                    style={{ backgroundImage: preset.value }}
                   >
-                    {act.label}
+                    <span className="absolute inset-x-0 bottom-0 bg-black/45 px-1.5 py-0.5 text-[10px] font-medium text-white">
+                      {preset.label}
+                    </span>
                   </button>
                 ))}
               </div>
+              <div className="mt-3 flex gap-1.5">
+                <input
+                  type="url"
+                  value={customCoverUrl}
+                  onChange={(e) => setCustomCoverUrl(e.target.value)}
+                  placeholder="Or paste cover image URL..."
+                  className="w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleSaveCover(customCoverUrl.trim())}
+                  disabled={!customCoverUrl.trim() || savingSection === 'cover'}
+                  className="rounded-lg bg-[var(--accent)] px-2.5 py-1.5 text-xs font-medium text-white disabled:opacity-50"
+                >
+                  Apply
+                </button>
+              </div>
             </div>
-          </div>
+          )}
         </div>
-      )}
 
-      {/* SECTION 2: PERSONAL INFO */}
-      {section === 'personal' && (
-        <form onSubmit={handleSavePersonal} className="p-5 sm:p-6 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] space-y-5 animate-auth-card">
-          <h2 className="text-base font-bold text-[var(--text-primary)]">Personal Information</h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-[var(--text-primary)]">Full Name *</label>
-              <input
-                type="text"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                required
-                className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--input-bg)] border border-[var(--border-default)] text-xs text-[var(--text-primary)] outline-none focus:border-[#2563EB]"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-[var(--text-primary)]">Username</label>
-              <input
-                type="text"
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                placeholder="e.g. yashash_dev"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--input-bg)] border border-[var(--border-default)] text-xs text-[var(--text-primary)] outline-none focus:border-[#2563EB]"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
-                <Phone className="w-3.5 h-3.5 text-[#38BDF8]" /> Phone Number
-              </label>
-              <input
-                type="text"
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                placeholder="+1 (555) 000-0000"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--input-bg)] border border-[var(--border-default)] text-xs text-[var(--text-primary)] outline-none focus:border-[#2563EB]"
-              />
-            </div>
-            <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
-                <MapPin className="w-3.5 h-3.5 text-[#38BDF8]" /> Location
-              </label>
-              <input
-                type="text"
-                value={location}
-                onChange={(e) => setLocation(e.target.value)}
-                placeholder="City, Country"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--input-bg)] border border-[var(--border-default)] text-xs text-[var(--text-primary)] outline-none focus:border-[#2563EB]"
-              />
-            </div>
-          </div>
+        <div className="px-6 pb-6">
+          <div className="-mt-12 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+            <div className="flex flex-col gap-4 sm:flex-row sm:items-end">
+              {/* Avatar */}
+              <div className="relative h-24 w-24 shrink-0 overflow-hidden rounded-2xl border-4 border-[var(--bg-surface)] bg-[var(--bg-elevated)] shadow-md">
+                {profile.avatarUrl ? (
+                  <img
+                    src={profile.avatarUrl}
+                    alt={profile.name || 'User avatar'}
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <div className="flex h-full w-full items-center justify-center bg-[var(--accent)]/15 text-2xl font-bold text-[var(--accent)]">
+                    {initials}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={uploadingAvatar}
+                  title="Upload avatar"
+                  className="absolute inset-0 flex items-center justify-center bg-black/50 text-white opacity-0 transition hover:opacity-100"
+                >
+                  {uploadingAvatar ? <Loader2 className="h-5 w-5 animate-spin" /> : <Camera className="h-5 w-5" />}
+                </button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  onChange={handleAvatarUpload}
+                  className="hidden"
+                />
+              </div>
 
-          <div className="space-y-1.5">
-            <label className="text-xs font-semibold text-[var(--text-primary)]">Bio</label>
-            <textarea
-              rows={3}
-              value={bio}
-              onChange={(e) => setBio(e.target.value)}
-              placeholder="Write a brief summary about your background, engineering interests, and goals..."
-              className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--input-bg)] border border-[var(--border-default)] text-xs text-[var(--text-primary)] outline-none focus:border-[#2563EB] resize-none"
-            />
-          </div>
-
-          <div className="flex justify-end">
-            <button
-              type="submit"
-              disabled={saving}
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#0EA5E9] text-white text-xs font-semibold shadow-sm cursor-pointer disabled:opacity-50"
-            >
-              {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-              <span>Save Personal Info</span>
-            </button>
-          </div>
-        </form>
-      )}
-
-      {/* SECTION 3: PROFESSIONAL */}
-      {section === 'professional' && (
-        <form onSubmit={handleSaveProfessional} className="space-y-5 animate-auth-card">
-          <div className="p-5 sm:p-6 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] space-y-4">
-            <h2 className="text-base font-bold text-[var(--text-primary)]">Professional Profile &amp; Links</h2>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-[var(--text-primary)]">Professional Title</label>
-                <input
-                  type="text"
-                  value={developerRole}
-                  onChange={(e) => setDeveloperRole(e.target.value)}
-                  placeholder="e.g. Full Stack Software Engineer"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--input-bg)] border border-[var(--border-default)] text-xs text-[var(--text-primary)] outline-none focus:border-[#2563EB]"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-[var(--text-primary)]">Experience</label>
-                <input
-                  type="text"
-                  value={yearsOfExperience}
-                  onChange={(e) => setYearsOfExperience(e.target.value)}
-                  placeholder="e.g. 2 years / Entry Level"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--input-bg)] border border-[var(--border-default)] text-xs text-[var(--text-primary)] outline-none focus:border-[#2563EB]"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-[var(--text-primary)]">Portfolio URL</label>
-                <input
-                  type="url"
-                  value={portfolioUrl}
-                  onChange={(e) => setPortfolioUrl(e.target.value)}
-                  placeholder="https://yourportfolio.dev"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--input-bg)] border border-[var(--border-default)] text-xs text-[var(--text-primary)] outline-none focus:border-[#2563EB]"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-[var(--text-primary)]">Website URL</label>
-                <input
-                  type="url"
-                  value={websiteUrl}
-                  onChange={(e) => setWebsiteUrl(e.target.value)}
-                  placeholder="https://example.com"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--input-bg)] border border-[var(--border-default)] text-xs text-[var(--text-primary)] outline-none focus:border-[#2563EB]"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-[var(--text-primary)]">GitHub URL</label>
-                <input
-                  type="url"
-                  value={githubUrl}
-                  onChange={(e) => setGithubUrl(e.target.value)}
-                  placeholder="https://github.com/username"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--input-bg)] border border-[var(--border-default)] text-xs text-[var(--text-primary)] outline-none focus:border-[#2563EB]"
-                />
-              </div>
-              <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-[var(--text-primary)]">LinkedIn URL</label>
-                <input
-                  type="url"
-                  value={linkedinUrl}
-                  onChange={(e) => setLinkedinUrl(e.target.value)}
-                  placeholder="https://linkedin.com/in/username"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--input-bg)] border border-[var(--border-default)] text-xs text-[var(--text-primary)] outline-none focus:border-[#2563EB]"
-                />
+              <div className="space-y-1 pt-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h1 className="text-xl font-bold text-[var(--text-primary)] sm:text-2xl">
+                    {profile.name || 'CortexCode Developer'}
+                  </h1>
+                  {profile.emailVerified && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-400">
+                      <CheckCircle2 className="h-3 w-3" />
+                      Verified
+                    </span>
+                  )}
+                  <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent)]/15 px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent)]">
+                    {planLabel}
+                  </span>
+                </div>
+                <p className="text-sm text-[var(--text-secondary)]">
+                  {profile.developerRole || 'Software Developer'}
+                  {profile.username ? ` • @${profile.username}` : ''}
+                </p>
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--text-muted)]">
+                  <span className="inline-flex items-center gap-1">
+                    <Mail className="h-3.5 w-3.5" />
+                    {profile.email}
+                  </span>
+                  {location && (
+                    <span className="inline-flex items-center gap-1">
+                      <MapPin className="h-3.5 w-3.5" />
+                      {location}
+                    </span>
+                  )}
+                  <span className="inline-flex items-center gap-1">
+                    <Calendar className="h-3.5 w-3.5" />
+                    Joined {new Date(profile.createdAt).toLocaleDateString()}
+                  </span>
+                </div>
               </div>
             </div>
-          </div>
 
-          <div className="p-5 sm:p-6 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] space-y-4">
-            <h3 className="text-sm font-bold text-[var(--text-primary)]">Skills &amp; Career Interests</h3>
-            <div className="flex flex-wrap gap-2">
-              <input
-                type="text"
-                value={newSkillName}
-                onChange={(e) => setNewSkillName(e.target.value)}
-                placeholder="Add skill (e.g. TypeScript)"
-                className="flex-1 min-w-[160px] px-3 py-2 rounded-xl bg-[var(--input-bg)] border border-[var(--border-default)] text-xs text-[var(--text-primary)] outline-none"
-              />
-              <select
-                value={newSkillCategory}
-                onChange={(e) => setNewSkillCategory(e.target.value as ProfileSkill['category'])}
-                className="px-3 py-2 rounded-xl bg-[var(--input-bg)] border border-[var(--border-default)] text-xs text-[var(--text-primary)]"
-              >
-                <option value="language">Language</option>
-                <option value="framework">Framework</option>
-                <option value="tool">Tool</option>
-                <option value="other">Other</option>
-              </select>
-              <select
-                value={newSkillLevel}
-                onChange={(e) => setNewSkillLevel(e.target.value as ProfileSkill['level'])}
-                className="px-3 py-2 rounded-xl bg-[var(--input-bg)] border border-[var(--border-default)] text-xs text-[var(--text-primary)]"
-              >
-                <option value="beginner">Beginner</option>
-                <option value="intermediate">Intermediate</option>
-                <option value="advanced">Advanced</option>
-                <option value="expert">Expert</option>
-              </select>
+            <div className="flex flex-wrap items-center gap-2">
+              {profile.avatarUrl && (
+                <button
+                  type="button"
+                  onClick={handleAvatarRemove}
+                  disabled={uploadingAvatar}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-default)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Remove Photo
+                </button>
+              )}
               <button
                 type="button"
-                onClick={handleAddSkill}
-                className="inline-flex items-center gap-1 px-3.5 py-2 rounded-xl bg-[#2563EB] text-white text-xs font-semibold cursor-pointer"
+                onClick={() => setEditingPersonal((v) => !v)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90"
               >
-                <Plus className="w-3.5 h-3.5" /> Add
+                <Edit3 className="h-3.5 w-3.5" />
+                {editingPersonal ? 'Close Edit' : 'Edit Profile'}
+              </button>
+            </div>
+          </div>
+
+          {profile.bio && !editingPersonal && (
+            <p className="mt-4 max-w-3xl text-sm leading-relaxed text-[var(--text-secondary)]">
+              {profile.bio}
+            </p>
+          )}
+
+          {/* Profile Completion Bar */}
+          <div className="mt-5 rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/50 p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-medium text-[var(--text-primary)]">
+                Profile Completion — {completion.percent}%
+              </span>
+              {completion.missing.length > 0 ? (
+                <span className="text-[var(--text-muted)]">
+                  Next: {completion.missing.slice(0, 3).join(', ')}
+                </span>
+              ) : (
+                <span className="text-emerald-400">All key profile sections complete</span>
+              )}
+            </div>
+            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--border-default)]">
+              <div
+                className="h-full rounded-full bg-[var(--accent)] transition-all duration-300"
+                style={{ width: `${completion.percent}%` }}
+              />
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Real Activity Overview KPIs */}
+      <section className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <StatCard
+          icon={MessageSquare}
+          label="AI Conversations"
+          value={comprehensive?.conversations?.length ?? stats?.totalConversations ?? 0}
+          sub={`${comprehensive?.usage?.totalRequests ?? 0} AI requests`}
+        />
+        <StatCard
+          icon={FolderGit2}
+          label="Repositories"
+          value={comprehensive?.repositories?.length ?? 0}
+          sub={`${comprehensive?.documents?.length ?? 0} uploaded files`}
+        />
+        <StatCard
+          icon={FileText}
+          label="Resumes & Interviews"
+          value={(comprehensive?.resumeAnalyses?.length ?? 0) + (comprehensive?.mockInterviews?.length ?? 0)}
+          sub={`${comprehensive?.resumeAnalyses?.length ?? 0} resumes • ${comprehensive?.mockInterviews?.length ?? 0} interviews`}
+        />
+        <StatCard
+          icon={Award}
+          label="Assessments & Streak"
+          value={comprehensive?.assessments?.length ?? 0}
+          sub={`${activity?.currentStreak ?? 0}d current streak`}
+        />
+      </section>
+
+      {/* Main Two-Column Grid */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+        {/* Left 2 Columns */}
+        <div className="space-y-6 lg:col-span-2">
+          {/* Personal Details Form / Card */}
+          <section className="rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-6">
+            <div className="mb-4 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <UserIcon className="h-4 w-4 text-[var(--accent)]" />
+                <h2 className="text-base font-semibold text-[var(--text-primary)]">Personal Information</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingPersonal((v) => !v)}
+                className="text-xs font-medium text-[var(--accent)] hover:underline"
+              >
+                {editingPersonal ? 'Cancel' : 'Edit'}
               </button>
             </div>
 
-            <div className="flex flex-wrap gap-1.5">
-              {skills.map((sk) => (
-                <span
-                  key={sk.id}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#2563EB]/10 border border-[#2563EB]/25 text-xs text-[#38BDF8]"
-                >
-                  <span>{sk.name}</span>
-                  <span className="text-[10px] opacity-75">({sk.level})</span>
+            {editingPersonal ? (
+              <form onSubmit={handleSavePersonal} className="space-y-4">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <FieldInput label="Full Name" value={name} onChange={setName} required />
+                  <FieldInput label="Username" value={username} onChange={setUsername} placeholder="e.g. yashash_dev" />
+                  <FieldInput label="Phone" value={phone} onChange={setPhone} placeholder="+1 555 000 0000" />
+                  <FieldInput label="Location" value={location} onChange={setLocation} placeholder="Bengaluru, India" />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">Bio</label>
+                  <textarea
+                    rows={3}
+                    value={bio}
+                    onChange={(e) => setBio(e.target.value)}
+                    maxLength={500}
+                    placeholder="Tell others what you build, learn, and explore..."
+                    className="w-full rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                  />
+                </div>
+                <div className="flex justify-end gap-2">
                   <button
                     type="button"
-                    onClick={() => setSkills((prev) => prev.filter((item) => item.id !== sk.id))}
-                    className="hover:text-rose-500 cursor-pointer"
+                    onClick={() => setEditingPersonal(false)}
+                    className="rounded-lg border border-[var(--border-default)] px-3.5 py-2 text-xs font-medium text-[var(--text-secondary)]"
                   >
-                    <X className="w-3 h-3" />
+                    Cancel
                   </button>
-                </span>
-              ))}
-            </div>
-
-            <div className="pt-2 border-t border-[var(--border-default)] space-y-2">
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  value={newInterest}
-                  onChange={(e) => setNewInterest(e.target.value)}
-                  placeholder="Add career interest (e.g. AI Infrastructure, Distributed Systems)"
-                  className="flex-1 px-3 py-2 rounded-xl bg-[var(--input-bg)] border border-[var(--border-default)] text-xs text-[var(--text-primary)] outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={handleAddInterest}
-                  className="px-3.5 py-2 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] text-xs font-semibold text-[var(--text-primary)] cursor-pointer"
-                >
-                  Add Interest
-                </button>
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {careerInterests.map((ci) => (
-                  <span
-                    key={ci}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-emerald-500 text-[11px]"
+                  <button
+                    type="submit"
+                    disabled={savingSection === 'personal'}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 py-2 text-xs font-medium text-white disabled:opacity-60"
                   >
-                    {ci}
-                    <button
-                      type="button"
-                      onClick={() => setCareerInterests((prev) => prev.filter((x) => x !== ci))}
-                      className="hover:text-rose-500 cursor-pointer"
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  </span>
-                ))}
-              </div>
-            </div>
-
-            <div className="flex justify-end pt-2">
-              <button
-                type="submit"
-                disabled={saving}
-                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#0EA5E9] text-white text-xs font-semibold shadow-sm cursor-pointer disabled:opacity-50"
-              >
-                {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-                <span>Save Professional Profile</span>
-              </button>
-            </div>
-          </div>
-        </form>
-      )}
-
-      {/* SECTION 4: SECURITY */}
-      {section === 'security' && (
-        <div className="space-y-5 animate-auth-card">
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-            <form onSubmit={handleUpdateEmail} className="p-5 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] space-y-4">
-              <h3 className="text-sm font-bold text-[var(--text-primary)] flex items-center gap-2">
-                <Mail className="w-4 h-4 text-[#38BDF8]" /> Email Address
-              </h3>
-              <input
-                type="email"
-                value={newEmail}
-                onChange={(e) => setNewEmail(e.target.value)}
-                required
-                className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--input-bg)] border border-[var(--border-default)] text-xs text-[var(--text-primary)] outline-none focus:border-[#2563EB]"
-              />
-              {user.hasPassword && (
-                <input
-                  type="password"
-                  value={emailPassword}
-                  onChange={(e) => setEmailPassword(e.target.value)}
-                  placeholder="Current password for verification"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--input-bg)] border border-[var(--border-default)] text-xs text-[var(--text-primary)] outline-none focus:border-[#2563EB]"
-                />
-              )}
-              <button
-                type="submit"
-                disabled={saving}
-                className="px-4 py-2 rounded-xl bg-[#2563EB] text-white text-xs font-semibold cursor-pointer"
-              >
-                Update Email
-              </button>
-            </form>
-
-            <form onSubmit={handleChangePassword} className="p-5 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] space-y-3">
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold text-[var(--text-primary)] flex items-center gap-2">
-                  <Lock className="w-4 h-4 text-[#38BDF8]" /> Change Password
-                </h3>
-                <button
-                  type="button"
-                  onClick={() => setShowPasswords((v) => !v)}
-                  className="text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
-                >
-                  {showPasswords ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-              <input
-                type={showPasswords ? 'text' : 'password'}
-                value={currentPassword}
-                onChange={(e) => setCurrentPassword(e.target.value)}
-                placeholder="Current password"
-                className="w-full px-3.5 py-2 rounded-xl bg-[var(--input-bg)] border border-[var(--border-default)] text-xs text-[var(--text-primary)] outline-none"
-              />
-              <input
-                type={showPasswords ? 'text' : 'password'}
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="New password (min 8 chars)"
-                className="w-full px-3.5 py-2 rounded-xl bg-[var(--input-bg)] border border-[var(--border-default)] text-xs text-[var(--text-primary)] outline-none"
-              />
-              <input
-                type={showPasswords ? 'text' : 'password'}
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                placeholder="Confirm new password"
-                className="w-full px-3.5 py-2 rounded-xl bg-[var(--input-bg)] border border-[var(--border-default)] text-xs text-[var(--text-primary)] outline-none"
-              />
-              <button
-                type="submit"
-                disabled={saving}
-                className="px-4 py-2 rounded-xl bg-[#2563EB] text-white text-xs font-semibold cursor-pointer"
-              >
-                Update Password
-              </button>
-            </form>
-          </div>
-
-          <div className="p-5 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] space-y-3">
-            <div className="flex items-center justify-between flex-wrap gap-2">
-              <h3 className="text-sm font-bold text-[var(--text-primary)] flex items-center gap-2">
-                <Monitor className="w-4 h-4 text-[#38BDF8]" /> Active Sessions ({sessions.length})
-              </h3>
-              {sessions.length > 1 && (
-                <button
-                  type="button"
-                  onClick={handleRevokeAllOthers}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-500 text-xs font-semibold cursor-pointer"
-                >
-                  <LogOut className="w-3.5 h-3.5" /> Logout All Other Devices
-                </button>
-              )}
-            </div>
-            <div className="space-y-2">
-              {sessions.map((s) => (
-                <div
-                  key={s.id}
-                  className="p-3 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] flex items-center justify-between gap-3 text-xs"
-                >
-                  <div>
-                    <div className="font-semibold text-[var(--text-primary)]">
-                      {s.device || 'Web Session'} {s.browser ? `· ${s.browser}` : ''}
-                      {s.isCurrent && (
-                        <span className="ml-2 px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-500 text-[10px]">
-                          Current
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-[11px] text-[var(--text-muted)]">
-                      {s.createdAt && !Number.isNaN(Date.parse(s.createdAt))
-                        ? `Started ${new Date(s.createdAt).toLocaleString()}`
-                        : 'Active current session'}
-                    </div>
-                  </div>
-                  {!s.isCurrent && (
-                    <button
-                      type="button"
-                      onClick={() => handleRevokeSession(s.id)}
-                      className="px-2.5 py-1 rounded-lg bg-[var(--bg-card)] border border-[var(--border-default)] text-[11px] text-rose-500 hover:bg-rose-500/10 cursor-pointer"
-                    >
-                      Revoke
-                    </button>
-                  )}
+                    {savingSection === 'personal' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+                    Save Personal Info
+                  </button>
                 </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
+              </form>
+            ) : (
+              <dl className="grid grid-cols-1 gap-4 text-sm sm:grid-cols-2">
+                <InfoItem label="Full Name" value={profile.name || 'Not set'} />
+                <InfoItem label="Username" value={profile.username ? `@${profile.username}` : 'Not set'} />
+                <InfoItem label="Email" value={profile.email} />
+                <InfoItem label="Phone" value={phone || 'Not provided'} />
+                <InfoItem label="Location" value={location || 'Not provided'} />
+                <InfoItem label="Member Since" value={new Date(profile.createdAt).toLocaleDateString()} />
+              </dl>
+            )}
+          </section>
 
-      {/* SECTION 5: CONNECTED ACCOUNTS */}
-      {section === 'connected' && (
-        <div className="p-5 sm:p-6 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] space-y-4 animate-auth-card">
-          <h2 className="text-base font-bold text-[var(--text-primary)]">Connected Accounts</h2>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div className="p-4 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-2">
-                  <Code2 className="w-4 h-4" /> GitHub
-                </span>
-                <span
-                  className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                    connected?.github.connected
-                      ? 'bg-emerald-500/10 text-emerald-500'
-                      : 'bg-[var(--bg-card)] text-[var(--text-muted)]'
-                  }`}
-                >
-                  {connected?.github.connected ? 'Connected' : 'Not Connected'}
-                </span>
+          {/* Academic & Professional Info */}
+          <section className="rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-6">
+            <div className="mb-4 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <GraduationCap className="h-4 w-4 text-[var(--accent)]" />
+                <h2 className="text-base font-semibold text-[var(--text-primary)]">Academic & Professional</h2>
               </div>
-              <p className="text-[11px] text-[var(--text-muted)]">
-                {connected?.github.username
-                  ? `Linked as @${connected.github.username}`
-                  : 'Connect GitHub in the GitHub Intelligence tab for PR & repo analysis.'}
-              </p>
-              <Link href="/github" className="inline-flex items-center gap-1 text-[11px] text-[#38BDF8] font-semibold">
-                Manage GitHub <ExternalLink className="w-3 h-3" />
-              </Link>
+              <button
+                type="button"
+                onClick={() => setEditingAcademic((v) => !v)}
+                className="text-xs font-medium text-[var(--accent)] hover:underline"
+              >
+                {editingAcademic ? 'Cancel' : 'Edit'}
+              </button>
             </div>
 
-            <div className="p-4 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-[var(--text-primary)]">Google OAuth</span>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[var(--bg-card)] text-[var(--text-muted)]">
-                  {connected?.google.connected ? 'Connected' : 'Available'}
-                </span>
-              </div>
-              <p className="text-[11px] text-[var(--text-muted)]">
-                Sign in seamlessly with Google from the authentication portal.
-              </p>
-            </div>
-
-            <div className="p-4 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-[var(--text-primary)]">Email &amp; Password</span>
-                <span
-                  className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                    connected?.emailPassword.connected
-                      ? 'bg-emerald-500/10 text-emerald-500'
-                      : 'bg-[var(--bg-card)] text-[var(--text-muted)]'
-                  }`}
-                >
-                  {connected?.emailPassword.connected ? 'Active' : 'Not Set'}
-                </span>
-              </div>
-              <p className="text-[11px] text-[var(--text-muted)] truncate">{user.email}</p>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* SECTION 6: LIVE APPLICATION ACTIVITY */}
-      {section === 'activity' && (
-        <div className="space-y-4 animate-auth-card">
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {[
-              {
-                title: 'GitHub Repositories',
-                icon: FolderGit2,
-                items: (comprehensive?.repositories || []).map((r) => `${r.fullName} (${r.language || 'Code'})`),
-                empty: 'No connected repositories indexed yet.',
-              },
-              {
-                title: 'Docs & RAG Uploads',
-                icon: BookOpen,
-                items: (comprehensive?.documents || []).map((d) => `${d.title} · ${d.status}`),
-                empty: 'No documentation files uploaded yet.',
-              },
-              {
-                title: 'AI Chat History',
-                icon: MessageSquare,
-                items: (comprehensive?.conversations || []).map((c) => c.title),
-                empty: 'No saved conversations yet.',
-              },
-              {
-                title: 'Assessments & Scores',
-                icon: Award,
-                items: (comprehensive?.assessments || []).map(
-                  (a) =>
-                    `${a.assessment?.title || 'Assessment'} · ${
-                      a.result ? `${Math.round(a.result.overallScore)}%` : a.status
-                    }`
-                ),
-                empty: 'No assessment attempts recorded yet.',
-              },
-              {
-                title: 'Mock Interviews',
-                icon: Briefcase,
-                items: (comprehensive?.mockInterviews || []).map(
-                  (m) => `${m.role} (${m.interviewType}) · ${m.status}`
-                ),
-                empty: 'No mock interviews started yet.',
-              },
-              {
-                title: 'Resume Analyses',
-                icon: FileText,
-                items: (comprehensive?.resumeAnalyses || []).map(
-                  (r) => `${r.fileName} · Score ${r.overallScore ?? '—'}%`
-                ),
-                empty: 'No resumes analyzed yet.',
-              },
-            ].map((mod) => {
-              const Icon = mod.icon;
-              return (
-                <div
-                  key={mod.title}
-                  className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] space-y-2.5"
-                >
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-2">
-                      <Icon className="w-4 h-4 text-[#38BDF8]" />
-                      {mod.title}
-                    </h3>
-                    <span className="text-[11px] font-mono text-[var(--text-muted)]">{mod.items.length}</span>
+            {editingAcademic ? (
+              <form onSubmit={handleSaveAcademic} className="space-y-4">
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <FieldInput
+                    label="Developer Role / Title"
+                    value={developerRole}
+                    onChange={setDeveloperRole}
+                    placeholder="Full-Stack Engineer"
+                  />
+                  <div>
+                    <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                      Years of Experience
+                    </label>
+                    <input
+                      type="text"
+                      value={yearsOfExperience}
+                      onChange={(e) => setYearsOfExperience(e.target.value)}
+                      placeholder="e.g. 3 years"
+                      className="w-full rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                    />
                   </div>
-                  {mod.items.length === 0 ? (
-                    <p className="text-[11px] text-[var(--text-muted)]">{mod.empty}</p>
-                  ) : (
-                    <ul className="space-y-1.5 text-xs text-[var(--text-secondary)]">
-                      {mod.items.map((txt, idx) => (
-                        <li key={idx} className="truncate">
-                          • {txt}
+                  <FieldInput
+                    label="Education / Degree"
+                    value={education}
+                    onChange={setEducation}
+                    placeholder="B.Tech in Computer Science"
+                  />
+                  <FieldInput
+                    label="College / University"
+                    value={college}
+                    onChange={setCollege}
+                    placeholder="Your institution"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                    Achievements & Certifications
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={newAchievement}
+                      onChange={(e) => setNewAchievement(e.target.value)}
+                      placeholder="Add an achievement..."
+                      className="w-full rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!newAchievement.trim()) return;
+                        setAchievements((prev) => [...prev, newAchievement.trim()]);
+                        setNewAchievement('');
+                      }}
+                      className="rounded-xl border border-[var(--border-default)] px-3 py-2 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]"
+                    >
+                      Add
+                    </button>
+                  </div>
+                  {achievements.length > 0 && (
+                    <ul className="mt-2 space-y-1.5">
+                      {achievements.map((ach, idx) => (
+                        <li
+                          key={`${ach}-${idx}`}
+                          className="flex items-center justify-between rounded-lg border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-1.5 text-xs text-[var(--text-primary)]"
+                        >
+                          <span>{ach}</span>
+                          <button
+                            type="button"
+                            onClick={() => setAchievements((prev) => prev.filter((_, i) => i !== idx))}
+                            className="text-[var(--text-muted)] hover:text-rose-400"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                          </button>
                         </li>
                       ))}
                     </ul>
                   )}
                 </div>
-              );
-            })}
-          </div>
 
-          <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] flex items-center justify-between text-xs">
-            <span className="text-[var(--text-muted)] flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-[#38BDF8]" />
-              Workspace Usage Summary
-            </span>
-            <span className="font-semibold text-[var(--text-primary)]">
-              {comprehensive?.usage.totalRequests ?? 0} total actions ·{' '}
-              {(comprehensive?.usage.totalTokens ?? 0).toLocaleString()} tokens logged
-            </span>
-          </div>
-        </div>
-      )}
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingAcademic(false)}
+                    className="rounded-lg border border-[var(--border-default)] px-3.5 py-2 text-xs font-medium text-[var(--text-secondary)]"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingSection === 'academic'}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 py-2 text-xs font-medium text-white disabled:opacity-60"
+                  >
+                    {savingSection === 'academic' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+                    Save Details
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="space-y-4">
+                <dl className="grid grid-cols-1 gap-4 text-sm sm:grid-cols-2">
+                  <InfoItem label="Role / Title" value={developerRole || 'Not specified'} />
+                  <InfoItem
+                    label="Experience"
+                    value={yearsOfExperience || 'Not specified'}
+                  />
+                  <InfoItem label="Education" value={education || 'Not provided'} />
+                  <InfoItem label="College / University" value={college || 'Not provided'} />
+                </dl>
+                <div>
+                  <p className="mb-2 text-xs font-medium text-[var(--text-muted)]">Achievements</p>
+                  {achievements.length === 0 ? (
+                    <p className="text-xs text-[var(--text-muted)]">No achievements added yet.</p>
+                  ) : (
+                    <div className="flex flex-wrap gap-2">
+                      {achievements.map((ach, idx) => (
+                        <span
+                          key={`${ach}-${idx}`}
+                          className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-1 text-xs text-[var(--text-primary)]"
+                        >
+                          <Award className="h-3 w-3 text-amber-400" />
+                          {ach}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </section>
 
-      {/* SECTION 7: PREFERENCES */}
-      {section === 'preferences' && (
-        <div className="p-5 sm:p-6 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] space-y-5 animate-auth-card">
-          <h2 className="text-base font-bold text-[var(--text-primary)]">Workspace &amp; AI Preferences</h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
-            <div className="space-y-1.5">
-              <label className="font-semibold text-[var(--text-primary)]">Theme Mode</label>
-              <select
-                value={prefs.theme}
-                onChange={(e) =>
-                  handleSavePreferences({ ...prefs, theme: e.target.value as ProfilePreferences['theme'] })
-                }
-                className="w-full px-3 py-2 rounded-xl bg-[var(--input-bg)] border border-[var(--border-default)] text-[var(--text-primary)]"
-              >
-                <option value="system">System</option>
-                <option value="dark">Dark</option>
-                <option value="light">Light</option>
-              </select>
+          {/* Skills & Technologies */}
+          <section className="rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-6">
+            <div className="mb-4 flex items-center gap-2">
+              <Code2 className="h-4 w-4 text-[var(--accent)]" />
+              <h2 className="text-base font-semibold text-[var(--text-primary)]">Skills & Technologies</h2>
             </div>
 
-            <div className="space-y-1.5">
-              <label className="font-semibold text-[var(--text-primary)]">Default Workspace View</label>
+            <div className="mb-4 flex flex-wrap gap-2">
+              <input
+                type="text"
+                value={newSkillName}
+                onChange={(e) => setNewSkillName(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && (e.preventDefault(), handleAddSkill())}
+                placeholder="Add skill (e.g. TypeScript, PostgreSQL)..."
+                className="min-w-[180px] flex-1 rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+              />
               <select
-                value={prefs.defaultWorkspaceTab}
-                onChange={(e) =>
-                  handleSavePreferences({
-                    ...prefs,
-                    defaultWorkspaceTab: e.target.value as ProfilePreferences['defaultWorkspaceTab'],
-                  })
-                }
-                className="w-full px-3 py-2 rounded-xl bg-[var(--input-bg)] border border-[var(--border-default)] text-[var(--text-primary)]"
+                value={newSkillCategory}
+                onChange={(e) => setNewSkillCategory(e.target.value as ProfileSkill['category'])}
+                className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2 text-xs text-[var(--text-primary)]"
               >
-                <option value="chat">AI Chat</option>
-                <option value="goals">Goal Roadmap</option>
-                <option value="agents">Multi-Agent</option>
-                <option value="mock-interview">AI Mock Interview</option>
-                <option value="resume-analyzer">AI Resume Analyzer</option>
-              </select>
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="font-semibold text-[var(--text-primary)]">Preferred Language</label>
-              <select
-                value={prefs.preferredLanguage}
-                onChange={(e) => handleSavePreferences({ ...prefs, preferredLanguage: e.target.value })}
-                className="w-full px-3 py-2 rounded-xl bg-[var(--input-bg)] border border-[var(--border-default)] text-[var(--text-primary)]"
-              >
-                {['TypeScript', 'JavaScript', 'Python', 'Java', 'Go', 'C++'].map((lang) => (
-                  <option key={lang} value={lang}>
-                    {lang}
+                {SKILL_CATEGORIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
                   </option>
                 ))}
               </select>
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="font-semibold text-[var(--text-primary)]">AI Response Style</label>
               <select
-                value={prefs.aiTone}
-                onChange={(e) =>
-                  handleSavePreferences({ ...prefs, aiTone: e.target.value as ProfilePreferences['aiTone'] })
-                }
-                className="w-full px-3 py-2 rounded-xl bg-[var(--input-bg)] border border-[var(--border-default)] text-[var(--text-primary)]"
+                value={newSkillLevel}
+                onChange={(e) => setNewSkillLevel(e.target.value as ProfileSkill['level'])}
+                className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2 text-xs text-[var(--text-primary)]"
               >
-                <option value="concise">Concise</option>
-                <option value="balanced">Balanced</option>
-                <option value="detailed">Detailed</option>
+                {SKILL_LEVELS.map((l) => (
+                  <option key={l} value={l}>
+                    {l}
+                  </option>
+                ))}
               </select>
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="font-semibold text-[var(--text-primary)]">Profile Visibility</label>
-              <select
-                value={prefs.profileVisibility}
-                onChange={(e) =>
-                  handleSavePreferences({
-                    ...prefs,
-                    profileVisibility: e.target.value as ProfilePreferences['profileVisibility'],
-                  })
-                }
-                className="w-full px-3 py-2 rounded-xl bg-[var(--input-bg)] border border-[var(--border-default)] text-[var(--text-primary)]"
+              <button
+                type="button"
+                onClick={handleAddSkill}
+                disabled={savingSection === 'skills' || !newSkillName.trim()}
+                className="inline-flex items-center gap-1 rounded-xl bg-[var(--accent)] px-3.5 py-2 text-xs font-medium text-white disabled:opacity-50"
               >
-                <option value="private">Private</option>
-                <option value="workspace">Workspace Members</option>
-                <option value="public">Public Developer Profile</option>
-              </select>
+                <Plus className="h-3.5 w-3.5" />
+                Add
+              </button>
             </div>
 
-            <div className="space-y-1.5">
-              <label className="font-semibold text-[var(--text-primary)]">Interface Density</label>
-              <select
-                value={prefs.density}
-                onChange={(e) =>
-                  handleSavePreferences({ ...prefs, density: e.target.value as ProfilePreferences['density'] })
-                }
-                className="w-full px-3 py-2 rounded-xl bg-[var(--input-bg)] border border-[var(--border-default)] text-[var(--text-primary)]"
-              >
-                <option value="comfortable">Comfortable</option>
-                <option value="compact">Compact</option>
-              </select>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-[var(--border-default)] text-xs">
-            {[
-              { key: 'emailNotifications' as const, label: 'Email Notifications' },
-              { key: 'securityAlerts' as const, label: 'Security Alerts' },
-              { key: 'reducedMotion' as const, label: 'Reduced Motion' },
-            ].map((toggle) => (
-              <label
-                key={toggle.key}
-                className="flex items-center justify-between p-3 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] cursor-pointer"
-              >
-                <span className="font-medium text-[var(--text-primary)]">{toggle.label}</span>
-                <input
-                  type="checkbox"
-                  checked={prefs[toggle.key]}
-                  onChange={(e) => handleSavePreferences({ ...prefs, [toggle.key]: e.target.checked })}
-                  className="accent-[#2563EB] w-4 h-4"
-                />
-              </label>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* SECTION 8: DANGER ZONE */}
-      {section === 'danger' && (
-        <form
-          onSubmit={handleDeleteAccount}
-          className="p-5 sm:p-6 rounded-2xl bg-rose-500/5 border border-rose-500/30 space-y-4 animate-auth-card"
-        >
-          <div className="flex items-center gap-2.5 text-rose-500">
-            <AlertTriangle className="w-5 h-5" />
-            <h2 className="text-base font-bold">Danger Zone — Permanent Account Deletion</h2>
-          </div>
-          <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-            Deleting your account permanently removes your profile, uploaded avatars, conversations, mock interviews,
-            resume analyses, and revokes all active sessions. This action cannot be undone.
-          </p>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-[var(--text-primary)]">
-                Type <code>DELETE</code> to confirm
-              </label>
-              <input
-                type="text"
-                value={deleteConfirmText}
-                onChange={(e) => setDeleteConfirmText(e.target.value)}
-                placeholder="DELETE"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--input-bg)] border border-rose-500/30 text-xs text-[var(--text-primary)] outline-none"
-              />
-            </div>
-            {user.hasPassword && (
-              <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-[var(--text-primary)]">Current Password</label>
-                <input
-                  type="password"
-                  value={deletePassword}
-                  onChange={(e) => setDeletePassword(e.target.value)}
-                  placeholder="Enter current password"
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--input-bg)] border border-rose-500/30 text-xs text-[var(--text-primary)] outline-none"
-                />
+            {skills.length === 0 ? (
+              <p className="rounded-xl border border-dashed border-[var(--border-default)] p-6 text-center text-xs text-[var(--text-muted)]">
+                Add your primary languages, frameworks, and tools to personalize your profile.
+              </p>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {skills.map((skill) => (
+                  <span
+                    key={skill.name}
+                    className="inline-flex items-center gap-2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-1.5 text-xs"
+                  >
+                    <span className="font-medium text-[var(--text-primary)]">{skill.name}</span>
+                    <span className="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] capitalize text-[var(--text-muted)]">
+                      {skill.level}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveSkill(skill.name)}
+                      className="text-[var(--text-muted)] hover:text-rose-400"
+                      aria-label={`Remove ${skill.name}`}
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </span>
+                ))}
               </div>
             )}
-          </div>
-          <button
-            type="submit"
-            disabled={deleting || deleteConfirmText !== 'DELETE'}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
-          >
-            {deleting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
-            <span>Permanently Delete Account</span>
-          </button>
-        </form>
-      )}
+          </section>
+
+          {/* Coding & Workspace Activity Heatmap */}
+          <section className="rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-6">
+            <div className="mb-4 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <BookOpen className="h-4 w-4 text-[var(--accent)]" />
+                <h2 className="text-base font-semibold text-[var(--text-primary)]">Activity Heatmap</h2>
+              </div>
+              {activity && (
+                <span className="text-xs text-[var(--text-muted)]">
+                  Longest streak: {activity.longestStreak}d
+                </span>
+              )}
+            </div>
+            {activity ? (
+              <ActivityHeatmap activity={activity} />
+            ) : (
+              <p className="text-xs text-[var(--text-muted)]">Activity heatmap will appear once you start using CortexCode.</p>
+            )}
+          </section>
+        </div>
+
+        {/* Right Column */}
+        <div className="space-y-6">
+          {/* Subscription Summary */}
+          <section className="rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-6">
+            <div className="mb-3 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <CreditCard className="h-4 w-4 text-[var(--accent)]" />
+                <h2 className="text-base font-semibold text-[var(--text-primary)]">Subscription</h2>
+              </div>
+              <Link href="/billing" className="text-xs font-medium text-[var(--accent)] hover:underline">
+                Manage
+              </Link>
+            </div>
+            <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)]/60 p-4">
+              <p className="text-xs text-[var(--text-muted)]">Current Plan</p>
+              <p className="mt-0.5 text-lg font-bold text-[var(--text-primary)]">{planLabel}</p>
+              <p className="mt-1 text-xs text-[var(--text-secondary)]">
+                Status: {billing?.subscription?.status || 'Active'}
+              </p>
+              {billing?.entitlement?.activeUntil && (
+                <p className="mt-1 text-xs text-[var(--text-muted)]">
+                  Renews / Expires: {new Date(billing.entitlement.activeUntil).toLocaleDateString()}
+                </p>
+              )}
+            </div>
+          </section>
+
+          {/* Social & Connected Links */}
+          <section className="rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-6">
+            <div className="mb-4 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Globe className="h-4 w-4 text-[var(--accent)]" />
+                <h2 className="text-base font-semibold text-[var(--text-primary)]">Links & Integrations</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingSocials((v) => !v)}
+                className="text-xs font-medium text-[var(--accent)] hover:underline"
+              >
+                {editingSocials ? 'Cancel' : 'Edit'}
+              </button>
+            </div>
+
+            {editingSocials ? (
+              <form onSubmit={handleSaveSocials} className="space-y-3">
+                <FieldInput label="GitHub URL" value={githubUrl} onChange={setGithubUrl} placeholder="https://github.com/username" />
+                <FieldInput label="Website / Portfolio" value={websiteUrl} onChange={setWebsiteUrl} placeholder="https://yoursite.dev" />
+                <FieldInput label="LinkedIn URL" value={linkedinUrl} onChange={setLinkedinUrl} placeholder="https://linkedin.com/in/username" />
+                <button
+                  type="submit"
+                  disabled={savingSection === 'socials'}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 py-2 text-xs font-medium text-white disabled:opacity-60"
+                >
+                  {savingSection === 'socials' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+                  Save Links
+                </button>
+              </form>
+            ) : (
+              <div className="space-y-2.5 text-xs">
+                <SocialRow icon={GitBranch} label="GitHub" url={githubUrl} />
+                <SocialRow icon={Globe} label="Website" url={websiteUrl} />
+                <SocialRow icon={Link2} label="LinkedIn" url={linkedinUrl} />
+                {connected?.github?.connected && (
+                  <div className="mt-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-emerald-400">
+                    GitHub OAuth Connected ({connected.github.username || 'Linked'})
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+
+          {/* Profile Visibility Controls */}
+          <section className="rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-6">
+            <div className="mb-3 flex items-center gap-2">
+              <Shield className="h-4 w-4 text-[var(--accent)]" />
+              <h2 className="text-base font-semibold text-[var(--text-primary)]">Profile Visibility</h2>
+            </div>
+            <p className="mb-3 text-xs text-[var(--text-muted)]">
+              Control who can view your profile and which sections are visible.
+            </p>
+            <div className="grid grid-cols-3 gap-1.5 rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)] p-1">
+              {(['private', 'workspace', 'public'] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => handleVisibilityChange(mode)}
+                  className={`rounded-lg px-2 py-1.5 text-xs font-medium capitalize transition ${
+                    visibility === mode
+                      ? 'bg-[var(--accent)] text-white shadow-sm'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {mode}
+                </button>
+              ))}
+            </div>
+
+            <div className="mt-4 space-y-2">
+              {[
+                { key: 'email', label: 'Show email address' },
+                { key: 'location', label: 'Show location' },
+                { key: 'education', label: 'Show education & college' },
+                { key: 'skills', label: 'Show skills' },
+                { key: 'activity', label: 'Show activity stats' },
+              ].map((item) => {
+                const enabled = publicFields[item.key] ?? true;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => handleTogglePublicField(item.key)}
+                    className="flex w-full items-center justify-between rounded-lg border border-[var(--border-default)] px-3 py-2 text-xs hover:bg-[var(--bg-subtle)]"
+                  >
+                    <span className="text-[var(--text-secondary)]">{item.label}</span>
+                    <span className="inline-flex items-center gap-1 font-medium text-[var(--text-primary)]">
+                      {enabled ? (
+                        <>
+                          <Eye className="h-3.5 w-3.5 text-emerald-400" /> Visible
+                        </>
+                      ) : (
+                        <>
+                          <EyeOff className="h-3.5 w-3.5 text-[var(--text-muted)]" /> Hidden
+                        </>
+                      )}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Recent Activity Timeline */}
+          <section className="rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-6">
+            <div className="mb-4 flex items-center gap-2">
+              <Briefcase className="h-4 w-4 text-[var(--accent)]" />
+              <h2 className="text-base font-semibold text-[var(--text-primary)]">Recent Activity</h2>
+            </div>
+            {timelineItems.length === 0 ? (
+              <p className="text-xs text-[var(--text-muted)]">
+                No recent workspace activity recorded yet.
+              </p>
+            ) : (
+              <ul className="space-y-3">
+                {timelineItems.map((item) => (
+                  <li
+                    key={item.id}
+                    className="flex items-start justify-between gap-3 border-b border-[var(--border-default)] pb-2.5 last:border-0 last:pb-0"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-medium text-[var(--text-primary)]">{item.title}</p>
+                      <p className="truncate text-[11px] text-[var(--text-muted)]">{item.subtitle}</p>
+                    </div>
+                    <span className="shrink-0 rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
+                      {item.kind}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        </div>
+      </div>
     </div>
+  );
+}
+
+function StatCard({
+  icon: Icon,
+  label,
+  value,
+  sub,
+}: {
+  icon: React.ComponentType<{ className?: string }>;
+  label: string;
+  value: number;
+  sub: string;
+}) {
+  return (
+    <div className="rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-4 transition hover:border-[var(--accent)]/40">
+      <div className="flex items-center justify-between">
+        <span className="text-xs font-medium text-[var(--text-muted)]">{label}</span>
+        <Icon className="h-4 w-4 text-[var(--accent)]" />
+      </div>
+      <p className="mt-2 text-2xl font-bold text-[var(--text-primary)]">{value.toLocaleString()}</p>
+      <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">{sub}</p>
+    </div>
+  );
+}
+
+function InfoItem({ label, value }: { label: string; value: string }) {
+  return (
+    <div>
+      <dt className="text-xs font-medium text-[var(--text-muted)]">{label}</dt>
+      <dd className="mt-0.5 text-sm text-[var(--text-primary)]">{value}</dd>
+    </div>
+  );
+}
+
+function FieldInput({
+  label,
+  value,
+  onChange,
+  placeholder,
+  required,
+}: {
+  label: string;
+  value: string;
+  onChange: (val: string) => void;
+  placeholder?: string;
+  required?: boolean;
+}) {
+  return (
+    <div>
+      <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">{label}</label>
+      <input
+        type="text"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        required={required}
+        className="w-full rounded-xl border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-2 text-sm text-[var(--text-primary)] outline-none focus:border-[var(--accent)]"
+      />
+    </div>
+  );
+}
+
+function SocialRow({
+  icon: Icon,
+  label,
+  url,
+}: {
+  icon: React.ComponentType<{ className?: string }>;
+  label: string;
+  url: string;
+}) {
+  if (!url) {
+    return (
+      <div className="flex items-center justify-between rounded-lg border border-[var(--border-default)] px-3 py-2 text-[var(--text-muted)]">
+        <span className="inline-flex items-center gap-2">
+          <Icon className="h-3.5 w-3.5" />
+          {label}
+        </span>
+        <span>Not linked</span>
+      </div>
+    );
+  }
+  return (
+    <a
+      href={url}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="flex items-center justify-between rounded-lg border border-[var(--border-default)] px-3 py-2 text-[var(--text-primary)] transition hover:border-[var(--accent)]/50 hover:bg-[var(--bg-subtle)]"
+    >
+      <span className="inline-flex items-center gap-2 truncate">
+        <Icon className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+        <span className="truncate">{label}</span>
+      </span>
+      <ExternalLink className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+    </a>
   );
 }

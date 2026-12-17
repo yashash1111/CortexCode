@@ -20,6 +20,37 @@ export interface ProfilePreferences {
   preferredLanguage: string;
   aiTone: 'concise' | 'balanced' | 'detailed';
   aiModelPreference: string;
+  fontSize?: 'sm' | 'md' | 'lg';
+  aiResponseFormat?: 'markdown' | 'structured' | 'concise';
+  aiCodeComments?: boolean;
+  aiStreamResponses?: boolean;
+  interfaceLanguage?: string;
+  timezone?: string;
+  keyboardShortcutsEnabled?: boolean;
+  highContrast?: boolean;
+  education?: string | null;
+  college?: string | null;
+  achievements?: string[];
+  coverImageUrl?: string | null;
+  publicFields?: Record<string, boolean>;
+}
+
+export interface StorageSummaryData {
+  totalFiles: number;
+  usedBytes: number;
+  maxStorageBytes: number;
+  maxFileSizeBytes: number;
+  supportedTypes: string[];
+  files: Array<{
+    id: string;
+    title: string;
+    fileName: string;
+    mimeType: string;
+    size: number;
+    status: string;
+    chunkCount: number;
+    createdAt: string;
+  }>;
 }
 
 export interface ProfileUser {

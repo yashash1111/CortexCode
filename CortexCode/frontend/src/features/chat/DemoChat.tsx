@@ -13,6 +13,7 @@ import { getApiUrl } from '@/lib/apiConfig';
 import { getAPIErrorMessage } from '@/lib/aiResponseEngine';
 import { useTextToSpeech } from '@/hooks/useTextToSpeech';
 import AttachmentViewer from './AttachmentViewer';
+import FileAttachments from './FileAttachments';
 import {
   detectFileType, formatBytes, readFileAsDataURL, readFileAsText,
   type AttachedFile, type FolderFile
@@ -1112,27 +1113,14 @@ export default function DemoChat({ onClose }: DemoChatProps) {
               </div>
             )}
 
-            {/* Staged Attachments Preview */}
-            {attachedFiles.length > 0 && (
-              <div className="max-w-4xl mx-auto flex flex-wrap gap-2 mb-2 p-2 bg-black/60 rounded-xl border border-white/10 animate-fade-in-up">
-                {attachedFiles.map((f, i) => (
-                  <div key={i} className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-purple-950/40 border border-purple-500/30 text-xs text-purple-200 shadow">
-                    <span>{f.isFolder ? '📁' : f.type === 'image' ? '🖼️' : f.type === 'audio' ? '🎵' : '📄'}</span>
-                    <span className="truncate max-w-[130px] font-medium">{f.name}</span>
-                    <span className="text-[10px] text-zinc-500 font-mono">({formatBytes(f.size)})</span>
-                    <button
-                      onClick={() => setAttachedFiles(prev => prev.filter((_, idx) => idx !== i))}
-                      className="text-zinc-400 hover:text-white p-0.5 ml-1 rounded hover:bg-white/10"
-                      title="Remove attachment"
-                    >
-                      <X size={12} />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
+            <div className="max-w-4xl mx-auto relative bg-zinc-900/90 rounded-3xl p-2.5 ring-1 ring-white/10 focus-within:ring-purple-500/40 transition shadow-2xl">
+              {/* Staged Attachments Preview */}
+              <FileAttachments
+                files={attachedFiles}
+                onRemove={(id) => setAttachedFiles(prev => prev.filter(f => f.id !== id))}
+                onClearAll={() => setAttachedFiles([])}
+              />
 
-            <div className="max-w-4xl mx-auto relative bg-zinc-900/90 border border-white/15 rounded-2xl p-2.5 focus-within:border-purple-500/60 transition shadow-2xl">
               <textarea
                 ref={inputRef}
                 value={input}
@@ -1140,11 +1128,11 @@ export default function DemoChat({ onClose }: DemoChatProps) {
                 onKeyDown={handleKeyDown}
                 rows={2}
                 placeholder={`Ask CortexCode AI in [${MODES.find(m => m.id === activeMode)?.label}] mode... (Enter to send, Shift+Enter for new line)`}
-                className="w-full bg-transparent text-sm text-white placeholder-zinc-500 outline-none resize-none px-2 font-sans"
+                className="w-full bg-transparent border-0 text-sm text-white placeholder-zinc-500 outline-none resize-none px-2.5 pt-2 font-sans"
                 disabled={loading}
               />
-              <div className="flex items-center justify-between pt-2 border-t border-white/5">
-                <div className="flex items-center gap-1.5">
+              <div className="flex items-center justify-between pt-2 px-1">
+                <div className="flex items-center gap-1.5 flex-wrap">
                   <button
                     onClick={() => fileInputRef.current?.click()}
                     className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 transition"
@@ -1159,7 +1147,11 @@ export default function DemoChat({ onClose }: DemoChatProps) {
                   >
                     <FolderOpen size={16} />
                   </button>
-                  <VoiceInput onTranscript={(text) => setInput(prev => prev ? prev + ' ' + text : text)} />
+                  <VoiceInput
+                    currentInput={input}
+                    onLiveTranscript={setInput}
+                    onSubmitVoice={(val) => sendMessage(val)}
+                  />
                   <span className="text-[11px] text-zinc-500 px-2 py-0.5 bg-white/5 rounded-md font-mono">
                     Mode: {MODES.find(m => m.id === activeMode)?.label}
                   </span>

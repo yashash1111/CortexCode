@@ -307,6 +307,18 @@ export default function Composer({
     setAttachedFiles(attachedFiles.filter(f => f.id !== id));
   };
 
+  const handleClearAllFiles = () => {
+    setAttachedFiles([]);
+  };
+
+  const handlePaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = e.clipboardData?.files;
+    if (items && items.length > 0) {
+      e.preventDefault();
+      await processFiles(items);
+    }
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
@@ -321,11 +333,6 @@ export default function Composer({
     onSend(inputMessage || undefined, attachedFiles.length > 0 ? attachedFiles : undefined);
   };
 
-  const handleVoiceTranscript = (text: string) => {
-    setInputMessage(inputMessage ? inputMessage + ' ' + text : text);
-    textareaRef.current?.focus();
-  };
-
   const canSend = (inputMessage.trim().length > 0 || attachedFiles.length > 0) && !isGenerating;
 
   return (
@@ -337,14 +344,18 @@ export default function Composer({
       onDrop={handleDrop}
     >
       <div
-        className={`relative bg-[var(--bg-card)] backdrop-blur-xl border rounded-2xl transition-all shadow-lg ${
+        className={`relative bg-[var(--bg-card)]/95 backdrop-blur-xl rounded-3xl transition-all shadow-[0_6px_28px_rgba(0,0,0,0.10)] ${
           isDragOver
-            ? 'border-[var(--accent-primary)] ring-2 ring-[var(--accent-soft)]'
-            : 'border-[var(--border-strong)] focus-within:border-[var(--accent-primary)]'
+            ? 'ring-2 ring-[var(--accent-primary)] bg-[var(--accent-soft)]/20'
+            : 'ring-1 ring-black/5 dark:ring-white/10 focus-within:ring-[var(--accent-primary)]/40'
         }`}
       >
         {/* File Attachments Strip */}
-        <FileAttachments files={attachedFiles} onRemove={handleRemoveFile} />
+        <FileAttachments
+          files={attachedFiles}
+          onRemove={handleRemoveFile}
+          onClearAll={handleClearAllFiles}
+        />
 
         {/* Textarea Input */}
         <textarea
@@ -352,13 +363,15 @@ export default function Composer({
           value={inputMessage}
           onChange={(e) => setInputMessage(autoCapitalizeSentences(e.target.value))}
           onKeyDown={handleKeyDown}
+          onPaste={handlePaste}
           rows={1}
+          aria-label="Message CortexCode"
           placeholder={
             attachedFiles.length > 0
-              ? `Ask about ${attachedFiles.length === 1 ? attachedFiles[0].name : `${attachedFiles.length} files`}...`
+              ? `Ask about ${attachedFiles.length === 1 ? attachedFiles[0].name : `${attachedFiles.length} attachments`}...`
               : MODE_PLACEHOLDERS[activeMode]
           }
-          className="w-full px-4 pt-3.5 pb-2 bg-transparent text-sm font-medium text-[var(--text-primary)] placeholder-[var(--input-placeholder)] focus:outline-none resize-none overflow-y-auto max-h-48 font-sans"
+          className="w-full px-4 pt-3.5 pb-2 bg-transparent border-0 text-sm font-normal text-[var(--text-primary)] placeholder-[var(--input-placeholder)] focus:outline-none resize-none overflow-y-auto max-h-48 font-sans"
         />
 
         {/* Bottom Bar: Left actions + Right model & send */}
@@ -383,7 +396,15 @@ export default function Composer({
               <FolderOpen size={15} />
             </button>
 
-            <VoiceInput onTranscript={handleVoiceTranscript} />
+            <VoiceInput
+              currentInput={inputMessage}
+              onLiveTranscript={(val) => setInputMessage(val)}
+              onSubmitVoice={(val) => {
+                if (!isGenerating && (val.trim() || attachedFiles.length > 0)) {
+                  onSend(val, attachedFiles.length > 0 ? attachedFiles : undefined);
+                }
+              }}
+            />
 
             {onModeChange && (
               <div className="relative">

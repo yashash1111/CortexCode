@@ -64,6 +64,19 @@ export const preferencesSchema = z.object({
   preferredLanguage: z.string().trim().max(40).optional(),
   aiTone: z.enum(['concise', 'balanced', 'detailed']).optional(),
   aiModelPreference: z.string().trim().max(60).optional(),
+  fontSize: z.enum(['sm', 'md', 'lg']).optional(),
+  aiResponseFormat: z.enum(['markdown', 'structured', 'concise']).optional(),
+  aiCodeComments: z.boolean().optional(),
+  aiStreamResponses: z.boolean().optional(),
+  interfaceLanguage: z.string().trim().max(40).optional(),
+  timezone: z.string().trim().max(60).optional(),
+  keyboardShortcutsEnabled: z.boolean().optional(),
+  highContrast: z.boolean().optional(),
+  education: z.string().trim().max(160).optional().nullable(),
+  college: z.string().trim().max(160).optional().nullable(),
+  achievements: z.array(z.string().trim().min(1).max(120)).max(20).optional(),
+  coverImageUrl: optionalUrlSchema,
+  publicFields: z.record(z.string(), z.boolean()).optional(),
 });
 
 export const skillItemSchema = z.object({
@@ -96,6 +109,19 @@ export type UserPreferences = {
   preferredLanguage: string;
   aiTone: 'concise' | 'balanced' | 'detailed';
   aiModelPreference: string;
+  fontSize: 'sm' | 'md' | 'lg';
+  aiResponseFormat: 'markdown' | 'structured' | 'concise';
+  aiCodeComments: boolean;
+  aiStreamResponses: boolean;
+  interfaceLanguage: string;
+  timezone: string;
+  keyboardShortcutsEnabled: boolean;
+  highContrast: boolean;
+  education: string | null;
+  college: string | null;
+  achievements: string[];
+  coverImageUrl: string | null;
+  publicFields: Record<string, boolean>;
 };
 
 const DEFAULT_PREFERENCES: UserPreferences = {
@@ -111,6 +137,25 @@ const DEFAULT_PREFERENCES: UserPreferences = {
   preferredLanguage: 'TypeScript',
   aiTone: 'balanced',
   aiModelPreference: 'gemini-3.5-flash-lite',
+  fontSize: 'md',
+  aiResponseFormat: 'markdown',
+  aiCodeComments: true,
+  aiStreamResponses: true,
+  interfaceLanguage: 'en',
+  timezone: 'UTC',
+  keyboardShortcutsEnabled: true,
+  highContrast: false,
+  education: null,
+  college: null,
+  achievements: [],
+  coverImageUrl: null,
+  publicFields: {
+    bio: true,
+    skills: true,
+    education: true,
+    socialLinks: true,
+    activity: true,
+  },
 };
 
 function sanitizeNullableString(val?: string | null): string | null {
@@ -219,6 +264,44 @@ function formatSafeUser(user: {
       typeof rawPrefs.aiModelPreference === 'string' && rawPrefs.aiModelPreference.trim()
         ? rawPrefs.aiModelPreference
         : DEFAULT_PREFERENCES.aiModelPreference,
+    fontSize:
+      rawPrefs.fontSize === 'sm' || rawPrefs.fontSize === 'md' || rawPrefs.fontSize === 'lg'
+        ? rawPrefs.fontSize
+        : DEFAULT_PREFERENCES.fontSize,
+    aiResponseFormat:
+      rawPrefs.aiResponseFormat === 'markdown' ||
+      rawPrefs.aiResponseFormat === 'structured' ||
+      rawPrefs.aiResponseFormat === 'concise'
+        ? rawPrefs.aiResponseFormat
+        : DEFAULT_PREFERENCES.aiResponseFormat,
+    aiCodeComments:
+      typeof rawPrefs.aiCodeComments === 'boolean' ? rawPrefs.aiCodeComments : DEFAULT_PREFERENCES.aiCodeComments,
+    aiStreamResponses:
+      typeof rawPrefs.aiStreamResponses === 'boolean'
+        ? rawPrefs.aiStreamResponses
+        : DEFAULT_PREFERENCES.aiStreamResponses,
+    interfaceLanguage:
+      typeof rawPrefs.interfaceLanguage === 'string' && rawPrefs.interfaceLanguage.trim()
+        ? rawPrefs.interfaceLanguage
+        : DEFAULT_PREFERENCES.interfaceLanguage,
+    timezone:
+      typeof rawPrefs.timezone === 'string' && rawPrefs.timezone.trim()
+        ? rawPrefs.timezone
+        : DEFAULT_PREFERENCES.timezone,
+    keyboardShortcutsEnabled:
+      typeof rawPrefs.keyboardShortcutsEnabled === 'boolean'
+        ? rawPrefs.keyboardShortcutsEnabled
+        : DEFAULT_PREFERENCES.keyboardShortcutsEnabled,
+    highContrast:
+      typeof rawPrefs.highContrast === 'boolean' ? rawPrefs.highContrast : DEFAULT_PREFERENCES.highContrast,
+    education: typeof rawPrefs.education === 'string' ? rawPrefs.education : null,
+    college: typeof rawPrefs.college === 'string' ? rawPrefs.college : null,
+    achievements: Array.isArray(rawPrefs.achievements) ? rawPrefs.achievements.map(String) : [],
+    coverImageUrl: typeof rawPrefs.coverImageUrl === 'string' ? rawPrefs.coverImageUrl : null,
+    publicFields:
+      rawPrefs.publicFields && typeof rawPrefs.publicFields === 'object' && !Array.isArray(rawPrefs.publicFields)
+        ? { ...DEFAULT_PREFERENCES.publicFields, ...(rawPrefs.publicFields as Record<string, boolean>) }
+        : DEFAULT_PREFERENCES.publicFields,
   };
 
   const skills = Array.isArray(user.skills) ? user.skills : [];
@@ -412,11 +495,74 @@ export class ProfileService {
         (typeof existingPrefs.aiModelPreference === 'string'
           ? existingPrefs.aiModelPreference
           : DEFAULT_PREFERENCES.aiModelPreference),
+      fontSize:
+        data.fontSize ?? (existingPrefs.fontSize as UserPreferences['fontSize']) ?? DEFAULT_PREFERENCES.fontSize,
+      aiResponseFormat:
+        data.aiResponseFormat ??
+        (existingPrefs.aiResponseFormat as UserPreferences['aiResponseFormat']) ??
+        DEFAULT_PREFERENCES.aiResponseFormat,
+      aiCodeComments:
+        typeof data.aiCodeComments === 'boolean'
+          ? data.aiCodeComments
+          : typeof existingPrefs.aiCodeComments === 'boolean'
+            ? existingPrefs.aiCodeComments
+            : DEFAULT_PREFERENCES.aiCodeComments,
+      aiStreamResponses:
+        typeof data.aiStreamResponses === 'boolean'
+          ? data.aiStreamResponses
+          : typeof existingPrefs.aiStreamResponses === 'boolean'
+            ? existingPrefs.aiStreamResponses
+            : DEFAULT_PREFERENCES.aiStreamResponses,
+      interfaceLanguage:
+        data.interfaceLanguage ??
+        (typeof existingPrefs.interfaceLanguage === 'string'
+          ? existingPrefs.interfaceLanguage
+          : DEFAULT_PREFERENCES.interfaceLanguage),
+      timezone:
+        data.timezone ??
+        (typeof existingPrefs.timezone === 'string' ? existingPrefs.timezone : DEFAULT_PREFERENCES.timezone),
+      keyboardShortcutsEnabled:
+        typeof data.keyboardShortcutsEnabled === 'boolean'
+          ? data.keyboardShortcutsEnabled
+          : typeof existingPrefs.keyboardShortcutsEnabled === 'boolean'
+            ? existingPrefs.keyboardShortcutsEnabled
+            : DEFAULT_PREFERENCES.keyboardShortcutsEnabled,
+      highContrast:
+        typeof data.highContrast === 'boolean'
+          ? data.highContrast
+          : typeof existingPrefs.highContrast === 'boolean'
+            ? existingPrefs.highContrast
+            : DEFAULT_PREFERENCES.highContrast,
+      education:
+        data.education !== undefined
+          ? sanitizeNullableString(data.education)
+          : (existingPrefs.education as string | null) ?? null,
+      college:
+        data.college !== undefined
+          ? sanitizeNullableString(data.college)
+          : (existingPrefs.college as string | null) ?? null,
+      achievements:
+        data.achievements ??
+        (Array.isArray(existingPrefs.achievements) ? (existingPrefs.achievements as string[]) : []),
+      coverImageUrl:
+        data.coverImageUrl !== undefined
+          ? sanitizeNullableString(data.coverImageUrl)
+          : (existingPrefs.coverImageUrl as string | null) ?? null,
+      publicFields:
+        data.publicFields
+          ? {
+              ...DEFAULT_PREFERENCES.publicFields,
+              ...((existingPrefs.publicFields as Record<string, boolean>) || {}),
+              ...data.publicFields,
+            }
+          : (existingPrefs.publicFields as Record<string, boolean>) || DEFAULT_PREFERENCES.publicFields,
     };
+
+    const finalJson = { ...existingPrefs, ...merged };
 
     const updated = await prisma.user.update({
       where: { id: userId },
-      data: { preferences: merged as unknown as Prisma.InputJsonValue },
+      data: { preferences: finalJson as unknown as Prisma.InputJsonValue },
     });
 
     return formatSafeUser(updated);
@@ -646,5 +792,53 @@ export class ProfileService {
         totalTokens: usageAgg._sum.totalTokens || 0,
       },
     };
+  }
+
+  static async getStorageSummary(userId: string) {
+    const [files, agg, entitlement] = await Promise.all([
+      prisma.document.findMany({
+        where: { userId },
+        orderBy: { createdAt: 'desc' },
+        take: 50,
+        select: {
+          id: true,
+          title: true,
+          fileName: true,
+          mimeType: true,
+          size: true,
+          status: true,
+          chunkCount: true,
+          createdAt: true,
+        },
+      }),
+      prisma.document.aggregate({
+        where: { userId },
+        _sum: { size: true },
+        _count: { id: true },
+      }),
+      EntitlementService.getUserEntitlement(userId),
+    ]);
+
+    const isPro = Boolean(entitlement?.isPro);
+    const maxStorageBytes = isPro ? 1024 * 1024 * 1024 : 100 * 1024 * 1024;
+    const maxFileSizeBytes = isPro ? 50 * 1024 * 1024 : 10 * 1024 * 1024;
+
+    return {
+      totalFiles: agg._count.id || 0,
+      usedBytes: agg._sum.size || 0,
+      maxStorageBytes,
+      maxFileSizeBytes,
+      supportedTypes: ['PDF', 'TXT', 'MD', 'TS/JS', 'PY', 'JSON', 'PNG/JPG/WEBP'],
+      files,
+    };
+  }
+
+  static async deleteUserDocument(userId: string, documentId: string) {
+    const res = await prisma.document.deleteMany({
+      where: { id: documentId, userId },
+    });
+    if (res.count === 0) {
+      throw Object.assign(new Error('File not found or access denied.'), { status: 404 });
+    }
   }
 }

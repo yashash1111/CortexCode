@@ -112,7 +112,8 @@ export function InterviewComposer({
 
             {voiceEnabled && !isCompleted && !isStreaming && (
               <VoiceInput
-                onTranscript={(text) => setAnswer((prev) => (prev ? `${prev} ${text}` : text))}
+                currentInput={answer}
+                onLiveTranscript={setAnswer}
               />
             )}
 

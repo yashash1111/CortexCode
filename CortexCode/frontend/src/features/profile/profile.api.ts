@@ -9,6 +9,7 @@ import type {
   ProfileSkill,
   ProfileStats,
   ProfileUser,
+  StorageSummaryData,
 } from './profile.types';
 
 const LOCAL_PROFILE_KEY = 'cortexcode_profile_state_v1';
@@ -302,13 +303,16 @@ export async function saveProfileSkills(skills: ProfileSkill[]): Promise<Profile
   }
 }
 
-export async function saveProfilePreferences(preferences: ProfilePreferences): Promise<ProfileUser> {
+export async function saveProfilePreferences(preferences: Partial<ProfilePreferences>): Promise<ProfileUser> {
   try {
     const res = await apiClient.patch('/api/profile/preferences', preferences, { timeout: 2500 });
     return saveLocalUser(res.data.data.user ?? res.data.data.profile);
   } catch {
     const current = getLocalBaseUser();
-    return saveLocalUser({ ...current, preferences });
+    return saveLocalUser({
+      ...current,
+      preferences: { ...(current.preferences || {}), ...preferences } as ProfilePreferences,
+    });
   }
 }
 
@@ -416,25 +420,43 @@ export async function changeAccountPassword(payload: {
   currentPassword: string;
   newPassword: string;
 }): Promise<void> {
-  try {
-    await apiClient.post('/api/auth/change-password', payload, { timeout: 2500 });
-  } catch {
-    // Local session fallback when Express backend is offline
-  }
+  await apiClient.post('/api/auth/change-password', payload, { timeout: 8000 });
 }
 
 export async function deleteUserAccount(currentPassword?: string): Promise<void> {
-  try {
-    await apiClient.delete('/api/profile/account', {
-      data: { currentPassword, confirmation: 'DELETE' },
-      timeout: 3000,
-    });
-  } catch {
-    // Clean local state when running in local mode
-  }
+  await apiClient.delete('/api/profile/account', {
+    data: { currentPassword, confirmation: 'DELETE' },
+    timeout: 8000,
+  });
   if (typeof window !== 'undefined') {
     localStorage.removeItem(LOCAL_PROFILE_KEY);
     localStorage.removeItem('cortexcode_user');
     localStorage.removeItem('cortexcode_security_sessions_v1');
   }
+}
+
+export async function fetchStorageSummary(): Promise<StorageSummaryData> {
+  const res = await apiClient.get('/api/profile/storage', { timeout: 6000 });
+  return res.data.data as StorageSummaryData;
+}
+
+export async function deleteUserFile(documentId: string): Promise<void> {
+  await apiClient.delete(`/api/profile/files/${documentId}`, { timeout: 6000 });
+}
+
+export async function fetchSecurityEvents(): Promise<
+  Array<{
+    id: string;
+    type: string;
+    ipAddress?: string | null;
+    device?: string | null;
+    browser?: string | null;
+    operatingSystem?: string | null;
+    location?: string | null;
+    success: boolean;
+    timestamp: string;
+  }>
+> {
+  const res = await apiClient.get('/api/auth/security-events', { timeout: 6000 });
+  return res.data?.data?.events || [];
 }

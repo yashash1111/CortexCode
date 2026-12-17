@@ -410,6 +410,27 @@ export class ProfileController {
     }
   }
 
+  static async getStorageSummary(req: Request, res: Response) {
+    try {
+      const userId = req.user!.userId;
+      const storage = await ProfileService.getStorageSummary(userId);
+      return res.json({ success: true, data: storage });
+    } catch {
+      return res.status(500).json({ success: false, error: { message: 'Failed to load storage summary.' } });
+    }
+  }
+
+  static async deleteDocument(req: Request, res: Response) {
+    try {
+      const userId = req.user!.userId;
+      await ProfileService.deleteUserDocument(userId, String(req.params.documentId || ''));
+      return res.json({ success: true, message: 'File deleted.' });
+    } catch (err: any) {
+      const { status, message } = parseError(err);
+      return res.status(status).json({ success: false, error: { message } });
+    }
+  }
+
   static async deleteAccount(req: Request, res: Response) {
     try {
       const userId = req.user!.userId;

@@ -41,6 +41,8 @@ router.get('/sessions', ProfileController.getSessions);
 router.delete('/sessions/:sessionId', ProfileController.revokeSession);
 router.get('/connected-accounts', ProfileController.getConnectedAccounts);
 router.get('/overview-activity', ProfileController.getComprehensiveActivity);
+router.get('/storage', ProfileController.getStorageSummary);
+router.delete('/files/:documentId', ProfileController.deleteDocument);
 
 router.post('/avatar', (req: Request, res: Response, next: NextFunction) => {
   (avatarUpload.single('avatar') as any)(req, res, (err: any) => {
