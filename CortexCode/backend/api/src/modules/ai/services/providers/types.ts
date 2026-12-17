@@ -113,11 +113,17 @@ export function classifyProviderError(provider: CentralAIProviderName, err: unkn
     });
   }
 
-  if (status && [500, 502, 503, 504].includes(status)) {
+  const lowerMsg = safeMsg.toLowerCase();
+  if (
+    (status && [500, 502, 503, 504].includes(status)) ||
+    lowerMsg.includes('high demand') ||
+    lowerMsg.includes('overloaded') ||
+    lowerMsg.includes('temporarily unavailable')
+  ) {
     return new ProviderNormalizedError({
       provider,
       kind: 'upstream_error',
-      statusCode: status,
+      statusCode: status || 503,
       message: safeMsg,
       retryableSameProvider: true,
       fallbackAllowed: true,

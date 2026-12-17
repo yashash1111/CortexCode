@@ -49,7 +49,7 @@ export const geminiAdapter: ProviderAdapter = {
   async generate(params: AdapterCallParams): Promise<AdapterCallResult> {
     const isOAuth = params.apiKey.startsWith('ya29.');
     const candidateModels = Array.from(
-      new Set(['gemini-3.5-flash-lite', params.model, 'gemini-3.8-flash'])
+      new Set([params.model, 'gemini-2.5-flash', 'gemini-3.5-flash-lite', 'gemini-3.8-flash'].filter(Boolean))
     );
     let lastErr: unknown;
 
@@ -96,7 +96,7 @@ export const geminiAdapter: ProviderAdapter = {
 
   async *stream(params: AdapterCallParams): AsyncGenerator<string, AdapterCallResult, unknown> {
     const candidateModels = Array.from(
-      new Set(['gemini-3.5-flash-lite', params.model, 'gemini-3.8-flash'])
+      new Set([params.model, 'gemini-2.5-flash', 'gemini-3.5-flash-lite', 'gemini-3.8-flash'].filter(Boolean))
     );
 
     let resp: globalThis.Response | null = null;
