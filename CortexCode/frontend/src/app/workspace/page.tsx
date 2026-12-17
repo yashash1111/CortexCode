@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useRef, useCallback } from 'react';
+import dynamic from 'next/dynamic';
 import { useRouter } from 'next/navigation';
 import {
   Menu, Sparkles, ChevronDown, Activity, LogOut, X,
@@ -28,11 +29,36 @@ import { getAPIErrorMessage } from '@/lib/aiResponseEngine';
 import type { AttachedFile } from '@/features/chat/types';
 
 import CommandPalette, { WorkspaceTab } from '@/features/workspace/CommandPalette';
-import GoalTracker from '@/features/workspace/GoalTracker';
-import MultiAgentView from '@/features/workspace/MultiAgentView';
-import SecuritySettingsView from '@/features/workspace/SecuritySettingsView';
-import MockInterviewHub from '@/features/mock-interviews/MockInterviewHub';
-import ResumeAnalyzerView from '@/features/resume-analyzer/ResumeAnalyzerView';
+
+function WorkspaceTabSkeleton() {
+  return (
+    <div className="flex-1 p-6 space-y-4 animate-pulse">
+      <div className="h-8 w-56 rounded-xl bg-[var(--bg-secondary)]" />
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="h-28 rounded-2xl bg-[var(--bg-secondary)]" />
+        <div className="h-28 rounded-2xl bg-[var(--bg-secondary)]" />
+        <div className="h-28 rounded-2xl bg-[var(--bg-secondary)]" />
+      </div>
+      <div className="h-64 rounded-2xl bg-[var(--bg-secondary)]" />
+    </div>
+  );
+}
+
+const GoalTracker = dynamic(() => import('@/features/workspace/GoalTracker'), {
+  loading: () => <WorkspaceTabSkeleton />,
+});
+const MultiAgentView = dynamic(() => import('@/features/workspace/MultiAgentView'), {
+  loading: () => <WorkspaceTabSkeleton />,
+});
+const SecuritySettingsView = dynamic(() => import('@/features/workspace/SecuritySettingsView'), {
+  loading: () => <WorkspaceTabSkeleton />,
+});
+const MockInterviewHub = dynamic(() => import('@/features/mock-interviews/MockInterviewHub'), {
+  loading: () => <WorkspaceTabSkeleton />,
+});
+const ResumeAnalyzerView = dynamic(() => import('@/features/resume-analyzer/ResumeAnalyzerView'), {
+  loading: () => <WorkspaceTabSkeleton />,
+});
 
 const createId = (prefix: string) => `${prefix}-${Date.now()}`;
 

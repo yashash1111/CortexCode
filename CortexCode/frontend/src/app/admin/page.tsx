@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { ShieldAlert, AlertCircle, Loader2, CheckCircle2 } from 'lucide-react';
 import { ProtectedRoute } from '@/features/auth/ProtectedRoute';
@@ -19,11 +20,54 @@ import {
 import { AdminShell } from '@/features/admin/AdminShell';
 import { AdminErrorBanner } from '@/features/admin/AdminErrorBanner';
 import { OverviewSection } from '@/features/admin/OverviewSection';
-import { UsersSection } from '@/features/admin/UsersSection';
-import { BillingSection } from '@/features/admin/BillingSection';
-import { LiveSessionsSection, MonitoringAndAiSection, type AdminNotificationMetrics } from '@/features/admin/MonitoringAndAiSection';
-import { SupportAdminSection, type AdminSupportListPayload } from '@/features/admin/SupportAdminSection';
-import { AdminsSection, AuditLogsSection, SettingsSection } from '@/features/admin/AdminsAuditSettingsSection';
+import type { AdminNotificationMetrics } from '@/features/admin/MonitoringAndAiSection';
+import type { AdminSupportListPayload } from '@/features/admin/SupportAdminSection';
+
+function AdminSectionSkeleton() {
+  return (
+    <div className="space-y-4 animate-pulse">
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div className="h-24 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)]" />
+        <div className="h-24 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)]" />
+        <div className="h-24 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)]" />
+      </div>
+      <div className="h-64 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)]" />
+    </div>
+  );
+}
+
+const UsersSection = dynamic(
+  () => import('@/features/admin/UsersSection').then((m) => m.UsersSection),
+  { loading: () => <AdminSectionSkeleton /> }
+);
+const BillingSection = dynamic(
+  () => import('@/features/admin/BillingSection').then((m) => m.BillingSection),
+  { loading: () => <AdminSectionSkeleton /> }
+);
+const LiveSessionsSection = dynamic(
+  () => import('@/features/admin/MonitoringAndAiSection').then((m) => m.LiveSessionsSection),
+  { loading: () => <AdminSectionSkeleton /> }
+);
+const MonitoringAndAiSection = dynamic(
+  () => import('@/features/admin/MonitoringAndAiSection').then((m) => m.MonitoringAndAiSection),
+  { loading: () => <AdminSectionSkeleton /> }
+);
+const SupportAdminSection = dynamic(
+  () => import('@/features/admin/SupportAdminSection').then((m) => m.SupportAdminSection),
+  { loading: () => <AdminSectionSkeleton /> }
+);
+const AdminsSection = dynamic(
+  () => import('@/features/admin/AdminsAuditSettingsSection').then((m) => m.AdminsSection),
+  { loading: () => <AdminSectionSkeleton /> }
+);
+const AuditLogsSection = dynamic(
+  () => import('@/features/admin/AdminsAuditSettingsSection').then((m) => m.AuditLogsSection),
+  { loading: () => <AdminSectionSkeleton /> }
+);
+const SettingsSection = dynamic(
+  () => import('@/features/admin/AdminsAuditSettingsSection').then((m) => m.SettingsSection),
+  { loading: () => <AdminSectionSkeleton /> }
+);
 import type {
   AdminMe,
   AdminTab,
@@ -397,6 +441,13 @@ function AdminControlCenterInner() {
     adminMe?.isMainSuperAdmin,
   ]);
 
+  const tabRef = useRef(tab);
+  tabRef.current = tab;
+  const loadTabDataRef = useRef(loadTabData);
+  loadTabDataRef.current = loadTabData;
+  const toastRef = useRef(toast);
+  toastRef.current = toast;
+
   useEffect(() => {
     void loadTabData();
     return () => {
@@ -428,14 +479,14 @@ function AdminControlCenterInner() {
     const scheduleSelectiveRefresh = (evtType?: RealtimeAdminEvent['type'], force = false) => {
       if (!force && evtType) {
         const affectedTabs = EVENT_TABS_MAP[evtType] || ['overview'];
-        if (!affectedTabs.includes(tab)) {
+        if (!affectedTabs.includes(tabRef.current)) {
           return;
         }
       }
       if (refreshTimer) clearTimeout(refreshTimer);
       refreshTimer = setTimeout(() => {
         refreshTimer = null;
-        void loadTabData();
+        void loadTabDataRef.current();
       }, 400);
     };
 
@@ -447,7 +498,7 @@ function AdminControlCenterInner() {
       if (evt.createdAt) lastEventAt = evt.createdAt;
       scheduleSelectiveRefresh(evt.type);
       if (evt.title) {
-        toast.showInfo(evt.title, evt.summary);
+        toastRef.current.showInfo(evt.title, evt.summary);
       }
     };
 
@@ -468,7 +519,7 @@ function AdminControlCenterInner() {
         if (!evt?.eventId || isDuplicateRealtimeEvent(evt.eventId)) continue;
         if (evt.createdAt) lastEventAt = evt.createdAt;
         const affectedTabs = EVENT_TABS_MAP[evt.type] || ['overview'];
-        if (affectedTabs.includes(tab)) needsRefresh = true;
+        if (affectedTabs.includes(tabRef.current)) needsRefresh = true;
       }
       if (needsRefresh) {
         scheduleSelectiveRefresh(undefined, true);
@@ -480,7 +531,7 @@ function AdminControlCenterInner() {
     socket?.on('admin:sync_result', handleSyncResult);
 
     const timer = setInterval(() => {
-      void loadTabData();
+      void loadTabDataRef.current();
     }, 60_000);
 
     return () => {
@@ -491,7 +542,7 @@ function AdminControlCenterInner() {
       if (refreshTimer) clearTimeout(refreshTimer);
       clearInterval(timer);
     };
-  }, [accessState, tab, loadTabData, toast]);
+  }, [accessState]);
 
   const handleRefresh = async () => {
     if (refreshing) return;

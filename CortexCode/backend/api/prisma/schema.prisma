@@ -74,6 +74,8 @@ model User {
   supportMessages        SupportTicketMessage[]       @relation("SupportMessageSender")
   supportAttachments     SupportTicketAttachment[]    @relation("SupportAttachmentUploader")
   supportStatusChanges   SupportTicketStatusHistory[] @relation("SupportStatusChanger")
+
+  @@index([accountStatus, createdAt])
 }
 
 model RefreshToken {
@@ -975,6 +977,7 @@ model UsageLog {
   @@index([userId])
   @@index([workspaceId])
   @@index([createdAt])
+  @@index([createdAt, status])
 }
 
 
@@ -1055,6 +1058,7 @@ model MockInterviewSession {
 
   @@index([userId, createdAt])
   @@index([status])
+  @@index([status, createdAt])
 }
 
 model MockInterviewMessage {
@@ -1210,6 +1214,7 @@ model Payment {
 
   @@index([userId, createdAt])
   @@index([status])
+  @@index([status, createdAt])
 }
 
 model Subscription {

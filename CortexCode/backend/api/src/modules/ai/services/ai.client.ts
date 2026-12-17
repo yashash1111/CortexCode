@@ -17,6 +17,7 @@ export interface AIWorkerHealthDetail {
 }
 
 let lastWorkerSuccessAt: string | null = null;
+let cachedWorkerHealth: { detail: AIWorkerHealthDetail; expiresAt: number } | null = null;
 
 export class AIClient {
   private static readonly BASE_URL = normalizeAiServiceUrl(process.env.AI_SERVICE_URL);
@@ -102,7 +103,12 @@ export class AIClient {
   }
 
   static async health(): Promise<boolean> {
+    const now = Date.now();
+    if (cachedWorkerHealth && cachedWorkerHealth.expiresAt > now) {
+      return cachedWorkerHealth.detail.healthy;
+    }
     const detail = await this.healthDetailed();
+    cachedWorkerHealth = { detail, expiresAt: now + 15_000 };
     return detail.healthy;
   }
 

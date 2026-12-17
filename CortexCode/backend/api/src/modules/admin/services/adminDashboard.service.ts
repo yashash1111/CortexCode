@@ -320,13 +320,26 @@ function buildTimeSeriesBuckets(
 }
 
 export class AdminDashboardService {
+  private static overviewCache = new Map<string, { data: unknown; expiresAt: number }>();
+  private static readonly OVERVIEW_CACHE_TTL_MS = 15_000;
+
+  static invalidateOverviewCache(): void {
+    AdminDashboardService.overviewCache.clear();
+  }
+
   static async getOverviewMetrics(params?: { range?: OverviewDateRange; from?: string; to?: string }) {
+    const range = params?.range || 'all';
+    const cacheKey = `${range}|${params?.from || ''}|${params?.to || ''}`;
+    const cached = AdminDashboardService.overviewCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.data as any;
+    }
+
     const now = new Date();
     const startOfToday = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0, 0));
     const startOfWeek = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - 6, 0, 0, 0, 0));
     const startOfMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0, 0));
     const onlineCutoff = new Date(now.getTime() - 2 * 60 * 1000); // 2-minute heartbeat window
-    const range = params?.range || 'all';
     const bounds = resolveDateBounds(range, params?.from, params?.to);
     const createdAtFilter = bounds.gte || bounds.lte ? { createdAt: bounds } : {};
     const startedAtFilter = bounds.gte || bounds.lte ? { startedAt: bounds } : {};
@@ -344,25 +357,16 @@ export class AdminDashboardService {
       regToday,
       regWeek,
       regMonth,
-      proUsers,
-      proMonthlyUsers,
-      proYearlyUsers,
-      activeSubs,
-      expiredSubs,
-      cancelledSubs,
+      entitlementGroups,
+      subscriptionGroups,
       newSubsInRange,
       capturedPayments,
-      failedPaymentsCount,
-      refundedPaymentsCount,
-      totalPaymentsCount,
-      aiUsageAgg,
+      paymentStatusGroups,
       docsCount,
       reposCount,
       assessmentsCount,
-      mockInterviewsCount,
-      mockInterviewsCompletedCount,
-      resumeAnalysesCount,
-      resumeAnalysesCompletedCount,
+      mockInterviewGroups,
+      resumeAnalysisGroups,
       lifetimeDocsCount,
       lifetimeReposCount,
       lifetimeAssessmentsCount,
@@ -388,24 +392,24 @@ export class AdminDashboardService {
       prisma.user.count({ where: { AND: [genuineWhere, { createdAt: { gte: startOfToday } }] } }),
       prisma.user.count({ where: { AND: [genuineWhere, { createdAt: { gte: startOfWeek } }] } }),
       prisma.user.count({ where: { AND: [genuineWhere, { createdAt: { gte: startOfMonth } }] } }),
-      prisma.userEntitlement.count({ where: { isPro: true, user: genuineWhere } }),
-      prisma.userEntitlement.count({ where: { isPro: true, planCode: 'pro_monthly', user: genuineWhere } }),
-      prisma.userEntitlement.count({ where: { isPro: true, planCode: 'pro_yearly', user: genuineWhere } }),
-      prisma.subscription.count({ where: { status: 'active', user: genuineWhere } }),
-      prisma.subscription.count({ where: { status: 'expired', user: genuineWhere } }),
-      prisma.subscription.count({ where: { status: 'cancelled', user: genuineWhere } }),
+      prisma.userEntitlement.groupBy({
+        by: ['planCode'],
+        where: { isPro: true, user: genuineWhere },
+        _count: { id: true },
+      }),
+      prisma.subscription.groupBy({
+        by: ['status'],
+        where: { user: genuineWhere },
+        _count: { id: true },
+      }),
       prisma.subscription.count({ where: { user: genuineWhere, ...createdAtFilter } }),
       prisma.payment.findMany({
         where: { status: 'captured', user: genuineWhere, ...capturedAtFilter },
         select: { amount: true, metadata: true, createdAt: true },
       }),
-      prisma.payment.count({ where: { status: 'failed', user: genuineWhere, ...createdAtFilter } }),
-      prisma.payment.count({ where: { status: 'refunded', user: genuineWhere, ...createdAtFilter } }),
-      prisma.payment.count({ where: { user: genuineWhere, ...createdAtFilter } }),
-      prisma.usageLog.aggregate({
-        where: createdAtFilter,
-        _sum: { totalTokens: true, estimatedCost: true },
-        _avg: { latencyMs: true },
+      prisma.payment.groupBy({
+        by: ['status'],
+        where: { user: genuineWhere, ...createdAtFilter },
         _count: { id: true },
       }),
       prisma.document.count({ where: createdAtFilter }),
@@ -413,10 +417,16 @@ export class AdminDashboardService {
       prisma.assessmentSession.count({
         where: { submittedAt: { not: null }, ...startedAtFilter },
       }),
-      prisma.mockInterviewSession.count({ where: createdAtFilter }),
-      prisma.mockInterviewSession.count({ where: { status: 'completed', ...createdAtFilter } }),
-      prisma.resumeAnalysis.count({ where: createdAtFilter }),
-      prisma.resumeAnalysis.count({ where: { status: 'completed', ...createdAtFilter } }),
+      prisma.mockInterviewSession.groupBy({
+        by: ['status'],
+        where: createdAtFilter,
+        _count: { id: true },
+      }),
+      prisma.resumeAnalysis.groupBy({
+        by: ['status'],
+        where: createdAtFilter,
+        _count: { id: true },
+      }),
       prisma.document.count(),
       prisma.repository.count(),
       prisma.assessmentSession.count({ where: { submittedAt: { not: null } } }),
@@ -468,10 +478,59 @@ export class AdminDashboardService {
       AIClient.health(),
     ]);
 
+    let proUsers = 0;
+    let proMonthlyUsers = 0;
+    let proYearlyUsers = 0;
+    for (const row of entitlementGroups) {
+      const c = row._count.id || 0;
+      proUsers += c;
+      if (row.planCode === 'pro_monthly') proMonthlyUsers += c;
+      else if (row.planCode === 'pro_yearly') proYearlyUsers += c;
+    }
+
+    let activeSubs = 0;
+    let expiredSubs = 0;
+    let cancelledSubs = 0;
+    for (const row of subscriptionGroups) {
+      const c = row._count.id || 0;
+      if (row.status === 'active') activeSubs += c;
+      else if (row.status === 'expired') expiredSubs += c;
+      else if (row.status === 'cancelled') cancelledSubs += c;
+    }
+
+    let failedPaymentsCount = 0;
+    let refundedPaymentsCount = 0;
+    let totalPaymentsCount = 0;
+    for (const row of paymentStatusGroups) {
+      const c = row._count.id || 0;
+      totalPaymentsCount += c;
+      if (row.status === 'failed') failedPaymentsCount += c;
+      else if (row.status === 'refunded') refundedPaymentsCount += c;
+    }
+
+    let mockInterviewsCount = 0;
+    let mockInterviewsCompletedCount = 0;
+    for (const row of mockInterviewGroups) {
+      const c = row._count.id || 0;
+      mockInterviewsCount += c;
+      if (row.status === 'completed') mockInterviewsCompletedCount += c;
+    }
+
+    let resumeAnalysesCount = 0;
+    let resumeAnalysesCompletedCount = 0;
+    for (const row of resumeAnalysisGroups) {
+      const c = row._count.id || 0;
+      resumeAnalysesCount += c;
+      if (row.status === 'completed') resumeAnalysesCompletedCount += c;
+    }
+
     const aiModelMap = new Map<
       string,
       { provider: string; model: string; requests: number; errors: number; tokens: number; latencyWeighted: number }
     >();
+    let aiTotalRequests = 0;
+    let aiTotalTokens = 0;
+    let aiTotalLatencyWeighted = 0;
     let aiErrorCount = 0;
     for (const row of aiBreakdownRaw) {
       const key = `${row.provider}::${row.model}`;
@@ -484,13 +543,18 @@ export class AdminDashboardService {
         latencyWeighted: 0,
       };
       const count = row._count.id || 0;
+      const rowTokens = row._sum.totalTokens || 0;
+      const rowLatency = (row._avg.latencyMs || 0) * count;
+      aiTotalRequests += count;
+      aiTotalTokens += rowTokens;
+      aiTotalLatencyWeighted += rowLatency;
       existing.requests += count;
       if (row.status !== 'success') {
         existing.errors += count;
         aiErrorCount += count;
       }
-      existing.tokens += row._sum.totalTokens || 0;
-      existing.latencyWeighted += (row._avg.latencyMs || 0) * count;
+      existing.tokens += rowTokens;
+      existing.latencyWeighted += rowLatency;
       aiModelMap.set(key, existing);
     }
     const aiBreakdown = Array.from(aiModelMap.values())
@@ -548,7 +612,7 @@ export class AdminDashboardService {
       else testRevenueInrPaise += p.amount;
     }
 
-    return {
+    const resultPayload = {
       range,
       dateWindow: {
         range,
@@ -587,10 +651,10 @@ export class AdminDashboardService {
         testRevenueInrPaise,
       },
       activity: {
-        aiRequests: aiUsageAgg._count.id || 0,
+        aiRequests: aiTotalRequests,
         aiErrors: aiErrorCount,
-        aiTokens: aiUsageAgg._sum.totalTokens || 0,
-        avgLatencyMs: Math.round(aiUsageAgg._avg.latencyMs || 0),
+        aiTokens: aiTotalTokens,
+        avgLatencyMs: aiTotalRequests > 0 ? Math.round(aiTotalLatencyWeighted / aiTotalRequests) : 0,
         documentsUploaded: docsCount,
         repositoriesConnected: reposCount,
         assessmentsCompleted: assessmentsCount,
@@ -616,6 +680,12 @@ export class AdminDashboardService {
         providersConfigured: AIGateway.getConfiguredProviders(),
       },
     };
+
+    AdminDashboardService.overviewCache.set(cacheKey, {
+      data: resultPayload,
+      expiresAt: Date.now() + AdminDashboardService.OVERVIEW_CACHE_TTL_MS,
+    });
+    return resultPayload;
   }
 
   static async listUsers(params: {
