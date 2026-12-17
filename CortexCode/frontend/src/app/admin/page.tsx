@@ -10,7 +10,7 @@ import { AdminShell } from '@/features/admin/AdminShell';
 import { OverviewSection } from '@/features/admin/OverviewSection';
 import { UsersSection } from '@/features/admin/UsersSection';
 import { BillingSection } from '@/features/admin/BillingSection';
-import { LiveSessionsSection, MonitoringAndAiSection } from '@/features/admin/MonitoringAndAiSection';
+import { LiveSessionsSection, MonitoringAndAiSection, type AdminNotificationMetrics } from '@/features/admin/MonitoringAndAiSection';
 import { AdminsSection, AuditLogsSection, SettingsSection } from '@/features/admin/AdminsAuditSettingsSection';
 import type {
   AdminMe,
@@ -29,11 +29,10 @@ function AdminControlCenterInner() {
   const [backendErrorDetail, setBackendErrorDetail] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  // Shared polling & date filters
+  // Shared filters & refresh state
   const [dateRange, setDateRange] = useState<DateRangeKey>('all');
   const [customFrom, setCustomFrom] = useState('');
   const [customTo, setCustomTo] = useState('');
-  const [livePolling, setLivePolling] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [tabLoading, setTabLoading] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
@@ -44,6 +43,7 @@ function AdminControlCenterInner() {
   const [userSearch, setUserSearch] = useState('');
   const [userTier, setUserTier] = useState('all');
   const [userStatus, setUserStatus] = useState('all');
+  const [userVerified, setUserVerified] = useState('all');
   const [userSortBy, setUserSortBy] = useState<'createdAt' | 'lastLoginAt' | 'name' | 'email'>('createdAt');
   const [userSortOrder, setUserSortOrder] = useState<'asc' | 'desc'>('desc');
   const [userPage, setUserPage] = useState(1);
@@ -60,6 +60,7 @@ function AdminControlCenterInner() {
   const [billingPage, setBillingPage] = useState(1);
 
   const [monitoring, setMonitoring] = useState<MonitoringData | null>(null);
+  const [notificationMetrics, setNotificationMetrics] = useState<AdminNotificationMetrics | null>(null);
 
   const [auditLogs, setAuditLogs] = useState<any[]>([]);
   const [auditTotal, setAuditTotal] = useState(0);
@@ -104,6 +105,18 @@ function AdminControlCenterInner() {
   }, []);
 
   useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const initialTab = params.get('tab') as AdminTab | null;
+    if (
+      initialTab &&
+      ['overview', 'users', 'sessions', 'billing', 'monitoring', 'admins', 'audit', 'settings'].includes(initialTab)
+    ) {
+      setTab(initialTab);
+    }
+  }, []);
+
+  useEffect(() => {
     if (!authLoading) {
       void loadAdminContext();
     }
@@ -128,6 +141,7 @@ function AdminControlCenterInner() {
             search: userSearch,
             tier: userTier,
             status: userStatus,
+            verified: userVerified,
             sortBy: userSortBy,
             sortOrder: userSortOrder,
             page: userPage,
@@ -153,8 +167,12 @@ function AdminControlCenterInner() {
         });
         if (res.data?.success) setBillingData(res.data.data);
       } else if (tab === 'monitoring') {
-        const res = await apiClient.get('/api/admin/control/monitoring');
-        if (res.data?.success) setMonitoring(res.data.data);
+        const [monRes, notifRes] = await Promise.all([
+          apiClient.get('/api/admin/control/monitoring'),
+          apiClient.get('/api/admin/control/notifications').catch(() => null),
+        ]);
+        if (monRes.data?.success) setMonitoring(monRes.data.data);
+        if (notifRes?.data?.success) setNotificationMetrics(notifRes.data.data);
       } else if (tab === 'audit') {
         const res = await apiClient.get('/api/admin/control/audit-logs', {
           params: { page: auditPage, limit: 30, action: auditAction },
@@ -183,6 +201,7 @@ function AdminControlCenterInner() {
     userSearch,
     userTier,
     userStatus,
+    userVerified,
     userSortBy,
     userSortOrder,
     userPage,
@@ -200,12 +219,12 @@ function AdminControlCenterInner() {
   }, [loadTabData]);
 
   useEffect(() => {
-    if (!livePolling || accessState !== 'authorized') return;
+    if (accessState !== 'authorized') return;
     const timer = setInterval(() => {
       void loadTabData();
-    }, 15_000);
+    }, 30_000);
     return () => clearInterval(timer);
-  }, [livePolling, accessState, loadTabData]);
+  }, [accessState, loadTabData]);
 
   const handleRefresh = async () => {
     if (refreshing) return;
@@ -217,9 +236,9 @@ function AdminControlCenterInner() {
     }
   };
 
-  const handleToggleUserStatus = async (userId: string, nextStatus: 'active' | 'suspended') => {
+  const handleToggleUserStatus = async (userId: string, nextStatus: 'active' | 'suspended', reason?: string) => {
     try {
-      await apiClient.patch(`/api/admin/control/users/${userId}/status`, { status: nextStatus });
+      await apiClient.patch(`/api/admin/control/users/${userId}/status`, { status: nextStatus, reason });
       setStatusMsg({ type: 'success', text: `User account marked ${nextStatus}.` });
       void loadTabData();
     } catch (err: any) {
@@ -345,8 +364,6 @@ function AdminControlCenterInner() {
       customTo={customTo}
       onCustomFromChange={setCustomFrom}
       onCustomToChange={setCustomTo}
-      livePolling={livePolling}
-      onToggleLivePolling={() => setLivePolling((p) => !p)}
       refreshing={refreshing}
       onRefresh={() => void handleRefresh()}
       lastUpdated={lastUpdated}
@@ -381,6 +398,7 @@ function AdminControlCenterInner() {
           search={userSearch}
           tier={userTier}
           status={userStatus}
+          verified={userVerified}
           sortBy={userSortBy}
           sortOrder={userSortOrder}
           onSearchChange={(v) => {
@@ -393,6 +411,10 @@ function AdminControlCenterInner() {
           }}
           onStatusChange={(v) => {
             setUserStatus(v);
+            setUserPage(1);
+          }}
+          onVerifiedChange={(v) => {
+            setUserVerified(v);
             setUserPage(1);
           }}
           onSortChange={(col) => {
@@ -442,7 +464,9 @@ function AdminControlCenterInner() {
         />
       )}
 
-      {tab === 'monitoring' && <MonitoringAndAiSection data={monitoring} loading={tabLoading} />}
+      {tab === 'monitoring' && (
+        <MonitoringAndAiSection data={monitoring} notificationMetrics={notificationMetrics} loading={tabLoading} />
+      )}
 
       {tab === 'admins' && adminMe.isMainSuperAdmin && (
         <AdminsSection

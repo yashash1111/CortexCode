@@ -48,7 +48,9 @@ model User {
   documentations Documentation[]
   teamMembers    TeamMember[]
   comments       Comment[]
-  notifications  Notification[]
+  notifications            Notification[]
+  fcmDeviceTokens          FcmDeviceToken[]
+  notificationDeliveryLogs NotificationDeliveryLog[]
   auditLogs          AuditLog[]
   securityEvents     SecurityEvent[]
   userMemories       UserMemory[]
@@ -436,16 +438,80 @@ model Comment {
 }
 
 model Notification {
-  id        String   @id @default(uuid())
-  userId    String
-  type      String
-  title     String
-  content   String   @db.Text
-  link      String?
-  read      Boolean  @default(false)
-  createdAt DateTime @default(now())
+  id          String   @id @default(uuid())
+  userId      String
+  eventId     String?  @unique
+  type        String
+  category    String   @default("system")
+  title       String
+  content     String   @db.Text
+  link        String?
+  read        Boolean  @default(false)
+  emailStatus String?
+  pushStatus  String?
+  metadata    Json?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @default(now()) @updatedAt
+
+  user         User                      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  deliveryLogs NotificationDeliveryLog[]
+
+  @@index([userId, read, createdAt])
+  @@index([userId, category])
+}
+
+model FcmDeviceToken {
+  id          String   @id @default(uuid())
+  userId      String
+  token       String   @unique
+  platform    String   @default("web")
+  deviceLabel String?
+  isActive    Boolean  @default(true)
+  lastUsedAt  DateTime @default(now())
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isActive])
+}
+
+model NotificationDeliveryLog {
+  id                String   @id @default(uuid())
+  notificationId    String?
+  userId            String?
+  eventId           String
+  channel           String   // email | push | in_app
+  provider          String   // resend_api | resend_smtp | fcm | firestore
+  providerMessageId String?
+  recipient         String?
+  status            String   @default("queued") // queued | sent | delivered | bounced | failed | complained | skipped
+  attempts          Int      @default(1)
+  errorMessage      String?  @db.Text
+  metadata          Json?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  notification Notification? @relation(fields: [notificationId], references: [id], onDelete: SetNull)
+  user         User?         @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@unique([eventId, channel])
+  @@index([channel, status, createdAt])
+  @@index([providerMessageId])
+  @@index([userId, createdAt])
+}
+
+model ResendWebhookEvent {
+  id         String   @id @default(uuid())
+  svixId     String   @unique
+  eventType  String
+  emailId    String?
+  recipient  String?
+  payload    Json
+  receivedAt DateTime @default(now())
+
+  @@index([emailId])
+  @@index([eventType, receivedAt])
 }
 
 model WebhookEvent {

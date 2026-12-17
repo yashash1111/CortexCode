@@ -3,6 +3,8 @@ import Razorpay from 'razorpay';
 import { Prisma } from '@prisma/client';
 import prisma from '../../config/prisma';
 import { EntitlementService } from './entitlement.service';
+import { NotificationService } from '../notifications/services/notification.service';
+import { buildBillingEmail } from '../notifications/services/emailTemplates';
 import { SUBSCRIPTION_PLANS } from './plans';
 
 export function getRazorpayConfig() {
@@ -372,6 +374,67 @@ export class RazorpayBillingService {
         }
       }
     });
+
+    if (eventType === 'payment.captured' && paymentEntity) {
+      const orderId = String(paymentEntity.order_id || '');
+      const paymentRow = await prisma.payment.findUnique({
+        where: { razorpayOrderId: orderId },
+        include: { user: { select: { name: true } }, plan: { select: { name: true, code: true } } },
+      });
+      if (paymentRow) {
+        const amountStr = `₹${(paymentRow.amount / 100).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`;
+        const invoiceNo = `CC-INV-${paymentRow.id.replace(/-/g, '').slice(0, 8).toUpperCase()}`;
+        void NotificationService.notify({
+          userId: paymentRow.userId,
+          eventId: `billing_captured_${paymentRow.id}`,
+          type: 'billing',
+          category: 'billing',
+          title: `${paymentRow.plan.name} Activated`,
+          content: `Payment of ${amountStr} confirmed (${invoiceNo}). Your Pro features are now active.`,
+          link: '/billing',
+          email: buildBillingEmail({
+            name: paymentRow.user.name,
+            subject: `CortexCode Receipt & Activation — ${paymentRow.plan.name}`,
+            title: 'Payment Confirmed & Plan Activated',
+            message: `Thank you! Your payment of ${amountStr} for ${paymentRow.plan.name} has been captured and your subscription is now active.`,
+            details: [
+              { label: 'Plan', value: paymentRow.plan.name },
+              { label: 'Amount Paid', value: amountStr },
+              { label: 'Invoice No', value: invoiceNo },
+              { label: 'Order ID', value: paymentRow.razorpayOrderId },
+            ],
+          }),
+        }).catch(() => {});
+      }
+    } else if (eventType === 'payment.failed' && paymentEntity) {
+      const orderId = String(paymentEntity.order_id || '');
+      const paymentRow = await prisma.payment.findUnique({
+        where: { razorpayOrderId: orderId },
+        include: { user: { select: { name: true } }, plan: { select: { name: true } } },
+      });
+      if (paymentRow) {
+        void NotificationService.notify({
+          userId: paymentRow.userId,
+          eventId: `billing_failed_${paymentRow.id}`,
+          type: 'billing',
+          category: 'billing',
+          title: 'Payment Failed',
+          content: `Your payment for ${paymentRow.plan.name} could not be completed. ${paymentRow.failureReason || 'Please retry from Billing.'}`,
+          link: '/billing',
+          email: buildBillingEmail({
+            name: paymentRow.user.name,
+            subject: `CortexCode Payment Failed — ${paymentRow.plan.name}`,
+            title: 'Payment Could Not Be Completed',
+            message: `We could not process your payment for ${paymentRow.plan.name}. Reason: ${paymentRow.failureReason || 'Gateway failure'}.`,
+            details: [
+              { label: 'Plan', value: paymentRow.plan.name },
+              { label: 'Order ID', value: paymentRow.razorpayOrderId },
+            ],
+            ctaLabel: 'Retry Payment',
+          }),
+        }).catch(() => {});
+      }
+    }
 
     return { duplicate: false, eventId, eventType };
   }

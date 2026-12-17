@@ -104,12 +104,18 @@ export interface OverviewMetrics {
 export interface AdminUserRow {
   id: string;
   name: string;
+  username?: string | null;
   email: string;
+  emailVerified: boolean;
   avatarUrl?: string | null;
+  phone?: string | null;
+  developerRole?: string | null;
+  location?: string | null;
   role: string;
   accountStatus: string;
   lastLoginAt?: string | null;
   createdAt: string;
+  githubAccount?: { username: string } | null;
   entitlement?: {
     tier: string;
     planCode?: string | null;
@@ -122,6 +128,182 @@ export interface AdminUserRow {
     repositories: number;
     resumeAnalyses: number;
     mockInterviewSessions: number;
+    payments?: number;
+  };
+}
+
+export interface AdminUserDetail {
+  id: string;
+  name: string;
+  username?: string | null;
+  email: string;
+  emailVerified: boolean;
+  avatarUrl?: string | null;
+  phone?: string | null;
+  location?: string | null;
+  role: string;
+  accountStatus: string;
+  suspendedReason?: string | null;
+  mustChangePassword: boolean;
+  lastLoginAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  isGenuineAccount: boolean;
+  academicAndProfessional: {
+    developerRole: string | null;
+    yearsOfExperience: string | null;
+    education: unknown;
+    college: string | null;
+    skills: string[];
+    careerInterests: string[];
+    bio: string | null;
+    websiteUrl: string | null;
+    portfolioUrl: string | null;
+    githubUrl: string | null;
+    linkedinUrl: string | null;
+  };
+  aiSummary: {
+    selectedModel: string | null;
+    totalRequests: number;
+    totalTokens: number;
+    estimatedCostUsd: number;
+  };
+  securitySummary: {
+    emailVerified: boolean;
+    authProviders: string[];
+    accountStatus: string;
+    activeSessionCount: number;
+    mustChangePassword: boolean;
+  };
+  githubAccount?: {
+    username: string;
+    avatarUrl?: string | null;
+    createdAt: string;
+  } | null;
+  entitlement?: {
+    tier: string;
+    planCode?: string | null;
+    isPro: boolean;
+    activeUntil?: string | null;
+  } | null;
+  subscriptions: Array<{
+    id: string;
+    status: string;
+    currentPeriodStart?: string | null;
+    currentPeriodEnd?: string | null;
+    createdAt: string;
+    plan?: {
+      code: string;
+      name: string;
+      billingPeriodDays?: number;
+      priceInrPaise: number;
+    } | null;
+  }>;
+  payments: Array<{
+    id: string;
+    razorpayOrderId: string;
+    razorpayPaymentId?: string | null;
+    amount: number;
+    currency: string;
+    method?: string | null;
+    status: string;
+    failureReason?: string | null;
+    mode: 'live' | 'test';
+    invoiceNumber: string;
+    capturedAt?: string | null;
+    createdAt: string;
+    plan?: { code: string; name: string } | null;
+  }>;
+  refreshTokens: Array<{
+    id: string;
+    createdAt: string;
+    expiresAt: string;
+  }>;
+  securityEvents: Array<{
+    id: string;
+    type: string;
+    success: boolean;
+    ipAddress?: string | null;
+    device?: string | null;
+    browser?: string | null;
+    operatingSystem?: string | null;
+    location?: string | null;
+    timestamp: string;
+  }>;
+  activityLogs: Array<{
+    id: string;
+    action: string;
+    metadata?: unknown;
+    createdAt: string;
+  }>;
+  repositories: Array<{
+    id: string;
+    name: string;
+    fullName: string;
+    language?: string | null;
+    private: boolean;
+    lastAnalyzedAt?: string | null;
+  }>;
+  documents: Array<{
+    id: string;
+    title: string;
+    fileName: string;
+    mimeType: string;
+    size: number;
+    status: string;
+    chunkCount: number;
+    createdAt: string;
+  }>;
+  ingestionJobs: Array<{
+    id: string;
+    moduleType: string;
+    status: string;
+    progress: number;
+    error?: string | null;
+    createdAt: string;
+    completedAt?: string | null;
+  }>;
+  resumeAnalyses: Array<{
+    id: string;
+    fileName: string;
+    fileSize: number;
+    status: string;
+    overallScore?: number | null;
+    atsScore?: number | null;
+    createdAt: string;
+    completedAt?: string | null;
+  }>;
+  mockInterviewSessions: Array<{
+    id: string;
+    title?: string | null;
+    role: string;
+    experienceLevel: string;
+    difficulty: string;
+    interviewType: string;
+    status: string;
+    createdAt: string;
+    endedAt?: string | null;
+    report?: { overallScore: number } | null;
+  }>;
+  usageLogs: Array<{
+    id: string;
+    provider: string;
+    model: string;
+    requestType: string;
+    totalTokens: number;
+    latencyMs: number;
+    status: string;
+    createdAt: string;
+  }>;
+  _count: {
+    conversations: number;
+    documents: number;
+    repositories: number;
+    assessmentSessions: number;
+    mockInterviewSessions: number;
+    resumeAnalyses: number;
+    usageLogs: number;
+    payments: number;
   };
 }
 

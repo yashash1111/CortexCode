@@ -230,3 +230,59 @@ export async function signInWithGitHubFirebase(): Promise<FirebaseOAuthResult | 
     throw new Error(getFriendlyFirebaseError(firebaseErr?.code, firebaseErr?.message));
   }
 }
+
+export async function requestFcmPushToken(): Promise<string | null> {
+  if (typeof window === "undefined" || !("Notification" in window) || !("serviceWorker" in navigator)) {
+    return null;
+  }
+
+  const vapidKey = process.env.NEXT_PUBLIC_FIREBASE_VAPID_KEY?.trim();
+  if (!vapidKey) {
+    return null;
+  }
+
+  const permission = await Notification.requestPermission();
+  if (permission !== "granted") {
+    return null;
+  }
+
+  const { initializeApp, getApps, getApp } = await import("firebase/app");
+  const { getMessaging, getToken, isSupported } = await import("firebase/messaging");
+
+  const supported = await isSupported().catch(() => false);
+  if (!supported) return null;
+
+  const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
+  const registration = await navigator.serviceWorker.register("/firebase-messaging-sw.js");
+  const messaging = getMessaging(app);
+  const token = await getToken(messaging, {
+    vapidKey,
+    serviceWorkerRegistration: registration,
+  });
+
+  return token || null;
+}
+
+export async function subscribeForegroundPush(
+  onPayload: (payload: { title?: string; body?: string; link?: string }) => void
+): Promise<() => void> {
+  if (typeof window === "undefined") return () => {};
+  try {
+    const { initializeApp, getApps, getApp } = await import("firebase/app");
+    const { getMessaging, onMessage, isSupported } = await import("firebase/messaging");
+    const supported = await isSupported().catch(() => false);
+    if (!supported) return () => {};
+
+    const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
+    const messaging = getMessaging(app);
+    return onMessage(messaging, (payload) => {
+      onPayload({
+        title: payload.notification?.title || payload.data?.title,
+        body: payload.notification?.body || payload.data?.body,
+        link: payload.data?.link,
+      });
+    });
+  } catch {
+    return () => {};
+  }
+}

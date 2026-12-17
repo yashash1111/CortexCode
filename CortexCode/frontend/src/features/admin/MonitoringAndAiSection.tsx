@@ -93,7 +93,62 @@ export function LiveSessionsSection({
   );
 }
 
-export function MonitoringAndAiSection({ data, loading }: { data: MonitoringData | null; loading: boolean }) {
+export interface AdminNotificationMetrics {
+  summary: {
+    emailsSent: number;
+    emailsDelivered: number;
+    emailsBounced: number;
+    emailsFailed: number;
+    emailsComplained: number;
+    pushSent: number;
+    pushFailed: number;
+    activeDeviceTokens: number;
+  };
+  providerHealth: {
+    resendApiConfigured: boolean;
+    resendSmtpConfigured: boolean;
+    resendWebhookConfigured: boolean;
+    firebaseAdminConfigured: boolean;
+    fromAddress: string;
+  };
+  dailyActivity: Array<{
+    date: string;
+    emailsSent: number;
+    emailsFailed: number;
+    pushSent: number;
+  }>;
+  recentEvents: Array<{
+    id: string;
+    eventId: string;
+    channel: string;
+    provider: string;
+    status: string;
+    recipient?: string | null;
+    errorMessage?: string | null;
+    createdAt: string;
+    user?: { email?: string | null; name?: string | null } | null;
+  }>;
+  failures: Array<{
+    id: string;
+    eventId: string;
+    channel: string;
+    provider: string;
+    status: string;
+    recipient?: string | null;
+    errorMessage?: string | null;
+    createdAt: string;
+  }>;
+}
+
+export function MonitoringAndAiSection({
+  data,
+  notificationMetrics,
+  loading,
+}: {
+  data: MonitoringData | null;
+  notificationMetrics?: AdminNotificationMetrics | null;
+  loading: boolean;
+}) {
   if (loading && !data) {
     return (
       <div className="space-y-4 animate-pulse">
@@ -286,6 +341,98 @@ export function MonitoringAndAiSection({ data, loading }: { data: MonitoringData
           </div>
         </div>
       </div>
+
+      {/* Real-Time Notification Delivery & Provider Health */}
+      {notificationMetrics && (
+        <div className="space-y-4">
+          <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] flex items-center justify-between gap-3 flex-wrap">
+            <div className="text-xs font-semibold text-[var(--text-primary)]">
+              Email &amp; Push Notification Providers
+            </div>
+            <div className="flex items-center gap-2 flex-wrap">
+              {[
+                { label: 'Resend API', ok: notificationMetrics.providerHealth.resendApiConfigured },
+                { label: 'Resend SMTP', ok: notificationMetrics.providerHealth.resendSmtpConfigured },
+                { label: 'Resend Webhook', ok: notificationMetrics.providerHealth.resendWebhookConfigured },
+                { label: 'Firebase FCM', ok: notificationMetrics.providerHealth.firebaseAdminConfigured },
+              ].map((p) => (
+                <span
+                  key={p.label}
+                  className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border ${
+                    p.ok
+                      ? 'bg-emerald-500/10 text-emerald-500 border-emerald-500/30'
+                      : 'bg-[var(--bg-secondary)] text-[var(--text-muted)] border-[var(--border-default)]'
+                  }`}
+                >
+                  {p.label}: {p.ok ? 'Configured' : 'Not Configured'}
+                </span>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-6 gap-3">
+            {[
+              { label: 'Emails Sent', val: notificationMetrics.summary.emailsSent },
+              { label: 'Delivered', val: notificationMetrics.summary.emailsDelivered },
+              { label: 'Bounced', val: notificationMetrics.summary.emailsBounced },
+              { label: 'Email Failed', val: notificationMetrics.summary.emailsFailed },
+              { label: 'Push Sent', val: notificationMetrics.summary.pushSent },
+              { label: 'Active FCM Tokens', val: notificationMetrics.summary.activeDeviceTokens },
+            ].map((stat) => (
+              <div key={stat.label} className="p-3.5 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)]">
+                <div className="text-[11px] text-[var(--text-muted)]">{stat.label}</div>
+                <div className="text-lg font-bold text-[var(--text-primary)] mt-1">{stat.val.toLocaleString()}</div>
+              </div>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] space-y-2.5">
+              <h3 className="text-sm font-semibold text-[var(--text-primary)]">Recent Notification Events</h3>
+              <div className="space-y-1.5 max-h-60 overflow-y-auto text-xs">
+                {notificationMetrics.recentEvents.length === 0 ? (
+                  <p className="py-6 text-center text-[var(--text-muted)]">No notification delivery events yet.</p>
+                ) : (
+                  notificationMetrics.recentEvents.map((ev) => (
+                    <div key={ev.id} className="p-2.5 rounded-xl bg-[var(--bg-secondary)] flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-medium truncate">
+                          [{ev.channel.toUpperCase()}] {ev.provider} · {ev.status}
+                        </div>
+                        <div className="text-[10px] text-[var(--text-muted)] truncate">
+                          {ev.recipient || ev.user?.email || ev.eventId}
+                        </div>
+                      </div>
+                      <span className="text-[10px] text-[var(--text-muted)] shrink-0">
+                        {new Date(ev.createdAt).toLocaleString()}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] space-y-2.5">
+              <h3 className="text-sm font-semibold text-[var(--text-primary)]">Delivery Failures &amp; Bounces</h3>
+              <div className="space-y-1.5 max-h-60 overflow-y-auto text-xs">
+                {notificationMetrics.failures.length === 0 ? (
+                  <p className="py-6 text-center text-[var(--text-muted)]">No delivery failures or bounces recorded.</p>
+                ) : (
+                  notificationMetrics.failures.map((f) => (
+                    <div key={f.id} className="p-2.5 rounded-xl bg-rose-500/5 border border-rose-500/20 space-y-0.5">
+                      <div className="font-medium text-rose-500">
+                        {f.channel.toUpperCase()} · {f.status} ({f.provider})
+                      </div>
+                      <div className="text-[11px] text-[var(--text-secondary)] truncate">{f.recipient || f.eventId}</div>
+                      {f.errorMessage && <div className="text-[10px] text-rose-400 truncate">{f.errorMessage}</div>}
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

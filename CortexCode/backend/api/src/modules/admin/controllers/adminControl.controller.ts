@@ -4,6 +4,7 @@ import { AdminDashboardService, type OverviewDateRange } from '../services/admin
 import { AdminManagementService } from '../services/adminManagement.service';
 import { AdminOtpService } from '../services/adminOtp.service';
 import { GRANULAR_ADMIN_PERMISSIONS } from '../services/adminHierarchy';
+import { NotificationService } from '../../notifications/services/notification.service';
 
 const inviteSchema = z.object({
   email: z.string().email(),
@@ -70,6 +71,7 @@ export class AdminControlController {
         search: req.query.search ? String(req.query.search) : undefined,
         tier: (req.query.tier as 'all' | 'free' | 'pro' | 'pro_monthly' | 'pro_yearly') || 'all',
         status: (req.query.status as 'all' | 'active' | 'suspended') || 'all',
+        verified: (req.query.verified as 'all' | 'verified' | 'unverified') || 'all',
         sortBy: (req.query.sortBy as 'createdAt' | 'lastLoginAt' | 'name' | 'email') || 'createdAt',
         sortOrder: (req.query.sortOrder as 'asc' | 'desc') || 'desc',
         page: req.query.page ? Number(req.query.page) : 1,
@@ -147,12 +149,35 @@ export class AdminControlController {
     }
   }
 
+  static async downloadPaymentReceipt(req: Request, res: Response) {
+    try {
+      const receipt = await AdminDashboardService.getPaymentReceiptPdf(req.params.paymentId);
+      if (!receipt) {
+        return res.status(404).json({ success: false, error: { message: 'Verified captured payment receipt not found.' } });
+      }
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="${receipt.invoiceNumber}.pdf"`);
+      return res.send(receipt.pdfBuffer);
+    } catch {
+      return res.status(500).json({ success: false, error: { message: 'Failed to generate receipt PDF.' } });
+    }
+  }
+
   static async getMonitoring(_req: Request, res: Response) {
     try {
       const data = await AdminDashboardService.getPlatformMonitoring();
       return res.json({ success: true, data });
     } catch {
       return res.status(500).json({ success: false, error: { message: 'Failed to load monitoring data.' } });
+    }
+  }
+
+  static async getNotificationMetrics(_req: Request, res: Response) {
+    try {
+      const data = await NotificationService.getAdminNotificationMetrics();
+      return res.json({ success: true, data });
+    } catch {
+      return res.status(500).json({ success: false, error: { message: 'Failed to load notification metrics.' } });
     }
   }
 

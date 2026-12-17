@@ -1,12 +1,68 @@
+import { Prisma } from '@prisma/client';
 import prisma from '../../../config/prisma';
 import { checkRedisHealth } from '../../../config/redis';
 import { AIClient } from '../../ai/services/ai.client';
 import { AIGateway } from '../../ai/services/aiGateway';
+import { buildPaymentReceiptPdf } from '../../billing/receiptPdf';
 import { revokeUserSessions } from '../../users/services/securityService';
 import { assertNotTargetingMainSuperAdmin, type AdminAuthContext } from './adminHierarchy';
 import { recordAdminAuditLog } from './adminManagement.service';
+import { NotificationService } from '../../notifications/services/notification.service';
+import { buildSecurityEventEmail } from '../../notifications/services/emailTemplates';
 
 export type OverviewDateRange = 'all' | 'today' | 'yesterday' | '7d' | '30d' | 'custom';
+
+const NON_GENUINE_EMAIL_DOMAINS = [
+  '@example.invalid',
+  '@example.com',
+  '@example.org',
+  '@example.net',
+  '@test.local',
+  '@mailinator.com',
+  '@localhost',
+];
+
+const NON_GENUINE_EXACT_EMAILS = ['guest@cortexcode.ai'];
+
+const NON_GENUINE_EMAIL_PREFIXES = [
+  'qa-test-',
+  'test-user-',
+  'dummy-',
+  'mock-',
+  'fake-',
+  'seed-',
+];
+
+export function isGenuineUserEmail(email?: string | null): boolean {
+  const normalized = (email || '').trim().toLowerCase();
+  if (!normalized || !normalized.includes('@')) return false;
+  if (NON_GENUINE_EXACT_EMAILS.includes(normalized)) return false;
+  if (NON_GENUINE_EMAIL_DOMAINS.some((domain) => normalized.endsWith(domain))) return false;
+  if (NON_GENUINE_EMAIL_PREFIXES.some((prefix) => normalized.startsWith(prefix))) return false;
+  return true;
+}
+
+export function buildGenuineUserWhere(): Prisma.UserWhereInput {
+  return {
+    accountStatus: { not: 'deleted' },
+    NOT: [
+      ...NON_GENUINE_EXACT_EMAILS.map((email) => ({
+        email: { equals: email, mode: 'insensitive' as const },
+      })),
+      ...NON_GENUINE_EMAIL_DOMAINS.map((domain) => ({
+        email: { endsWith: domain, mode: 'insensitive' as const },
+      })),
+      ...NON_GENUINE_EMAIL_PREFIXES.map((prefix) => ({
+        email: { startsWith: prefix, mode: 'insensitive' as const },
+      })),
+    ],
+    OR: [
+      { passwordHash: { not: null } },
+      { githubAccount: { isNot: null } },
+      { securityEvents: { some: { success: true } } },
+    ],
+  };
+}
 
 function resolveDateBounds(range: OverviewDateRange = 'all', from?: string, to?: string): { gte?: Date; lte?: Date } {
   const now = new Date();
@@ -178,6 +234,8 @@ export class AdminDashboardService {
     const seriesCutoff = bounds.gte || new Date(now.getTime() - 14 * 24 * 60 * 60 * 1000);
     const seriesFilter = { createdAt: { gte: seriesCutoff, ...(bounds.lte ? { lte: bounds.lte } : {}) } };
 
+    const genuineWhere = buildGenuineUserWhere();
+
     const [
       totalUsers,
       activeUsers,
@@ -212,26 +270,28 @@ export class AdminDashboardService {
       redisOk,
       aiServiceOk,
     ] = await Promise.all([
-      prisma.user.count(),
-      prisma.user.count({ where: { accountStatus: 'active' } }),
-      prisma.user.count({ where: { accountStatus: 'suspended' } }),
-      prisma.userPresence.count({ where: { status: 'online', lastHeartbeatAt: { gte: onlineCutoff } } }),
-      prisma.user.count({ where: { createdAt: { gte: startOfToday } } }),
-      prisma.user.count({ where: { createdAt: { gte: startOfWeek } } }),
-      prisma.user.count({ where: { createdAt: { gte: startOfMonth } } }),
-      prisma.userEntitlement.count({ where: { isPro: true } }),
-      prisma.userEntitlement.count({ where: { isPro: true, planCode: 'pro_monthly' } }),
-      prisma.userEntitlement.count({ where: { isPro: true, planCode: 'pro_yearly' } }),
-      prisma.subscription.count({ where: { status: 'active' } }),
-      prisma.subscription.count({ where: { status: 'expired' } }),
-      prisma.subscription.count({ where: { status: 'cancelled' } }),
+      prisma.user.count({ where: genuineWhere }),
+      prisma.user.count({ where: { AND: [genuineWhere, { accountStatus: 'active' }] } }),
+      prisma.user.count({ where: { AND: [genuineWhere, { accountStatus: 'suspended' }] } }),
+      prisma.userPresence.count({
+        where: { status: 'online', lastHeartbeatAt: { gte: onlineCutoff }, user: genuineWhere },
+      }),
+      prisma.user.count({ where: { AND: [genuineWhere, { createdAt: { gte: startOfToday } }] } }),
+      prisma.user.count({ where: { AND: [genuineWhere, { createdAt: { gte: startOfWeek } }] } }),
+      prisma.user.count({ where: { AND: [genuineWhere, { createdAt: { gte: startOfMonth } }] } }),
+      prisma.userEntitlement.count({ where: { isPro: true, user: genuineWhere } }),
+      prisma.userEntitlement.count({ where: { isPro: true, planCode: 'pro_monthly', user: genuineWhere } }),
+      prisma.userEntitlement.count({ where: { isPro: true, planCode: 'pro_yearly', user: genuineWhere } }),
+      prisma.subscription.count({ where: { status: 'active', user: genuineWhere } }),
+      prisma.subscription.count({ where: { status: 'expired', user: genuineWhere } }),
+      prisma.subscription.count({ where: { status: 'cancelled', user: genuineWhere } }),
       prisma.payment.findMany({
-        where: { status: 'captured', ...capturedAtFilter },
+        where: { status: 'captured', user: genuineWhere, ...capturedAtFilter },
         select: { amount: true, metadata: true, createdAt: true },
       }),
-      prisma.payment.count({ where: { status: 'failed', ...createdAtFilter } }),
-      prisma.payment.count({ where: { status: 'refunded', ...createdAtFilter } }),
-      prisma.payment.count({ where: createdAtFilter }),
+      prisma.payment.count({ where: { status: 'failed', user: genuineWhere, ...createdAtFilter } }),
+      prisma.payment.count({ where: { status: 'refunded', user: genuineWhere, ...createdAtFilter } }),
+      prisma.payment.count({ where: { user: genuineWhere, ...createdAtFilter } }),
       prisma.usageLog.aggregate({
         where: createdAtFilter,
         _sum: { totalTokens: true, estimatedCost: true },
@@ -243,7 +303,7 @@ export class AdminDashboardService {
       prisma.assessmentSession.count({ where: startedAtFilter }),
       prisma.mockInterviewSession.count({ where: createdAtFilter }),
       prisma.resumeAnalysis.count({ where: createdAtFilter }),
-      prisma.user.findMany({ where: seriesFilter, select: { createdAt: true }, take: 2000 }),
+      prisma.user.findMany({ where: { AND: [genuineWhere, seriesFilter] }, select: { createdAt: true }, take: 2000 }),
       prisma.usageLog.findMany({ where: seriesFilter, select: { createdAt: true, status: true }, take: 5000 }),
       prisma.usageLog.groupBy({
         by: ['provider', 'model', 'status'],
@@ -425,6 +485,7 @@ export class AdminDashboardService {
     search?: string;
     tier?: 'all' | 'free' | 'pro' | 'pro_monthly' | 'pro_yearly';
     status?: 'all' | 'active' | 'suspended';
+    verified?: 'all' | 'verified' | 'unverified';
     sortBy?: 'createdAt' | 'lastLoginAt' | 'name' | 'email';
     sortOrder?: 'asc' | 'desc';
     page?: number;
@@ -434,35 +495,43 @@ export class AdminDashboardService {
     const limit = Math.min(50, Math.max(1, Number(params.limit || 20)));
     const skip = (page - 1) * limit;
 
-    const where: Record<string, unknown> = {};
+    const filters: Prisma.UserWhereInput[] = [buildGenuineUserWhere()];
+
     if (params.status && params.status !== 'all') {
-      where.accountStatus = params.status;
+      filters.push({ accountStatus: params.status });
+    }
+    if (params.verified === 'verified') {
+      filters.push({ emailVerified: true });
+    } else if (params.verified === 'unverified') {
+      filters.push({ emailVerified: false });
     }
     if (params.search && params.search.trim()) {
       const q = params.search.trim();
-      where.OR = [
-        { email: { contains: q, mode: 'insensitive' } },
-        { name: { contains: q, mode: 'insensitive' } },
-        { id: { contains: q, mode: 'insensitive' } },
-      ];
+      filters.push({
+        OR: [
+          { email: { contains: q, mode: 'insensitive' } },
+          { name: { contains: q, mode: 'insensitive' } },
+          { username: { contains: q, mode: 'insensitive' } },
+          { id: { contains: q, mode: 'insensitive' } },
+        ],
+      });
     }
     if (params.tier === 'pro') {
-      where.entitlement = { is: { isPro: true } };
+      filters.push({ entitlement: { is: { isPro: true } } });
     } else if (params.tier === 'pro_monthly') {
-      where.entitlement = { is: { isPro: true, planCode: 'pro_monthly' } };
+      filters.push({ entitlement: { is: { isPro: true, planCode: 'pro_monthly' } } });
     } else if (params.tier === 'pro_yearly') {
-      where.entitlement = { is: { isPro: true, planCode: 'pro_yearly' } };
+      filters.push({ entitlement: { is: { isPro: true, planCode: 'pro_yearly' } } });
     } else if (params.tier === 'free') {
-      where.AND = [
-        ...(Array.isArray(where.AND) ? where.AND : []),
-        {
-          OR: [
-            { entitlement: { is: null } },
-            { entitlement: { is: { isPro: false } } },
-          ],
-        },
-      ];
+      filters.push({
+        OR: [
+          { entitlement: { is: null } },
+          { entitlement: { is: { isPro: false } } },
+        ],
+      });
     }
+
+    const where: Prisma.UserWhereInput = { AND: filters };
 
     const allowedSort = ['createdAt', 'lastLoginAt', 'name', 'email'] as const;
     const sortBy = allowedSort.includes(params.sortBy as any) ? params.sortBy! : 'createdAt';
@@ -478,12 +547,18 @@ export class AdminDashboardService {
         select: {
           id: true,
           name: true,
+          username: true,
           email: true,
+          emailVerified: true,
           avatarUrl: true,
+          phone: true,
+          developerRole: true,
+          location: true,
           role: true,
           accountStatus: true,
           lastLoginAt: true,
           createdAt: true,
+          githubAccount: { select: { username: true } },
           entitlement: { select: { tier: true, planCode: true, isPro: true, activeUntil: true } },
           _count: {
             select: {
@@ -492,6 +567,7 @@ export class AdminDashboardService {
               repositories: true,
               resumeAnalyses: true,
               mockInterviewSessions: true,
+              payments: true,
             },
           },
         },
@@ -510,19 +586,52 @@ export class AdminDashboardService {
         username: true,
         email: true,
         emailVerified: true,
+        passwordHash: true,
         avatarUrl: true,
+        phone: true,
         developerRole: true,
+        bio: true,
         location: true,
+        yearsOfExperience: true,
+        websiteUrl: true,
+        portfolioUrl: true,
+        githubUrl: true,
+        linkedinUrl: true,
+        skills: true,
+        careerInterests: true,
+        preferences: true,
         role: true,
         accountStatus: true,
         suspendedReason: true,
+        mustChangePassword: true,
         lastLoginAt: true,
         createdAt: true,
+        updatedAt: true,
+        githubAccount: {
+          select: {
+            username: true,
+            avatarUrl: true,
+            createdAt: true,
+          },
+        },
         entitlement: true,
-        subscriptions: { orderBy: { createdAt: 'desc' }, take: 5 },
-        payments: {
+        subscriptions: {
           orderBy: { createdAt: 'desc' },
           take: 10,
+          include: {
+            plan: {
+              select: {
+                code: true,
+                name: true,
+                billingPeriodDays: true,
+                priceInrPaise: true,
+              },
+            },
+          },
+        },
+        payments: {
+          orderBy: { createdAt: 'desc' },
+          take: 15,
           select: {
             id: true,
             razorpayOrderId: true,
@@ -531,7 +640,16 @@ export class AdminDashboardService {
             currency: true,
             method: true,
             status: true,
+            failureReason: true,
+            metadata: true,
+            capturedAt: true,
             createdAt: true,
+            plan: {
+              select: {
+                code: true,
+                name: true,
+              },
+            },
           },
         },
         refreshTokens: {
@@ -540,8 +658,112 @@ export class AdminDashboardService {
         },
         securityEvents: {
           orderBy: { timestamp: 'desc' },
+          take: 15,
+          select: {
+            id: true,
+            type: true,
+            success: true,
+            ipAddress: true,
+            device: true,
+            browser: true,
+            operatingSystem: true,
+            location: true,
+            timestamp: true,
+          },
+        },
+        activityLogs: {
+          orderBy: { createdAt: 'desc' },
+          take: 15,
+          select: {
+            id: true,
+            action: true,
+            metadata: true,
+            createdAt: true,
+          },
+        },
+        repositories: {
+          orderBy: { updatedAt: 'desc' },
           take: 10,
-          select: { id: true, type: true, ipAddress: true, timestamp: true },
+          select: {
+            id: true,
+            name: true,
+            fullName: true,
+            language: true,
+            private: true,
+            lastAnalyzedAt: true,
+          },
+        },
+        documents: {
+          orderBy: { createdAt: 'desc' },
+          take: 10,
+          select: {
+            id: true,
+            title: true,
+            fileName: true,
+            mimeType: true,
+            size: true,
+            status: true,
+            chunkCount: true,
+            createdAt: true,
+          },
+        },
+        ingestionJobs: {
+          orderBy: { createdAt: 'desc' },
+          take: 10,
+          select: {
+            id: true,
+            moduleType: true,
+            status: true,
+            progress: true,
+            error: true,
+            createdAt: true,
+            completedAt: true,
+          },
+        },
+        resumeAnalyses: {
+          orderBy: { createdAt: 'desc' },
+          take: 10,
+          select: {
+            id: true,
+            fileName: true,
+            fileSize: true,
+            status: true,
+            overallScore: true,
+            atsScore: true,
+            parsedProfile: true,
+            createdAt: true,
+            completedAt: true,
+          },
+        },
+        mockInterviewSessions: {
+          orderBy: { createdAt: 'desc' },
+          take: 10,
+          select: {
+            id: true,
+            title: true,
+            role: true,
+            experienceLevel: true,
+            difficulty: true,
+            interviewType: true,
+            status: true,
+            createdAt: true,
+            endedAt: true,
+            report: { select: { overallScore: true } },
+          },
+        },
+        usageLogs: {
+          orderBy: { createdAt: 'desc' },
+          take: 15,
+          select: {
+            id: true,
+            provider: true,
+            model: true,
+            requestType: true,
+            totalTokens: true,
+            latencyMs: true,
+            status: true,
+            createdAt: true,
+          },
         },
         _count: {
           select: {
@@ -551,11 +773,86 @@ export class AdminDashboardService {
             assessmentSessions: true,
             mockInterviewSessions: true,
             resumeAnalyses: true,
+            usageLogs: true,
+            payments: true,
           },
         },
       },
     });
-    return user;
+
+    if (!user) return null;
+
+    const usageAgg = await prisma.usageLog.aggregate({
+      where: { userId },
+      _count: { id: true },
+      _sum: { totalTokens: true, estimatedCost: true },
+    });
+
+    const prefs = (user.preferences as Record<string, unknown> | null) || null;
+    const latestParsedProfile = (user.resumeAnalyses.find((r) => r.parsedProfile)?.parsedProfile as Record<string, unknown> | null) || null;
+
+    const education =
+      (prefs?.education as unknown) ||
+      (latestParsedProfile?.education as unknown) ||
+      null;
+    const college =
+      (typeof prefs?.college === 'string' && prefs.college) ||
+      (typeof prefs?.university === 'string' && prefs.university) ||
+      (typeof latestParsedProfile?.college === 'string' && latestParsedProfile.college) ||
+      (typeof latestParsedProfile?.university === 'string' && latestParsedProfile.university) ||
+      null;
+
+    const selectedModel =
+      (typeof prefs?.selectedModel === 'string' && prefs.selectedModel) ||
+      (typeof prefs?.aiModel === 'string' && prefs.aiModel) ||
+      (user.usageLogs[0] ? `${user.usageLogs[0].provider} / ${user.usageLogs[0].model}` : null);
+
+    const authProviders: string[] = [];
+    if (user.passwordHash) authProviders.push('Email & Password');
+    if (user.githubAccount) authProviders.push('GitHub OAuth');
+    if (authProviders.length === 0 && user.securityEvents.some((e) => e.success)) {
+      authProviders.push('OAuth / External');
+    }
+
+    const { passwordHash: _ph, preferences: _prefs, ...safeUser } = user;
+
+    return {
+      ...safeUser,
+      isGenuineAccount: isGenuineUserEmail(user.email),
+      academicAndProfessional: {
+        developerRole: user.developerRole || null,
+        yearsOfExperience: user.yearsOfExperience || null,
+        education,
+        college,
+        skills: Array.isArray(user.skills) ? user.skills : [],
+        careerInterests: Array.isArray(user.careerInterests) ? user.careerInterests : [],
+        bio: user.bio || null,
+        websiteUrl: user.websiteUrl || null,
+        portfolioUrl: user.portfolioUrl || null,
+        githubUrl: user.githubUrl || null,
+        linkedinUrl: user.linkedinUrl || null,
+      },
+      aiSummary: {
+        selectedModel,
+        totalRequests: usageAgg._count.id || 0,
+        totalTokens: usageAgg._sum.totalTokens || 0,
+        estimatedCostUsd: Number((usageAgg._sum.estimatedCost || 0).toFixed(4)),
+      },
+      securitySummary: {
+        emailVerified: user.emailVerified,
+        authProviders,
+        accountStatus: user.accountStatus,
+        activeSessionCount: user.refreshTokens.length,
+        mustChangePassword: user.mustChangePassword,
+      },
+      payments: user.payments.map((p) => ({
+        ...p,
+        mode: (p.metadata as Record<string, unknown> | null)?.mode === 'live' ? 'live' : 'test',
+        invoiceNumber: `CC-INV-${p.id.replace(/-/g, '').slice(0, 8).toUpperCase()}`,
+        metadata: undefined,
+      })),
+      resumeAnalyses: user.resumeAnalyses.map(({ parsedProfile: _pp, ...rest }) => rest),
+    };
   }
 
   static async setUserStatus(
@@ -589,6 +886,29 @@ export class AdminDashboardService {
       ipAddress,
       metadata: { reason },
     });
+
+    const targetUser = await prisma.user.findUnique({ where: { id: targetUserId }, select: { name: true } });
+    void NotificationService.notify({
+      userId: targetUserId,
+      eventId: `admin_status_${targetUserId}_${status}_${Date.now()}`,
+      type: 'security',
+      category: 'admin',
+      title: status === 'suspended' ? 'Account Suspended' : 'Account Reactivated',
+      content:
+        status === 'suspended'
+          ? `Your CortexCode account has been suspended.${reason ? ` Reason: ${reason}` : ''}`
+          : 'Your CortexCode account has been reactivated by an administrator.',
+      link: '/profile',
+      critical: true,
+      email: buildSecurityEventEmail({
+        name: targetUser?.name || 'Developer',
+        eventTitle: status === 'suspended' ? 'Account Suspended' : 'Account Reactivated',
+        description:
+          status === 'suspended'
+            ? `Your CortexCode account was suspended.${reason ? ` Reason: ${reason}` : ''}`
+            : 'Your CortexCode account has been reactivated.',
+      }),
+    }).catch(() => {});
   }
 
   static async revokeTargetUserSessions(actor: AdminAuthContext, targetUserId: string, ipAddress?: string) {
@@ -607,9 +927,10 @@ export class AdminDashboardService {
 
   static async getLivePresenceAndSessions() {
     const onlineCutoff = new Date(Date.now() - 2 * 60 * 1000);
+    const genuineWhere = buildGenuineUserWhere();
     const [onlineUsers, activeSessions] = await Promise.all([
       prisma.userPresence.findMany({
-        where: { status: 'online', lastHeartbeatAt: { gte: onlineCutoff } },
+        where: { status: 'online', lastHeartbeatAt: { gte: onlineCutoff }, user: genuineWhere },
         orderBy: { lastHeartbeatAt: 'desc' },
         take: 50,
         include: {
@@ -617,7 +938,7 @@ export class AdminDashboardService {
         },
       }),
       prisma.refreshToken.findMany({
-        where: { revokedAt: null, expiresAt: { gt: new Date() } },
+        where: { revokedAt: null, expiresAt: { gt: new Date() }, user: genuineWhere },
         orderBy: { createdAt: 'desc' },
         take: 50,
         select: {
@@ -648,7 +969,8 @@ export class AdminDashboardService {
     const bounds = resolveDateBounds(params?.range || 'all', params?.from, params?.to);
     const createdAtFilter = bounds.gte || bounds.lte ? { createdAt: bounds } : {};
 
-    const paymentWhere: Record<string, unknown> = { ...createdAtFilter };
+    const genuineWhere = buildGenuineUserWhere();
+    const paymentWhere: Record<string, unknown> = { user: genuineWhere, ...createdAtFilter };
     if (params?.status && params.status !== 'all') {
       paymentWhere.status = params.status;
     }
@@ -665,6 +987,7 @@ export class AdminDashboardService {
     const [subscriptions, paymentsRaw, totalPayments, capturedForSummary, failedCount, refundedCount, proMonthlyActive, proYearlyActive] =
       await Promise.all([
         prisma.subscription.findMany({
+          where: { user: genuineWhere },
           orderBy: { createdAt: 'desc' },
           take: 50,
           include: {
@@ -695,13 +1018,13 @@ export class AdminDashboardService {
         }),
         prisma.payment.count({ where: paymentWhere }),
         prisma.payment.findMany({
-          where: { status: 'captured', ...createdAtFilter },
+          where: { status: 'captured', user: genuineWhere, ...createdAtFilter },
           select: { amount: true, metadata: true },
         }),
-        prisma.payment.count({ where: { status: 'failed', ...createdAtFilter } }),
-        prisma.payment.count({ where: { status: 'refunded', ...createdAtFilter } }),
-        prisma.userEntitlement.count({ where: { isPro: true, planCode: 'pro_monthly' } }),
-        prisma.userEntitlement.count({ where: { isPro: true, planCode: 'pro_yearly' } }),
+        prisma.payment.count({ where: { status: 'failed', user: genuineWhere, ...createdAtFilter } }),
+        prisma.payment.count({ where: { status: 'refunded', user: genuineWhere, ...createdAtFilter } }),
+        prisma.userEntitlement.count({ where: { isPro: true, planCode: 'pro_monthly', user: genuineWhere } }),
+        prisma.userEntitlement.count({ where: { isPro: true, planCode: 'pro_yearly', user: genuineWhere } }),
       ]);
 
     const payments = paymentsRaw
@@ -841,6 +1164,47 @@ export class AdminDashboardService {
       }),
     ]);
     return { logs, total, page, limit: safeLimit };
+  }
+
+  static async getPaymentReceiptPdf(paymentId: string) {
+    const payment = await prisma.payment.findUnique({
+      where: { id: paymentId },
+      include: {
+        user: { select: { name: true, email: true } },
+        plan: { select: { code: true, name: true, billingPeriodDays: true } },
+      },
+    });
+    if (!payment || payment.status !== 'captured') {
+      return null;
+    }
+    const invoiceNumber = `CC-INV-${payment.id.replace(/-/g, '').slice(0, 8).toUpperCase()}`;
+    const billingPeriod =
+      payment.plan?.code === 'pro_yearly' || (payment.plan?.billingPeriodDays || 0) >= 365
+        ? 'Yearly (365 days)'
+        : 'Monthly (30 days)';
+    const amountInrFormatted = `INR ${(payment.amount / 100).toLocaleString('en-IN', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })}`;
+    const pdfBuffer = buildPaymentReceiptPdf({
+      invoiceNumber,
+      customerName: payment.user?.name || 'CortexCode Customer',
+      customerEmail: payment.user?.email || '',
+      planName: payment.plan?.name || 'CortexCode Pro',
+      billingPeriod,
+      amountInrFormatted,
+      currency: payment.currency || 'INR',
+      paymentDate: new Date(payment.capturedAt || payment.createdAt).toLocaleDateString('en-IN', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+      }),
+      status: payment.status,
+      razorpayOrderId: payment.razorpayOrderId,
+      razorpayPaymentId: payment.razorpayPaymentId || 'Pending',
+      method: (payment.method || 'Razorpay').toUpperCase(),
+    });
+    return { invoiceNumber, pdfBuffer };
   }
 
   static async recordHeartbeat(userId: string, currentPath?: string, deviceInfo?: string) {

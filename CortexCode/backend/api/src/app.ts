@@ -31,14 +31,17 @@ import resumeRoutes from './modules/resume-analyzer/routes/resume.routes';
 import billingRoutes from './modules/billing/billing.routes';
 import memoryRoutes from './modules/ai/routes/memory.routes';
 import { BillingController } from './modules/billing/billing.controller';
+import notificationRoutes from './modules/notifications/routes/notification.routes';
+import { NotificationController } from './modules/notifications/controllers/notification.controller';
 
 const app: Application = express();
 
 // Security Middleware
 app.use(helmet());
 app.use(cookieParser() as any);
-// Razorpay webhook MUST receive raw body for HMAC-SHA256 signature verification
+// Razorpay & Resend webhooks MUST receive raw body for HMAC-SHA256 signature verification
 app.post('/api/billing/webhook', express.raw({ type: 'application/json' }), BillingController.handleWebhook);
+app.post('/api/notifications/webhooks/resend', express.raw({ type: 'application/json' }), NotificationController.handleResendWebhook);
 app.use(express.json({ limit: '1mb' }));
 
 // Strict CORS configuration
@@ -95,6 +98,7 @@ app.use('/api/images', imageRoutes);
 app.use('/api/resume-analyzer', resumeRoutes);
 app.use('/api/billing', billingRoutes);
 app.use('/api/memories', memoryRoutes);
+app.use('/api/notifications', notificationRoutes);
 app.use('/api/profile', profileRoutes);
 
 // Real Health Check

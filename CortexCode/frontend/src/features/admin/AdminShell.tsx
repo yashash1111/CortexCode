@@ -18,9 +18,13 @@ import {
   X,
   ShieldCheck,
   Calendar,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Clock,
 } from 'lucide-react';
 import { ThemeSwitcher } from '@/components/ThemeSwitcher';
 import UserAvatarDropdown from '@/components/UserAvatarDropdown';
+import NotificationBell from '@/components/NotificationBell';
 import type { AdminMe, AdminTab, DateRangeKey } from './types';
 
 interface NavItem {
@@ -34,7 +38,7 @@ interface NavItem {
 const NAV_ITEMS: NavItem[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard, group: 'Core' },
   { id: 'users', label: 'Users', icon: Users, group: 'Core' },
-  { id: 'sessions', label: 'Live Sessions', icon: Activity, group: 'Core' },
+  { id: 'sessions', label: 'Active Sessions', icon: Activity, group: 'Core' },
   { id: 'billing', label: 'Subscriptions & Billing', icon: CreditCard, group: 'Operations' },
   { id: 'monitoring', label: 'AI & System Health', icon: Server, group: 'Operations' },
   { id: 'admins', label: 'Admin Management', icon: UserCog, group: 'Governance', superOnly: true },
@@ -55,14 +59,14 @@ interface AdminShellProps {
   adminMe: AdminMe;
   activeTab: AdminTab;
   onTabChange: (tab: AdminTab) => void;
+  pageTitle?: string;
+  showDateFilter?: boolean;
   dateRange: DateRangeKey;
   onDateRangeChange: (r: DateRangeKey) => void;
   customFrom: string;
   customTo: string;
   onCustomFromChange: (v: string) => void;
   onCustomToChange: (v: string) => void;
-  livePolling: boolean;
-  onToggleLivePolling: () => void;
   refreshing: boolean;
   onRefresh: () => void;
   lastUpdated: Date | null;
@@ -73,170 +77,209 @@ export function AdminShell({
   adminMe,
   activeTab,
   onTabChange,
+  pageTitle,
+  showDateFilter = true,
   dateRange,
   onDateRangeChange,
   customFrom,
   customTo,
   onCustomFromChange,
   onCustomToChange,
-  livePolling,
-  onToggleLivePolling,
   refreshing,
   onRefresh,
   lastUpdated,
   children,
 }: AdminShellProps) {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
 
   const visibleItems = NAV_ITEMS.filter((item) => !item.superOnly || adminMe.isMainSuperAdmin);
   const groups: Array<'Core' | 'Operations' | 'Governance'> = ['Core', 'Operations', 'Governance'];
-  const currentTitle = NAV_ITEMS.find((i) => i.id === activeTab)?.label || 'Overview';
+  const currentTitle = pageTitle || NAV_ITEMS.find((i) => i.id === activeTab)?.label || 'Overview';
 
-  const SidebarContent = (
-    <div className="flex flex-col h-full bg-[var(--bg-card)] border-r border-[var(--border-default)]">
-      <div className="h-16 px-4 flex items-center justify-between border-b border-[var(--border-default)]">
-        <Link href="/admin" className="flex items-center gap-2.5 min-w-0">
-          <div className="w-8 h-8 rounded-lg overflow-hidden border border-[var(--border-default)] bg-[var(--bg-secondary)] shrink-0">
-            <Image src="/logo.jpg" alt="CortexCode" width={32} height={32} className="w-full h-full object-cover" />
-          </div>
-          <div className="min-w-0">
-            <div className="text-sm font-bold text-[var(--text-primary)] truncate">CortexCode</div>
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-[#2563EB] flex items-center gap-1">
-              <ShieldCheck className="w-3 h-3" />
-              {adminMe.isMainSuperAdmin ? 'Super Admin' : 'Admin'}
+  const renderSidebar = (isMobile: boolean) => {
+    const isCollapsed = !isMobile && collapsed;
+    return (
+      <div className="flex flex-col h-full bg-[var(--bg-card)] border-r border-[var(--border-default)]">
+        <div className="h-16 px-3.5 flex items-center justify-between border-b border-[var(--border-default)]">
+          <Link href="/admin" className={`flex items-center gap-2.5 min-w-0 ${isCollapsed ? 'mx-auto' : ''}`}>
+            <div className="w-8 h-8 rounded-lg overflow-hidden border border-[var(--border-default)] bg-[var(--bg-secondary)] shrink-0">
+              <Image src="/logo.jpg" alt="CortexCode" width={32} height={32} className="w-full h-full object-cover" />
             </div>
-          </div>
-        </Link>
-        <button
-          type="button"
-          onClick={() => setMobileNavOpen(false)}
-          className="lg:hidden p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-          aria-label="Close navigation"
-        >
-          <X className="w-4 h-4" />
-        </button>
-      </div>
-
-      <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
-        {groups.map((group) => {
-          const items = visibleItems.filter((i) => i.group === group);
-          if (items.length === 0) return null;
-          return (
-            <div key={group} className="space-y-1">
-              <div className="px-2.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                {group}
+            {!isCollapsed && (
+              <div className="min-w-0">
+                <div className="text-sm font-bold text-[var(--text-primary)] truncate">CortexCode</div>
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-[#2563EB] flex items-center gap-1">
+                  <ShieldCheck className="w-3 h-3 shrink-0" />
+                  {adminMe.isMainSuperAdmin ? 'Super Admin' : 'Admin'}
+                </div>
               </div>
-              {items.map((item) => {
-                const Icon = item.icon;
-                const active = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      onTabChange(item.id);
-                      setMobileNavOpen(false);
-                    }}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium transition-all cursor-pointer ${
-                      active
-                        ? 'bg-[#2563EB] text-white shadow-sm'
-                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-secondary)] hover:text-[var(--text-primary)]'
-                    }`}
-                  >
-                    <Icon className="w-4 h-4 shrink-0" />
-                    <span className="truncate">{item.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          );
-        })}
-      </nav>
+            )}
+          </Link>
 
-      <div className="p-3 border-t border-[var(--border-default)] space-y-2">
-        <div className="px-2.5 py-2 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)]">
-          <div className="text-[10px] font-semibold text-[var(--text-muted)] uppercase">Signed in as</div>
-          <div className="text-xs font-medium text-[var(--text-primary)] truncate">{adminMe.email}</div>
+          {isMobile ? (
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(false)}
+              className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+              aria-label="Close navigation"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          ) : (
+            !isCollapsed && (
+              <button
+                type="button"
+                onClick={() => setCollapsed(true)}
+                className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-secondary)] transition-colors cursor-pointer"
+                title="Collapse sidebar"
+                aria-label="Collapse sidebar"
+              >
+                <PanelLeftClose className="w-4 h-4" />
+              </button>
+            )
+          )}
         </div>
-        <Link
-          href="/workspace"
-          className="w-full flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-[var(--border-default)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-secondary)] transition-colors"
-        >
-          <ArrowLeft className="w-3.5 h-3.5" />
-          Back to Workspace
-        </Link>
+
+        {isCollapsed && (
+          <div className="px-2 pt-3 flex justify-center">
+            <button
+              type="button"
+              onClick={() => setCollapsed(false)}
+              className="p-2 rounded-xl text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-secondary)] transition-colors cursor-pointer"
+              title="Expand sidebar"
+              aria-label="Expand sidebar"
+            >
+              <PanelLeftOpen className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        <nav className="flex-1 overflow-y-auto px-2.5 py-4 space-y-5">
+          {groups.map((group) => {
+            const items = visibleItems.filter((i) => i.group === group);
+            if (items.length === 0) return null;
+            return (
+              <div key={group} className="space-y-1">
+                {!isCollapsed && (
+                  <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                    {group}
+                  </div>
+                )}
+                {items.map((item) => {
+                  const Icon = item.icon;
+                  const active = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      title={isCollapsed ? item.label : undefined}
+                      onClick={() => {
+                        onTabChange(item.id);
+                        setMobileNavOpen(false);
+                      }}
+                      className={`w-full flex items-center ${
+                        isCollapsed ? 'justify-center px-2' : 'gap-2.5 px-3'
+                      } py-2.5 rounded-xl text-xs font-medium transition-all cursor-pointer ${
+                        active
+                          ? 'bg-[#2563EB] text-white shadow-sm'
+                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-secondary)] hover:text-[var(--text-primary)]'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4 shrink-0" />
+                      {!isCollapsed && <span className="truncate">{item.label}</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })}
+        </nav>
+
+        <div className="p-2.5 border-t border-[var(--border-default)] space-y-2">
+          {!isCollapsed && (
+            <div className="px-3 py-2 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)]">
+              <div className="text-[10px] font-semibold text-[var(--text-muted)] uppercase">Signed in as</div>
+              <div className="text-xs font-medium text-[var(--text-primary)] truncate">{adminMe.email}</div>
+            </div>
+          )}
+          <Link
+            href="/workspace"
+            title={isCollapsed ? 'Back to Workspace' : undefined}
+            className={`w-full flex items-center justify-center gap-1.5 ${
+              isCollapsed ? 'px-2' : 'px-3'
+            } py-2 rounded-xl border border-[var(--border-default)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-secondary)] transition-colors`}
+          >
+            <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+            {!isCollapsed && <span>Back to Workspace</span>}
+          </Link>
+        </div>
       </div>
-    </div>
-  );
+    );
+  };
 
   return (
     <div className="min-h-screen bg-[var(--bg-primary)] text-[var(--text-primary)] flex">
-      {/* Desktop Sidebar */}
-      <aside className="hidden lg:block w-64 shrink-0 sticky top-0 h-screen">{SidebarContent}</aside>
+      {/* Desktop Collapsible Sidebar */}
+      <aside
+        className={`hidden lg:block shrink-0 sticky top-0 h-screen transition-all duration-200 ${
+          collapsed ? 'w-[72px]' : 'w-64'
+        }`}
+      >
+        {renderSidebar(false)}
+      </aside>
 
       {/* Mobile Drawer */}
       {mobileNavOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
           <div className="fixed inset-0 bg-black/50 backdrop-blur-xs" onClick={() => setMobileNavOpen(false)} />
-          <div className="relative z-10 w-64 max-w-[80vw] h-full">{SidebarContent}</div>
+          <div className="relative z-10 w-64 max-w-[82vw] h-full">{renderSidebar(true)}</div>
         </div>
       )}
 
-      {/* Main Content */}
+      {/* Main Workspace */}
       <div className="flex-1 min-w-0 flex flex-col">
         <header className="sticky top-0 z-30 h-16 px-4 sm:px-6 bg-[var(--bg-card)]/90 backdrop-blur-md border-b border-[var(--border-default)] flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileNavOpen(true)}
-              className="lg:hidden p-2 rounded-lg border border-[var(--border-default)] text-[var(--text-secondary)]"
+              className="lg:hidden p-2 rounded-lg border border-[var(--border-default)] text-[var(--text-secondary)] cursor-pointer"
               aria-label="Open navigation"
             >
               <Menu className="w-4 h-4" />
             </button>
             <div className="min-w-0">
               <h1 className="text-sm sm:text-base font-bold text-[var(--text-primary)] truncate">{currentTitle}</h1>
-              <p className="text-[11px] text-[var(--text-muted)] hidden sm:block">
-                {lastUpdated
-                  ? `Synced ${lastUpdated.toLocaleTimeString()}`
-                  : 'Real-time database & telemetry'}
-              </p>
+              {lastUpdated && (
+                <p className="text-[11px] text-[var(--text-muted)] hidden sm:flex items-center gap-1">
+                  <Clock className="w-3 h-3" />
+                  Last updated {lastUpdated.toLocaleTimeString()}
+                </p>
+              )}
             </div>
           </div>
 
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={onToggleLivePolling}
-              className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold transition-colors cursor-pointer ${
-                livePolling
-                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-500'
-                  : 'bg-[var(--bg-secondary)] border-[var(--border-default)] text-[var(--text-muted)]'
-              }`}
-              title="Toggle 15-second real-time polling"
-            >
-              <span className={`w-1.5 h-1.5 rounded-full ${livePolling ? 'bg-emerald-500 animate-pulse' : 'bg-zinc-400'}`} />
-              {livePolling ? 'Live 15s' : 'Paused'}
-            </button>
-
-            <button
-              type="button"
               onClick={onRefresh}
               disabled={refreshing}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] text-xs font-medium text-[var(--text-primary)] hover:border-[#2563EB]/40 transition-colors cursor-pointer disabled:opacity-60"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] text-xs font-medium text-[var(--text-primary)] hover:border-[#2563EB]/40 transition-colors cursor-pointer disabled:opacity-60"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin text-[#2563EB]' : ''}`} />
-              <span className="hidden md:inline">{refreshing ? 'Syncing' : 'Refresh'}</span>
+              <span className="hidden md:inline">{refreshing ? 'Refreshing...' : 'Refresh'}</span>
             </button>
 
+            <NotificationBell />
             <ThemeSwitcher />
             <UserAvatarDropdown />
           </div>
         </header>
 
         {/* Global Date Range Bar for Overview & Billing */}
-        {(activeTab === 'overview' || activeTab === 'billing') && (
-          <div className="px-4 sm:px-6 py-2.5 bg-[var(--bg-secondary)]/50 border-b border-[var(--border-default)] flex items-center justify-between gap-3 flex-wrap">
+        {showDateFilter && (activeTab === 'overview' || activeTab === 'billing') && (
+          <div className="px-4 sm:px-6 py-2.5 bg-[var(--bg-secondary)]/40 border-b border-[var(--border-default)] flex items-center justify-between gap-3 flex-wrap">
             <div className="flex items-center gap-1.5 flex-wrap">
               <Calendar className="w-3.5 h-3.5 text-[var(--text-muted)] mr-1" />
               {DATE_RANGES.map((r) => (

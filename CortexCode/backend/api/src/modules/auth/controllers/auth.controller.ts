@@ -1,6 +1,8 @@
 import { Request, Response } from 'express';
 import { AuthService } from '../services/auth.service';
 import { EmailService } from '../../users/services/email.service';
+import { NotificationService } from '../../notifications/services/notification.service';
+import { buildWelcomeEmail } from '../../notifications/services/emailTemplates';
 import { setAuthCookies, clearAuthCookies } from '../../../shared/utils/cookies';
 import {
   registerSchema,
@@ -47,8 +49,18 @@ export class AuthController {
       // Set secure HttpOnly cookies
       setAuthCookies(res, accessToken, refreshToken);
 
-      // Trigger Welcome Email in background
-      EmailService.sendWelcomeEmail(user.email, user.name).catch(console.error);
+      // Trigger Welcome & Verification Notification (in-app + Resend email)
+      void NotificationService.notify({
+        userId: user.id,
+        eventId: `auth_welcome_${user.id}`,
+        type: 'system',
+        category: 'auth',
+        title: 'Welcome to CortexCode',
+        content: 'Your account is active. Verify your email and configure your notification preferences.',
+        link: '/workspace',
+        critical: true,
+        email: buildWelcomeEmail(user.name),
+      }).catch(console.error);
 
       return res.status(201).json({
         success: true,

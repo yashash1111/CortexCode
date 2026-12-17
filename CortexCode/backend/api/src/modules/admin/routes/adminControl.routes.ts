@@ -30,7 +30,9 @@ router.post('/users/:userId/revoke-sessions', requireAdminPermission('sessions.m
 
 router.get('/live-sessions', requireAdminPermission('sessions.manage'), AdminControlController.getLiveSessions);
 router.get('/subscriptions', requireAdminPermission('subscriptions.read'), AdminControlController.getSubscriptions);
+router.get('/payments/:paymentId/receipt', requireAdminPermission('subscriptions.read'), AdminControlController.downloadPaymentReceipt);
 router.get('/monitoring', requireAdminPermission('monitoring.read'), AdminControlController.getMonitoring);
+router.get('/notifications', requireAdminPermission('monitoring.read'), AdminControlController.getNotificationMetrics);
 router.get('/audit-logs', requireAdminPermission('audit.read'), AdminControlController.listAuditLogs);
 
 // Exclusive Main Super Admin Controls (Secondary Admins strictly blocked)

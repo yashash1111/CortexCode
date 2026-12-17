@@ -1,0 +1,413 @@
+import crypto from 'crypto';
+import nodemailer from 'nodemailer';
+import type { Prisma } from '@prisma/client';
+import prisma from '../../../config/prisma';
+
+export interface EmailDispatchInput {
+  eventId: string;
+  notificationId?: string;
+  userId?: string;
+  to: string;
+  subject: string;
+  html: string;
+  text: string;
+  replyTo?: string;
+  attachments?: Array<{ filename: string; content: Buffer; contentType?: string }>;
+  tags?: Array<{ name: string; value: string }>;
+}
+
+export interface EmailDispatchResult {
+  success: boolean;
+  provider: 'resend_api' | 'resend_smtp' | 'smtp' | 'unconfigured';
+  providerMessageId?: string;
+  skippedDuplicate?: boolean;
+  error?: string;
+}
+
+export function getEmailProviderConfig() {
+  const resendApiKey = (process.env.RESEND_API_KEY || process.env.EMAIL_PROVIDER_API_KEY || '').trim();
+  const resendSmtpPass = (process.env.RESEND_SMTP_PASS || resendApiKey).trim();
+  const smtpHost = (process.env.SMTP_HOST || '').trim();
+  const smtpUser = (process.env.SMTP_USER || '').trim();
+  const smtpPass = (process.env.SMTP_PASS || process.env.SMTP_PASSWORD || '').trim();
+  const gmailUser = (process.env.GMAIL_USER || '').trim();
+  const gmailPass = (process.env.GMAIL_APP_PASSWORD || '').trim();
+  const preferredTransport = (process.env.EMAIL_TRANSPORT || 'auto').trim().toLowerCase();
+  const from = (
+    process.env.RESEND_FROM_EMAIL ||
+    process.env.EMAIL_FROM ||
+    process.env.SMTP_FROM ||
+    'CortexCode <onboarding@resend.dev>'
+  ).trim();
+  const webhookSecret = (process.env.RESEND_WEBHOOK_SECRET || '').trim();
+
+  return {
+    resendApiKey,
+    resendSmtpPass,
+    smtpHost,
+    smtpUser,
+    smtpPass,
+    gmailUser,
+    gmailPass,
+    preferredTransport,
+    from,
+    webhookSecret,
+    resendApiConfigured: Boolean(resendApiKey),
+    resendSmtpConfigured: Boolean(resendSmtpPass && (smtpHost === 'smtp.resend.com' || preferredTransport === 'smtp' || !smtpHost)),
+    customSmtpConfigured: Boolean(smtpHost && smtpUser && smtpPass),
+    gmailSmtpConfigured: Boolean(gmailUser && gmailPass),
+    webhookConfigured: Boolean(webhookSecret),
+  };
+}
+
+let smtpTransporter: nodemailer.Transporter | null = null;
+let smtpTransporterKey = '';
+
+function getSmtpTransporter(): { transporter: nodemailer.Transporter; provider: 'resend_smtp' | 'smtp' } | null {
+  const cfg = getEmailProviderConfig();
+
+  // Resend SMTP takes priority when RESEND_API_KEY / RESEND_SMTP_PASS is present and SMTP_HOST is unset or smtp.resend.com
+  if (cfg.resendSmtpPass && (!cfg.smtpHost || cfg.smtpHost === 'smtp.resend.com')) {
+    const port = Number(process.env.RESEND_SMTP_PORT || process.env.SMTP_PORT || 465);
+    const key = `resend:${port}:${cfg.resendSmtpPass.slice(0, 8)}`;
+    if (!smtpTransporter || smtpTransporterKey !== key) {
+      smtpTransporter = nodemailer.createTransport({
+        host: 'smtp.resend.com',
+        port,
+        secure: port === 465,
+        pool: true,
+        maxConnections: 5,
+        connectionTimeout: 8000,
+        socketTimeout: 8000,
+        auth: {
+          user: 'resend',
+          pass: cfg.resendSmtpPass,
+        },
+      });
+      smtpTransporterKey = key;
+    }
+    return { transporter: smtpTransporter, provider: 'resend_smtp' };
+  }
+
+  if (cfg.customSmtpConfigured) {
+    const port = Number(process.env.SMTP_PORT || 587);
+    const key = `smtp:${cfg.smtpHost}:${port}:${cfg.smtpUser}`;
+    if (!smtpTransporter || smtpTransporterKey !== key) {
+      smtpTransporter = nodemailer.createTransport({
+        host: cfg.smtpHost,
+        port,
+        secure: port === 465 || process.env.SMTP_SECURE === 'true',
+        pool: true,
+        connectionTimeout: 8000,
+        socketTimeout: 8000,
+        auth: { user: cfg.smtpUser, pass: cfg.smtpPass },
+      });
+      smtpTransporterKey = key;
+    }
+    return { transporter: smtpTransporter, provider: 'smtp' };
+  }
+
+  if (cfg.gmailSmtpConfigured) {
+    const key = `gmail:${cfg.gmailUser}`;
+    if (!smtpTransporter || smtpTransporterKey !== key) {
+      smtpTransporter = nodemailer.createTransport({
+        host: 'smtp.gmail.com',
+        port: 465,
+        secure: true,
+        pool: true,
+        connectionTimeout: 8000,
+        socketTimeout: 8000,
+        auth: { user: cfg.gmailUser, pass: cfg.gmailPass },
+      });
+      smtpTransporterKey = key;
+    }
+    return { transporter: smtpTransporter, provider: 'smtp' };
+  }
+
+  return null;
+}
+
+export class EmailDispatcherService {
+  /**
+   * Dispatches an email using EITHER Resend HTTP API OR Nodemailer SMTP (never both for the same eventId).
+   */
+  static async sendEmail(input: EmailDispatchInput): Promise<EmailDispatchResult> {
+    const cfg = getEmailProviderConfig();
+
+    // Idempotency guard: never send the same eventId twice through email
+    const existingLog = await prisma.notificationDeliveryLog.findUnique({
+      where: { eventId_channel: { eventId: input.eventId, channel: 'email' } },
+    });
+
+    if (existingLog && (existingLog.status === 'sent' || existingLog.status === 'delivered')) {
+      return {
+        success: true,
+        provider: (existingLog.provider as EmailDispatchResult['provider']) || 'resend_api',
+        providerMessageId: existingLog.providerMessageId || undefined,
+        skippedDuplicate: true,
+      };
+    }
+
+    const useResendApi = cfg.resendApiConfigured && cfg.preferredTransport !== 'smtp';
+
+    if (useResendApi) {
+      return this.sendViaResendApi(input, cfg.from, cfg.resendApiKey);
+    }
+
+    const smtp = getSmtpTransporter();
+    if (smtp) {
+      return this.sendViaSmtp(input, cfg.from, smtp.transporter, smtp.provider);
+    }
+
+    await prisma.notificationDeliveryLog.upsert({
+      where: { eventId_channel: { eventId: input.eventId, channel: 'email' } },
+      update: {
+        status: 'failed',
+        attempts: { increment: 1 },
+        errorMessage: 'No email provider configured (set RESEND_API_KEY or SMTP_* credentials).',
+      },
+      create: {
+        eventId: input.eventId,
+        notificationId: input.notificationId,
+        userId: input.userId,
+        channel: 'email',
+        provider: 'unconfigured',
+        recipient: input.to,
+        status: 'failed',
+        errorMessage: 'No email provider configured (set RESEND_API_KEY or SMTP_* credentials).',
+      },
+    });
+
+    return {
+      success: false,
+      provider: 'unconfigured',
+      error: 'Email provider credentials are not configured.',
+    };
+  }
+
+  private static async sendViaResendApi(
+    input: EmailDispatchInput,
+    from: string,
+    apiKey: string
+  ): Promise<EmailDispatchResult> {
+    try {
+      const body: Record<string, unknown> = {
+        from,
+        to: [input.to],
+        subject: input.subject,
+        html: input.html,
+        text: input.text,
+      };
+      if (input.replyTo) body.reply_to = input.replyTo;
+      if (input.tags && input.tags.length > 0) body.tags = input.tags;
+      if (input.attachments && input.attachments.length > 0) {
+        body.attachments = input.attachments.map((att) => ({
+          filename: att.filename,
+          content: att.content.toString('base64'),
+        }));
+      }
+
+      const res = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+          'Idempotency-Key': input.eventId,
+        },
+        body: JSON.stringify(body),
+      });
+
+      const data = (await res.json().catch(() => ({}))) as { id?: string; message?: string; name?: string };
+      if (!res.ok || !data.id) {
+        const errMsg = data.message || `Resend API returned HTTP ${res.status}`;
+        await this.recordAttempt(input, 'resend_api', 'failed', undefined, errMsg);
+        return { success: false, provider: 'resend_api', error: errMsg };
+      }
+
+      await this.recordAttempt(input, 'resend_api', 'sent', data.id);
+      return { success: true, provider: 'resend_api', providerMessageId: data.id };
+    } catch (err: any) {
+      const errMsg = err?.message || 'Resend API request failed';
+      await this.recordAttempt(input, 'resend_api', 'failed', undefined, errMsg);
+      return { success: false, provider: 'resend_api', error: errMsg };
+    }
+  }
+
+  private static async sendViaSmtp(
+    input: EmailDispatchInput,
+    from: string,
+    transporter: nodemailer.Transporter,
+    provider: 'resend_smtp' | 'smtp'
+  ): Promise<EmailDispatchResult> {
+    try {
+      const info = await transporter.sendMail({
+        from,
+        to: input.to,
+        subject: input.subject,
+        html: input.html,
+        text: input.text,
+        replyTo: input.replyTo,
+        attachments: input.attachments?.map((a) => ({
+          filename: a.filename,
+          content: a.content,
+          contentType: a.contentType,
+        })),
+        headers: {
+          'X-Entity-Ref-ID': input.eventId,
+        },
+      });
+
+      await this.recordAttempt(input, provider, 'sent', info.messageId);
+      return { success: true, provider, providerMessageId: info.messageId };
+    } catch (err: any) {
+      const errMsg = err?.message || 'SMTP delivery failed';
+      await this.recordAttempt(input, provider, 'failed', undefined, errMsg);
+      return { success: false, provider, error: errMsg };
+    }
+  }
+
+  private static async recordAttempt(
+    input: EmailDispatchInput,
+    provider: string,
+    status: string,
+    providerMessageId?: string,
+    errorMessage?: string
+  ) {
+    await prisma.notificationDeliveryLog.upsert({
+      where: { eventId_channel: { eventId: input.eventId, channel: 'email' } },
+      update: {
+        provider,
+        status,
+        providerMessageId: providerMessageId || undefined,
+        errorMessage: errorMessage || null,
+        attempts: { increment: 1 },
+      },
+      create: {
+        eventId: input.eventId,
+        notificationId: input.notificationId,
+        userId: input.userId,
+        channel: 'email',
+        provider,
+        providerMessageId: providerMessageId || null,
+        recipient: input.to,
+        status,
+        errorMessage: errorMessage || null,
+      },
+    });
+
+    if (input.notificationId) {
+      await prisma.notification
+        .update({
+          where: { id: input.notificationId },
+          data: { emailStatus: status },
+        })
+        .catch(() => {});
+    }
+  }
+
+  /**
+   * Verifies Resend / Svix webhook HMAC-SHA256 signatures.
+   */
+  static verifyResendWebhookSignature(
+    rawBody: Buffer | string,
+    headers: {
+      svixId?: string;
+      svixTimestamp?: string;
+      svixSignature?: string;
+    },
+    secret: string
+  ): boolean {
+    if (!secret || !headers.svixId || !headers.svixTimestamp || !headers.svixSignature) {
+      return false;
+    }
+
+    const ts = Number(headers.svixTimestamp);
+    if (!Number.isFinite(ts)) return false;
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (Math.abs(nowSec - ts) > 300) {
+      return false;
+    }
+
+    const cleanSecret = secret.startsWith('whsec_') ? secret.slice(6) : secret;
+    const secretBytes = Buffer.from(cleanSecret, 'base64');
+    const bodyString = Buffer.isBuffer(rawBody) ? rawBody.toString('utf8') : rawBody;
+    const signedContent = `${headers.svixId}.${headers.svixTimestamp}.${bodyString}`;
+    const expectedSig = crypto.createHmac('sha256', secretBytes).update(signedContent).digest('base64');
+
+    const signatures = headers.svixSignature.split(' ').map((part) => part.split(',')[1]).filter(Boolean);
+    return signatures.some((sig) => {
+      try {
+        const a = Buffer.from(sig, 'utf8');
+        const b = Buffer.from(expectedSig, 'utf8');
+        return a.length === b.length && crypto.timingSafeEqual(a, b);
+      } catch {
+        return false;
+      }
+    });
+  }
+
+  static async processResendWebhookEvent(svixId: string, payload: Record<string, any>) {
+    const eventType = String(payload.type || '');
+    const emailData = (payload.data || {}) as Record<string, any>;
+    const emailId = emailData.email_id ? String(emailData.email_id) : null;
+    const recipient = Array.isArray(emailData.to) && emailData.to[0] ? String(emailData.to[0]) : null;
+
+    // Idempotent webhook storage
+    const existing = await prisma.resendWebhookEvent.findUnique({ where: { svixId } });
+    if (existing) {
+      return { duplicate: true, eventType };
+    }
+
+    await prisma.resendWebhookEvent.create({
+      data: {
+        svixId,
+        eventType,
+        emailId,
+        recipient,
+        payload: payload as Prisma.InputJsonValue,
+      },
+    });
+
+    const statusMap: Record<string, string> = {
+      'email.sent': 'sent',
+      'email.delivered': 'delivered',
+      'email.bounced': 'bounced',
+      'email.delivery_delayed': 'delayed',
+      'email.complained': 'complained',
+      'email.failed': 'failed',
+    };
+
+    const mappedStatus = statusMap[eventType];
+    if (mappedStatus && emailId) {
+      const logs = await prisma.notificationDeliveryLog.findMany({
+        where: { providerMessageId: emailId, channel: 'email' },
+        select: { id: true, notificationId: true },
+      });
+
+      if (logs.length > 0) {
+        const reason =
+          (emailData.bounce as Record<string, any> | undefined)?.message ||
+          (emailData.failed as Record<string, any> | undefined)?.reason ||
+          null;
+
+        await prisma.notificationDeliveryLog.updateMany({
+          where: { providerMessageId: emailId, channel: 'email' },
+          data: {
+            status: mappedStatus,
+            ...(reason ? { errorMessage: String(reason) } : {}),
+          },
+        });
+
+        const notificationIds = logs.map((l) => l.notificationId).filter(Boolean) as string[];
+        if (notificationIds.length > 0) {
+          await prisma.notification.updateMany({
+            where: { id: { in: notificationIds } },
+            data: { emailStatus: mappedStatus },
+          });
+        }
+      }
+    }
+
+    return { duplicate: false, eventType, mappedStatus };
+  }
+}

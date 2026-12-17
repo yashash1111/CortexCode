@@ -8,6 +8,8 @@ import {
 import { MockInterviewAIService, InterviewContext } from './mockInterviewAI.service';
 import { MockInterviewEvaluationService } from './mockInterviewEvaluation.service';
 import { ProfileService } from '../../profile/services/profile.service';
+import { NotificationService } from '../../notifications/services/notification.service';
+import { buildTaskNotificationEmail } from '../../notifications/services/emailTemplates';
 
 const DIFFICULTY_LADDER = ['Beginner', 'Intermediate', 'Advanced', 'Expert'] as const;
 
@@ -497,6 +499,27 @@ export class MockInterviewService {
         role: session.role,
         overallScore: res.report.overallScore,
       });
+      const userRow = await prisma.user.findUnique({ where: { id: userId }, select: { name: true } });
+      void NotificationService.notify({
+        userId,
+        eventId: `interview_done_${session.id}`,
+        type: 'ai',
+        category: 'interview',
+        title: 'Mock Interview Report Ready',
+        content: `Your ${session.role} mock interview is complete with an overall score of ${res.report.overallScore}%.`,
+        link: `/mock-interviews/${session.id}`,
+        email: buildTaskNotificationEmail({
+          name: userRow?.name || 'Developer',
+          subject: 'CortexCode: Mock Interview Report Ready',
+          title: 'Mock Interview Complete',
+          message: `Your ${session.role} mock interview evaluation and learning roadmap are ready.`,
+          details: [
+            { label: 'Role', value: session.role },
+            { label: 'Overall Score', value: `${res.report.overallScore}%` },
+          ],
+          ctaLabel: 'View Interview Report',
+        }),
+      }).catch(() => {});
       return res;
     });
   }

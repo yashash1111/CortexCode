@@ -1,6 +1,7 @@
 import crypto from 'crypto';
-import nodemailer from 'nodemailer';
 import prisma from '../../../config/prisma';
+import { EmailDispatcherService } from '../../notifications/services/emailDispatcher.service';
+import { renderBrandedEmail } from '../../notifications/services/emailTemplates';
 
 const OTP_EXPIRY_MINUTES = 10;
 const OTP_COOLDOWN_SECONDS = 60;
@@ -9,29 +10,21 @@ export function hashOtpCode(code: string): string {
   return crypto.createHash('sha256').update(code.trim()).digest('hex');
 }
 
-async function sendAdminEmail(to: string, subject: string, text: string) {
-  const host = process.env.SMTP_HOST?.trim();
-  const user = process.env.SMTP_USER?.trim();
-  const pass = process.env.SMTP_PASS?.trim();
-  if (!host || !user || !pass) {
-    console.info(`[AdminMailer] SMTP not configured; email "${subject}" prepared for ${to}`);
-    return false;
-  }
-
-  const transporter = nodemailer.createTransport({
-    host,
-    port: Number(process.env.SMTP_PORT || 587),
-    secure: process.env.SMTP_SECURE === 'true',
-    auth: { user, pass },
-  });
-
-  await transporter.sendMail({
-    from: process.env.SMTP_FROM || user,
-    to,
+async function sendAdminEmail(to: string, subject: string, text: string, userId: string) {
+  const rendered = renderBrandedEmail({
     subject,
-    text,
+    title: 'Super Admin Verification OTP',
+    paragraphs: text.split('\n\n'),
   });
-  return true;
+  const result = await EmailDispatcherService.sendEmail({
+    eventId: `admin_otp_${crypto.randomUUID()}`,
+    userId,
+    to,
+    subject: rendered.subject,
+    html: rendered.html,
+    text: rendered.text,
+  });
+  return result.success;
 }
 
 export class AdminOtpService {
@@ -63,7 +56,8 @@ export class AdminOtpService {
     const delivered = await sendAdminEmail(
       params.email,
       'CortexCode Super Admin Verification OTP',
-      `Your 6-digit CortexCode verification code for "${params.purpose}" is: ${code}\n\nThis code expires in ${OTP_EXPIRY_MINUTES} minutes and can only be used once.`
+      `Your 6-digit CortexCode verification code for "${params.purpose}" is: ${code}\n\nThis code expires in ${OTP_EXPIRY_MINUTES} minutes and can only be used once.`,
+      params.userId
     );
 
     return {

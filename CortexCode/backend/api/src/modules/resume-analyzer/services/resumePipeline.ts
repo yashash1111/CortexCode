@@ -1,6 +1,8 @@
 import fs from 'fs/promises';
 import path from 'path';
 import prisma from '../../../config/prisma';
+import { NotificationService } from '../../notifications/services/notification.service';
+import { buildTaskNotificationEmail } from '../../notifications/services/emailTemplates';
 import { extractResumeTextFromPdf } from './pdfExtractor';
 import { analyzeResumeWithAI } from './resumeAnalyzerService';
 import { findLiveMatchingJobs } from './liveJobMatcher';
@@ -117,6 +119,28 @@ export async function processResumeAnalysisPipeline(params: {
         completedAt: new Date(),
       },
     });
+
+    const userRow = await prisma.user.findUnique({ where: { id: params.userId }, select: { name: true } });
+    void NotificationService.notify({
+      userId: params.userId,
+      eventId: `resume_done_${analysisId}`,
+      type: 'ai',
+      category: 'resume',
+      title: 'Resume Analysis Complete',
+      content: `Your resume analysis scored ${analysis.overallScore ?? 'N/A'}% overall and ${analysis.atsScore ?? 'N/A'}% ATS.`,
+      link: `/resume-analyzer?id=${analysisId}`,
+      email: buildTaskNotificationEmail({
+        name: userRow?.name || 'Developer',
+        subject: 'CortexCode: Resume Analysis Complete',
+        title: 'Resume Analysis Ready',
+        message: 'Your resume analysis and live job matching are now complete.',
+        details: [
+          { label: 'Overall Score', value: `${analysis.overallScore ?? 'N/A'}%` },
+          { label: 'ATS Score', value: `${analysis.atsScore ?? 'N/A'}%` },
+        ],
+        ctaLabel: 'View Resume Report',
+      }),
+    }).catch(() => {});
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Resume processing failed.';
     await prisma.resumeAnalysis
@@ -129,6 +153,16 @@ export async function processResumeAnalysisPipeline(params: {
         },
       })
       .catch(() => {});
+
+    void NotificationService.notify({
+      userId: params.userId,
+      eventId: `resume_failed_${analysisId}`,
+      type: 'system',
+      category: 'resume',
+      title: 'Resume Analysis Failed',
+      content: `Resume processing failed: ${message}`,
+      link: '/resume-analyzer',
+    }).catch(() => {});
   } finally {
     if (params.storagePath) {
       await fs.unlink(params.storagePath).catch(() => {});
