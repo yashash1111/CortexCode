@@ -731,82 +731,45 @@ export function ProfilePageContent() {
           </div>
         </div>
 
-        <div className="px-6 pb-6">
-          <div className="-mt-12 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
-            <div className="flex flex-col gap-4 sm:flex-row sm:items-end">
-              {/* Avatar */}
-              <div className="relative h-24 w-24 shrink-0 overflow-hidden rounded-2xl border-4 border-[var(--bg-card)] bg-[var(--bg-secondary)] shadow-md">
-                <UserAvatar
-                  avatarUrl={profile.avatarUrl}
-                  name={profile.name}
-                  email={profile.email}
-                  onClick={() => (profile.avatarUrl ? setShowAvatarViewer(true) : fileInputRef.current?.click())}
-                  className="h-full w-full rounded-none"
-                  textClassName="text-3xl"
-                />
-                <button
-                  type="button"
-                  onClick={() => (profile.avatarUrl ? setShowAvatarViewer(true) : fileInputRef.current?.click())}
-                  disabled={uploadingAvatar}
-                  title={profile.avatarUrl ? 'View profile photo' : 'Upload profile photo'}
-                  className="absolute inset-0 flex items-center justify-center bg-black/45 text-white opacity-0 transition hover:opacity-100 cursor-pointer"
-                >
-                  {uploadingAvatar ? (
-                    <Loader2 className="h-5 w-5 animate-spin" />
-                  ) : profile.avatarUrl ? (
-                    <Eye className="h-5 w-5" />
-                  ) : (
-                    <Camera className="h-5 w-5" />
-                  )}
-                </button>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  onChange={handleAvatarUpload}
-                  className="hidden"
-                />
-              </div>
-
-              <div className="space-y-1 pt-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h1 className="text-xl font-bold text-[var(--text-primary)] sm:text-2xl">
-                    {profile.name || 'CortexCode Developer'}
-                  </h1>
-                  {profile.emailVerified && (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-700 dark:text-emerald-400">
-                      <CheckCircle2 className="h-3 w-3" />
-                      Verified
-                    </span>
-                  )}
-                  <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-soft)] border border-[var(--accent-border)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent-primary)]">
-                    {planLabel}
-                  </span>
-                </div>
-                <p className="text-sm text-[var(--text-secondary)]">
-                  {profile.developerRole || 'Software Developer'}
-                  {profile.username ? ` • @${profile.username}` : ''}
-                </p>
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--text-secondary)]">
-                  <span className="inline-flex items-center gap-1">
-                    <Mail className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                    {profile.email}
-                  </span>
-                  {location && (
-                    <span className="inline-flex items-center gap-1">
-                      <MapPin className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                      {location}
-                    </span>
-                  )}
-                  <span className="inline-flex items-center gap-1">
-                    <Calendar className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-                    Joined {new Date(profile.createdAt).toLocaleDateString()}
-                  </span>
-                </div>
-              </div>
+        <div className="px-6 pb-6 pt-0">
+          {/* Row 1: Avatar overlapping cover edge on left, action buttons cleanly on card surface on right */}
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+            {/* Avatar (only this overlaps the cover edge) */}
+            <div className="-mt-12 relative z-10 h-24 w-24 shrink-0 overflow-hidden rounded-2xl border-4 border-[var(--bg-card)] bg-[var(--bg-secondary)] shadow-md">
+              <UserAvatar
+                avatarUrl={profile.avatarUrl}
+                name={profile.name}
+                email={profile.email}
+                onClick={() => (profile.avatarUrl ? setShowAvatarViewer(true) : fileInputRef.current?.click())}
+                className="h-full w-full rounded-none"
+                textClassName="text-3xl"
+              />
+              <button
+                type="button"
+                onClick={() => (profile.avatarUrl ? setShowAvatarViewer(true) : fileInputRef.current?.click())}
+                disabled={uploadingAvatar}
+                title={profile.avatarUrl ? 'View profile photo' : 'Upload profile photo'}
+                className="absolute inset-0 flex items-center justify-center bg-black/45 text-white opacity-0 transition hover:opacity-100 cursor-pointer"
+              >
+                {uploadingAvatar ? (
+                  <Loader2 className="h-5 w-5 animate-spin" />
+                ) : profile.avatarUrl ? (
+                  <Eye className="h-5 w-5" />
+                ) : (
+                  <Camera className="h-5 w-5" />
+                )}
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                onChange={handleAvatarUpload}
+                className="hidden"
+              />
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            {/* Action Buttons (100% below the cover banner on card surface) */}
+            <div className="flex flex-wrap items-center gap-2 pt-2 sm:pt-3">
               {profile.avatarUrl && (
                 <button
                   type="button"
@@ -831,7 +794,7 @@ export function ProfilePageContent() {
                   type="button"
                   onClick={() => void handleAvatarRemove()}
                   disabled={uploadingAvatar}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-600 dark:text-rose-600 dark:text-rose-400 hover:bg-rose-500/20 transition cursor-pointer disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-500/20 transition cursor-pointer disabled:opacity-50"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                   Delete Photo
@@ -845,6 +808,46 @@ export function ProfilePageContent() {
                 <Edit3 className="h-3.5 w-3.5" />
                 {editingPersonal ? 'Close Edit' : 'Edit Profile'}
               </button>
+            </div>
+          </div>
+
+          {/* Row 2: Identity, Badges, Role & Metadata (100% below cover banner) */}
+          <div className="mt-4 space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-xl font-bold text-[var(--text-primary)] sm:text-2xl">
+                {profile.name || 'CortexCode Developer'}
+              </h1>
+              {profile.emailVerified && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                  <CheckCircle2 className="h-3 w-3" />
+                  Verified
+                </span>
+              )}
+              <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-soft)] border border-[var(--accent-border)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent-primary)]">
+                {planLabel}
+              </span>
+            </div>
+
+            <p className="text-sm font-medium text-[var(--text-secondary)]">
+              {profile.developerRole || 'Software Developer'}
+              {profile.username ? ` · @${profile.username}` : ''}
+            </p>
+
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-0.5 text-xs text-[var(--text-secondary)]">
+              <span className="inline-flex items-center gap-1.5">
+                <Mail className="h-3.5 w-3.5 text-[var(--text-muted)] shrink-0" />
+                <span>{profile.email}</span>
+              </span>
+              {location && (
+                <span className="inline-flex items-center gap-1.5">
+                  <MapPin className="h-3.5 w-3.5 text-[var(--text-muted)] shrink-0" />
+                  <span>{location}</span>
+                </span>
+              )}
+              <span className="inline-flex items-center gap-1.5">
+                <Calendar className="h-3.5 w-3.5 text-[var(--text-muted)] shrink-0" />
+                <span>Joined {new Date(profile.createdAt).toLocaleDateString()}</span>
+              </span>
             </div>
           </div>
 
