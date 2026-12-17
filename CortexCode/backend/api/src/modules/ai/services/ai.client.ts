@@ -1,5 +1,25 @@
+function normalizeAiServiceUrl(raw?: string): string {
+  const trimmed = (raw || '').trim().replace(/\/+$/, '');
+  if (!trimmed) return 'http://localhost:8000';
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return `http://${trimmed}`;
+}
+
+export interface AIWorkerHealthDetail {
+  healthy: boolean;
+  reachable: boolean;
+  authenticated: boolean;
+  latencyMs: number | null;
+  version: string | null;
+  providers: Record<string, boolean>;
+  lastSuccessAt: string | null;
+  error?: string;
+}
+
+let lastWorkerSuccessAt: string | null = null;
+
 export class AIClient {
-  private static readonly BASE_URL = process.env.AI_SERVICE_URL || 'http://localhost:8000';
+  private static readonly BASE_URL = normalizeAiServiceUrl(process.env.AI_SERVICE_URL);
   private static readonly TOKEN = process.env.AI_SERVICE_TOKEN || 'internal-service-token';
 
   private static getHeaders() {
@@ -9,15 +29,81 @@ export class AIClient {
     };
   }
 
-  static async health(): Promise<boolean> {
+  static async healthDetailed(): Promise<AIWorkerHealthDetail> {
+    const startedAt = Date.now();
     try {
-      const response = await fetch(`${this.BASE_URL}/health`, {
+      let response: Response | null = null;
+      let lastErr: unknown = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          response = await fetch(`${this.BASE_URL}/health`, {
+            signal: AbortSignal.timeout(3500),
+          });
+          if (response.ok) break;
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+
+      if (!response || !response.ok) {
+        return {
+          healthy: false,
+          reachable: false,
+          authenticated: false,
+          latencyMs: null,
+          version: null,
+          providers: {},
+          lastSuccessAt: lastWorkerSuccessAt,
+          error: response
+            ? `Worker /health returned HTTP ${response.status}`
+            : (lastErr as Error)?.message || 'AI Worker unreachable',
+        };
+      }
+
+      const healthData = (await response.json().catch(() => ({}))) as {
+        version?: string;
+        providers?: Record<string, boolean>;
+      };
+
+      const authRes = await fetch(`${this.BASE_URL}/secure-ping`, {
+        headers: this.getHeaders(),
         signal: AbortSignal.timeout(3000),
-      });
-      return response.ok;
-    } catch {
-      return false;
+      }).catch(() => null);
+
+      const authenticated = Boolean(authRes && authRes.ok);
+      const latencyMs = Date.now() - startedAt;
+
+      if (authenticated) {
+        lastWorkerSuccessAt = new Date().toISOString();
+      }
+
+      return {
+        healthy: authenticated,
+        reachable: true,
+        authenticated,
+        latencyMs,
+        version: healthData.version || null,
+        providers: healthData.providers || {},
+        lastSuccessAt: lastWorkerSuccessAt,
+        ...(authenticated ? {} : { error: 'Worker reachable but X-AI-Service-Token authentication failed' }),
+      };
+    } catch (err: any) {
+      return {
+        healthy: false,
+        reachable: false,
+        authenticated: false,
+        latencyMs: null,
+        version: null,
+        providers: {},
+        lastSuccessAt: lastWorkerSuccessAt,
+        error: err?.message || 'AI Worker health check failed',
+      };
     }
+  }
+
+  static async health(): Promise<boolean> {
+    const detail = await this.healthDetailed();
+    return detail.healthy;
   }
 
   static async embed(inputs: string[], dimensions = 1536) {

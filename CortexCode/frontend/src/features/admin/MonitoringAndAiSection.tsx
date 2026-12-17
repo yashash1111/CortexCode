@@ -308,22 +308,78 @@ export function MonitoringAndAiSection({
       {/* Infrastructure Health Cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {[
-          { label: 'PostgreSQL (Neon)', status: data.health.database },
-          { label: 'Redis Queue', status: data.health.redis },
-          { label: 'AI Gateway / Worker', status: data.health.aiService },
+          {
+            label: 'PostgreSQL (Neon)',
+            status: data.health.database,
+            meta: 'Primary relational database',
+          },
+          {
+            label: 'Redis Queue',
+            status: data.health.redis,
+            meta: data.health.redisDetails
+              ? data.health.redisDetails.healthy
+                ? `Latency ${data.health.redisDetails.latencyMs ?? 0}ms · ${data.health.redisDetails.workersActive} workers · ${data.health.redisDetails.totals.waiting} waiting · ${data.health.redisDetails.totals.failed} failed`
+                : data.health.redisDetails.error || 'Redis connection unavailable'
+              : 'BullMQ queue status',
+          },
+          {
+            label: 'AI Gateway / Worker',
+            status: data.health.aiService,
+            meta: data.health.aiWorkerDetails
+              ? data.health.aiWorkerDetails.healthy
+                ? `v${data.health.aiWorkerDetails.version || '1.1.0'} · ${data.health.aiWorkerDetails.latencyMs ?? 0}ms · Auth verified`
+                : data.health.aiWorkerDetails.error || 'Python worker unreachable'
+              : 'FastAPI AI service',
+          },
         ].map((svc) => {
           const ok = svc.status === 'healthy';
           return (
-            <div key={svc.label} className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] flex items-center justify-between">
-              <div>
+            <div key={svc.label} className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] flex items-center justify-between gap-3">
+              <div className="min-w-0">
                 <div className="text-xs text-[var(--text-muted)]">{svc.label}</div>
                 <div className="text-base font-bold text-[var(--text-primary)] capitalize mt-0.5">{svc.status}</div>
+                <div className="text-[11px] text-[var(--text-muted)] truncate mt-1">{svc.meta}</div>
               </div>
-              {ok ? <CheckCircle2 className="w-6 h-6 text-emerald-500" /> : <XCircle className="w-6 h-6 text-rose-500" />}
+              {ok ? <CheckCircle2 className="w-6 h-6 text-emerald-500 shrink-0" /> : <XCircle className="w-6 h-6 text-rose-500 shrink-0" />}
             </div>
           );
         })}
       </div>
+
+      {/* Real-Time BullMQ Queue Breakdown (when Redis telemetry is available) */}
+      {data.health.redisDetails && data.health.redisDetails.queues.length > 0 && (
+        <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] space-y-3">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="text-xs font-semibold text-[var(--text-primary)]">
+              BullMQ Queues ({data.health.redisDetails.workersActive} active workers)
+            </div>
+            <div className="text-[11px] text-[var(--text-muted)]">
+              Last completed job:{' '}
+              {data.health.redisDetails.lastJobCompletedAt
+                ? new Date(data.health.redisDetails.lastJobCompletedAt).toLocaleString()
+                : 'None since boot'}
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            {data.health.redisDetails.queues.map((q) => (
+              <div
+                key={q.name}
+                className="p-3 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] text-xs space-y-1"
+              >
+                <div className="font-mono font-semibold text-[var(--text-primary)] truncate">{q.name}</div>
+                <div className="grid grid-cols-3 gap-1 text-[10px] text-[var(--text-muted)]">
+                  <span>Wait: {q.waiting}</span>
+                  <span>Active: {q.active}</span>
+                  <span>Done: {q.completed}</span>
+                  <span className={q.failed > 0 ? 'text-rose-500 font-semibold' : ''}>Fail: {q.failed}</span>
+                  <span>Delay: {q.delayed}</span>
+                  <span>Pause: {q.paused}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Configured Providers */}
       <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] flex items-center justify-between gap-4 flex-wrap">

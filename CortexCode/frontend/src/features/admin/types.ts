@@ -119,6 +119,40 @@ export interface OverviewMetrics {
     redis: string;
     aiService: string;
     providersConfigured: Record<string, boolean>;
+    redisDetails?: {
+      healthy: boolean;
+      latencyMs: number | null;
+      status: string;
+      workersActive: number;
+      lastJobCompletedAt: string | null;
+      error?: string;
+      totals: {
+        waiting: number;
+        active: number;
+        completed: number;
+        failed: number;
+        delayed: number;
+      };
+      queues: Array<{
+        name: string;
+        waiting: number;
+        active: number;
+        completed: number;
+        failed: number;
+        delayed: number;
+        paused: number;
+      }>;
+    };
+    aiWorkerDetails?: {
+      healthy: boolean;
+      reachable: boolean;
+      authenticated: boolean;
+      latencyMs: number | null;
+      version: string | null;
+      providers: Record<string, boolean>;
+      lastSuccessAt: string | null;
+      error?: string;
+    };
   };
 }
 
@@ -378,6 +412,40 @@ export interface MonitoringData {
     redis: string;
     aiService: string;
     providersConfigured: Record<string, boolean>;
+    redisDetails?: {
+      healthy: boolean;
+      latencyMs: number | null;
+      status: string;
+      workersActive: number;
+      lastJobCompletedAt: string | null;
+      error?: string;
+      totals: {
+        waiting: number;
+        active: number;
+        completed: number;
+        failed: number;
+        delayed: number;
+      };
+      queues: Array<{
+        name: string;
+        waiting: number;
+        active: number;
+        completed: number;
+        failed: number;
+        delayed: number;
+        paused: number;
+      }>;
+    };
+    aiWorkerDetails?: {
+      healthy: boolean;
+      reachable: boolean;
+      authenticated: boolean;
+      latencyMs: number | null;
+      version: string | null;
+      providers: Record<string, boolean>;
+      lastSuccessAt: string | null;
+      error?: string;
+    };
   };
   aiAnalytics?: MonitoringAiAnalytics;
   aiModelStats: Array<

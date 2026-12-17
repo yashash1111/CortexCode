@@ -2,37 +2,56 @@ import Redis from 'ioredis';
 
 const EXPLICIT_REDIS_URL = process.env.REDIS_URL?.trim();
 const REDIS_URL = EXPLICIT_REDIS_URL || 'redis://localhost:6379';
+const IS_TLS = REDIS_URL.startsWith('rediss://');
 
 export const connection = new Redis(REDIS_URL, {
   maxRetriesPerRequest: null,
   enableReadyCheck: true,
+  connectTimeout: 5000,
   lazyConnect: !EXPLICIT_REDIS_URL,
+  ...(IS_TLS ? { tls: { rejectUnauthorized: false } } : {}),
   retryStrategy(times) {
     if (!EXPLICIT_REDIS_URL && times > 2) {
       return null;
     }
-    if (times > 10) {
-      return 10000;
-    }
-    return Math.min(times * 250, 3000);
+    return Math.min(times * 500, 15_000);
   },
 });
 
 let lastErrorLog = 0;
 connection.on('error', (err) => {
   const now = Date.now();
-  if (now - lastErrorLog > 60000) {
+  if (now - lastErrorLog > 60_000) {
     console.warn('[Redis] Connection unavailable:', err.message || 'ECONNREFUSED');
     lastErrorLog = now;
   }
 });
 
-export async function checkRedisHealth(): Promise<boolean> {
+connection.on('ready', () => {
+  console.log('[Redis] Authenticated connection ready.');
+});
+
+export interface RedisHealthDetail {
+  healthy: boolean;
+  latencyMs: number | null;
+  status: string;
+  error?: string;
+}
+
+export async function checkRedisHealthDetailed(): Promise<RedisHealthDetail> {
   if (!EXPLICIT_REDIS_URL && connection.status !== 'ready') {
-    return false;
+    return {
+      healthy: false,
+      latencyMs: null,
+      status: connection.status,
+      error: 'REDIS_URL is not configured',
+    };
   }
+  const startedAt = Date.now();
   try {
-    if (connection.status === 'end') return false;
+    if (connection.status === 'end') {
+      return { healthy: false, latencyMs: null, status: 'end', error: 'Redis connection closed' };
+    }
     const pingPromise = (async () => {
       if (connection.status === 'wait') {
         await connection.connect();
@@ -40,11 +59,39 @@ export async function checkRedisHealth(): Promise<boolean> {
       const res = await connection.ping();
       return res === 'PONG';
     })();
-    return await Promise.race([
+
+    const ok = await Promise.race([
       pingPromise,
-      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 600)),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 2500)),
     ]);
+
+    return {
+      healthy: ok,
+      latencyMs: ok ? Date.now() - startedAt : null,
+      status: connection.status,
+      ...(ok ? {} : { error: 'Redis PING timed out or failed' }),
+    };
+  } catch (err: any) {
+    return {
+      healthy: false,
+      latencyMs: null,
+      status: connection.status,
+      error: err?.message || 'Redis connection error',
+    };
+  }
+}
+
+export async function checkRedisHealth(): Promise<boolean> {
+  const detail = await checkRedisHealthDetailed();
+  return detail.healthy;
+}
+
+export async function closeRedisConnection(): Promise<void> {
+  try {
+    if (connection.status !== 'end') {
+      await connection.quit();
+    }
   } catch {
-    return false;
+    connection.disconnect();
   }
 }

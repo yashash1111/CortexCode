@@ -1,7 +1,9 @@
+import time
 from fastapi import FastAPI, Depends, HTTPException, Security
 from fastapi.security import APIKeyHeader
 from app.core.config import settings
 
+STARTED_AT = time.time()
 app = FastAPI(title="CortexCode AI Service", version="1.1.0")
 
 api_key_header = APIKeyHeader(name="X-AI-Service-Token", auto_error=False)
@@ -25,6 +27,8 @@ def health_check():
     return {
         "status": "ok",
         "service": "ai-service",
+        "version": app.version,
+        "uptime_seconds": round(time.time() - STARTED_AT, 1),
         "providers": {
             "gemini": gemini_configured,
             "groq": groq_configured,

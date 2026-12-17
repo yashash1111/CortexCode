@@ -6,7 +6,9 @@ import { AdminOtpService } from '../services/adminOtp.service';
 import { GRANULAR_ADMIN_PERMISSIONS } from '../services/adminHierarchy';
 import { NotificationService } from '../../notifications/services/notification.service';
 import prisma from '../../../config/prisma';
-import { checkRedisHealth } from '../../../config/redis';
+import { checkRedisHealth, checkRedisHealthDetailed } from '../../../config/redis';
+import { getRedisQueueMetrics } from '../../../jobs/workers/workerManager';
+import { reportInfraHealthState } from '../services/infraHealthMonitor';
 import { AIClient } from '../../ai/services/ai.client';
 import { AIGateway } from '../../ai/services/aiGateway';
 
@@ -261,11 +263,18 @@ export class AdminControlController {
   static async getDiagnostics(req: Request, res: Response) {
     const requestId = (req as any).requestId || undefined;
     try {
-      const [dbOk, redisOk, aiServiceOk] = await Promise.all([
+      const [dbOk, redisDetail, queueMetrics, aiWorkerDetail] = await Promise.all([
         prisma.$queryRaw`SELECT 1`.then(() => true).catch(() => false),
-        checkRedisHealth(),
-        AIClient.health(),
+        checkRedisHealthDetailed(),
+        getRedisQueueMetrics(),
+        AIClient.healthDetailed(),
       ]);
+      reportInfraHealthState({
+        redisHealthy: redisDetail.healthy,
+        redisError: redisDetail.error,
+        aiWorkerHealthy: aiWorkerDetail.healthy,
+        aiWorkerError: aiWorkerDetail.error,
+      });
       const providers = AIGateway.getConfiguredProviders();
       return res.json({
         success: true,
@@ -276,9 +285,14 @@ export class AdminControlController {
           services: {
             api: 'healthy',
             database: dbOk ? 'healthy' : 'unhealthy',
-            redis: redisOk ? 'healthy' : 'unhealthy',
-            aiService: aiServiceOk ? 'healthy' : 'unreachable',
+            redis: redisDetail.healthy ? 'healthy' : 'unhealthy',
+            aiService: aiWorkerDetail.healthy ? 'healthy' : 'unreachable',
           },
+          redisDetails: {
+            ...redisDetail,
+            ...queueMetrics,
+          },
+          aiWorkerDetails: aiWorkerDetail,
           providersConfigured: providers,
         },
       });

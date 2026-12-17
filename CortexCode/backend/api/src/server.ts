@@ -1,9 +1,14 @@
 import 'dotenv/config';
 import http from 'http';
 import app from './app';
-import { checkRedisHealth } from './config/redis';
+import { closeRedisConnection } from './config/redis';
 import { validateAIConfigAtStartup } from './modules/ai/services/aiConfig';
 import { initSocketServer } from './modules/realtime/socket.service';
+import {
+  attachRedisWorkerLifecycle,
+  initBackgroundWorkers,
+  shutdownBackgroundWorkers,
+} from './jobs/workers/workerManager';
 
 const PORT = process.env.PORT || 3001;
 
@@ -11,18 +16,25 @@ validateAIConfigAtStartup();
 
 const httpServer = http.createServer(app);
 initSocketServer(httpServer);
+attachRedisWorkerLifecycle();
 
 httpServer.listen(Number(PORT), '0.0.0.0', async () => {
   console.log(`Server is running on port ${PORT} (HTTP + Socket.IO)`);
-  const redisReady = await checkRedisHealth();
-  if (redisReady) {
-    await Promise.all([
-      import('./jobs/workers/indexing.worker'),
-      import('./jobs/workers/pr_review.worker'),
-      import('./jobs/workers/doc_ingestion.worker'),
-    ]);
-    console.log('Background workers initialized');
-  } else {
-    console.warn('[Workers] Redis unavailable — skipping background queue workers (API server running normally).');
+  const started = await initBackgroundWorkers();
+  if (!started) {
+    console.warn('[Workers] Redis unavailable at boot — workers will auto-initialize when Redis connects.');
   }
 });
+
+async function gracefulShutdown(signal: string) {
+  console.log(`[Server] Received ${signal}. Closing workers, Redis, and HTTP server...`);
+  await shutdownBackgroundWorkers();
+  await closeRedisConnection();
+  httpServer.close(() => {
+    process.exit(0);
+  });
+  setTimeout(() => process.exit(0), 5000).unref();
+}
+
+process.on('SIGTERM', () => void gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => void gracefulShutdown('SIGINT'));

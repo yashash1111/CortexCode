@@ -1,6 +1,8 @@
 import { Prisma } from '@prisma/client';
 import prisma from '../../../config/prisma';
-import { checkRedisHealth } from '../../../config/redis';
+import { checkRedisHealth, checkRedisHealthDetailed } from '../../../config/redis';
+import { getRedisQueueMetrics } from '../../../jobs/workers/workerManager';
+import { reportInfraHealthState } from './infraHealthMonitor';
 import { AIClient } from '../../ai/services/ai.client';
 import { AIGateway } from '../../ai/services/aiGateway';
 import { buildPaymentReceiptPdf } from '../../billing/receiptPdf';
@@ -1261,11 +1263,12 @@ export class AdminDashboardService {
     const bounds = resolveDateBounds(range, params?.from, params?.to);
     const createdAtFilter = bounds.gte || bounds.lte ? { createdAt: bounds } : {};
 
-    const [dbOk, redisOk, aiServiceOk, providerEvents, failedAuthEvents, ingestionCounts, recentIngestionJobs, usageRows] =
+    const [dbOk, redisDetail, queueMetrics, aiWorkerDetail, providerEvents, failedAuthEvents, ingestionCounts, recentIngestionJobs, usageRows] =
       await Promise.all([
         prisma.$queryRaw`SELECT 1`.then(() => true).catch(() => false),
-        checkRedisHealth(),
-        AIClient.health(),
+        checkRedisHealthDetailed(),
+        getRedisQueueMetrics(),
+        AIClient.healthDetailed(),
         prisma.aIProviderHealthEvent.findMany({ orderBy: { createdAt: 'desc' }, take: 25 }),
         prisma.securityEvent.findMany({
           where: { type: { in: ['FAILED_LOGIN', 'LOGIN_FAILED', 'AUTH_FAILURE'] } },
@@ -1497,13 +1500,25 @@ export class AdminDashboardService {
       trendMap.set(bucketKey, tCur);
     }
 
+    reportInfraHealthState({
+      redisHealthy: redisDetail.healthy,
+      redisError: redisDetail.error,
+      aiWorkerHealthy: aiWorkerDetail.healthy,
+      aiWorkerError: aiWorkerDetail.error,
+    });
+
     return {
       range,
       health: {
         database: dbOk ? 'healthy' : 'unhealthy',
-        redis: redisOk ? 'healthy' : 'unhealthy',
-        aiService: aiServiceOk ? 'healthy' : 'unreachable',
+        redis: redisDetail.healthy ? 'healthy' : 'unhealthy',
+        aiService: aiWorkerDetail.healthy ? 'healthy' : 'unreachable',
         providersConfigured: AIGateway.getConfiguredProviders(),
+        redisDetails: {
+          ...redisDetail,
+          ...queueMetrics,
+        },
+        aiWorkerDetails: aiWorkerDetail,
       },
       aiAnalytics: {
         summary: {
