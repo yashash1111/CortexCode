@@ -2,6 +2,7 @@ import 'dotenv/config';
 import http from 'http';
 import app from './app';
 import { closeRedisConnection } from './config/redis';
+import prisma from './config/prisma';
 import { validateAIConfigAtStartup } from './modules/ai/services/aiConfig';
 import { initSocketServer } from './modules/realtime/socket.service';
 import {
@@ -21,6 +22,7 @@ attachRedisWorkerLifecycle();
 
 httpServer.listen(Number(PORT), '0.0.0.0', async () => {
   console.log(`Server is running on port ${PORT} (HTTP + Socket.IO)`);
+  void prisma.$queryRaw`SELECT 1`.catch(() => {});
   void refreshInfraHealthSnapshot().catch(() => {});
   const started = await initBackgroundWorkers();
   if (!started) {

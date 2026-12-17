@@ -4,7 +4,7 @@ import { hashPassword, verifyPassword } from '../../../shared/utils/password';
 import { generateAccessToken, generateRefreshToken, verifyRefreshToken } from '../../../shared/utils/jwt';
 import { isMainSuperAdminEmail } from '../../admin/services/adminHierarchy';
 import { disconnectUserSockets } from '../../realtime/socket.service';
-import { invalidateAuthSessionCache } from '../../../middleware/auth.middleware';
+import { invalidateAuthSessionCache, primeAuthSessionCache } from '../../../middleware/auth.middleware';
 
 function hashRefreshToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
@@ -69,6 +69,9 @@ export class AuthService {
     });
 
     const accessToken = generateAccessToken(user.id, createdSession.id);
+    if (isMainAdmin || user.role === 'USER') {
+      primeAuthSessionCache(user.id, createdSession.id, user);
+    }
 
     const { passwordHash, ...safeUser } = user;
     return { user: safeUser, accessToken, refreshToken };
@@ -131,6 +134,9 @@ export class AuthService {
     });
 
     const accessToken = generateAccessToken(user.id, createdSession.id);
+    if (isMainAdmin || user.role === 'USER') {
+      primeAuthSessionCache(user.id, createdSession.id, user);
+    }
 
     const { passwordHash, ...safeUser } = user;
     return { user: safeUser, accessToken, refreshToken };

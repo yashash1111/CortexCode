@@ -24,6 +24,49 @@ const authInFlight = new Map<string, Promise<CachedAuthEntry | null>>();
 const AUTH_CACHE_TTL_MS = 15_000;
 const MAX_AUTH_CACHE_ENTRIES = 500;
 
+export function primeAuthSessionCache(
+  userId: string,
+  sid: string | undefined,
+  user: {
+    id: string;
+    email: string;
+    name: string;
+    role: string;
+    emailVerified?: boolean;
+    accountStatus?: string;
+    adminRole?: {
+      level: string;
+      status: string;
+      sessionLockedAt: Date | null;
+      permissions: Array<{ permission: string }>;
+    } | null;
+  }
+): void {
+  if (!sid || !user.emailVerified || (user.accountStatus || 'active').toLowerCase() !== 'active') {
+    return;
+  }
+  const cacheKey = `${userId}:${sid}`;
+  const adminCtx = buildAdminContextFromUser({
+    id: user.id,
+    email: user.email,
+    name: user.name,
+    role: user.role,
+    emailVerified: Boolean(user.emailVerified),
+    accountStatus: user.accountStatus || 'active',
+    adminRole: user.adminRole ?? null,
+  });
+  if (authSessionCache.size >= MAX_AUTH_CACHE_ENTRIES) {
+    const oldest = authSessionCache.keys().next().value;
+    if (oldest) authSessionCache.delete(oldest);
+  }
+  authSessionCache.set(cacheKey, {
+    email: user.email,
+    name: user.name,
+    adminContext: adminCtx,
+    expiresAt: Date.now() + AUTH_CACHE_TTL_MS,
+  });
+}
+
 export function invalidateAuthSessionCache(userId?: string): void {
   if (!userId) return;
   for (const key of authSessionCache.keys()) {
