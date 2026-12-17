@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import prisma from '../../config/prisma';
 import { FREE_FEATURES, PRO_FEATURES, SUBSCRIPTION_PLANS, type PlanFeatures } from './plans';
+import { emitRealtimeEvent } from '../realtime/socket.service';
 
 export interface ResolvedEntitlement {
   tier: 'free' | 'pro';
@@ -69,6 +70,16 @@ export class EntitlementService {
           data: { status: 'expired' },
         }),
       ]);
+      emitRealtimeEvent({
+        eventId: `sub_expired_${userId}_${ent.activeUntil.getTime()}`,
+        type: 'subscription_updated',
+        action: 'expired',
+        entityType: 'subscription',
+        userId,
+        title: 'Subscription Expired',
+        summary: `Plan ${ent.planCode} expired and reverted to Free tier`,
+        data: { planCode: ent.planCode, status: 'expired' },
+      });
       return {
         tier: 'free',
         isPro: false,
@@ -100,13 +111,23 @@ export class EntitlementService {
     const existingActive = await tx.subscription.findFirst({
       where: { userId: params.userId, status: { in: ['active', 'cancelled'] }, expiresAt: { gt: new Date() } },
       orderBy: { expiresAt: 'desc' },
+      include: { plan: { select: { code: true, billingPeriodDays: true } } },
     });
+
+    const changeType: 'created' | 'renewed' | 'upgraded' | 'downgraded' = !existingActive
+      ? 'created'
+      : existingActive.plan?.code === params.planCode
+        ? 'renewed'
+        : params.billingPeriodDays > (existingActive.plan?.billingPeriodDays || 0)
+          ? 'upgraded'
+          : 'downgraded';
 
     const baseStart = existingActive ? existingActive.expiresAt : new Date();
     const expiresAt = new Date(baseStart.getTime() + params.billingPeriodDays * 24 * 60 * 60 * 1000);
 
+    let subscriptionId: string;
     if (existingActive) {
-      await tx.subscription.update({
+      const updatedSub = await tx.subscription.update({
         where: { id: existingActive.id },
         data: {
           planId: params.planId,
@@ -116,8 +137,9 @@ export class EntitlementService {
           lastPaymentId: params.paymentId,
         },
       });
+      subscriptionId = updatedSub.id;
     } else {
-      await tx.subscription.create({
+      const createdSub = await tx.subscription.create({
         data: {
           userId: params.userId,
           planId: params.planId,
@@ -128,6 +150,7 @@ export class EntitlementService {
           lastPaymentId: params.paymentId,
         },
       });
+      subscriptionId = createdSub.id;
     }
 
     await tx.userEntitlement.upsert({
@@ -149,7 +172,7 @@ export class EntitlementService {
       },
     });
 
-    return expiresAt;
+    return { expiresAt, changeType, subscriptionId };
   }
 
   static async revokeProEntitlement(

@@ -29,6 +29,9 @@ export interface RealtimeAdminEvent {
     | 'payment'
     | 'notification'
     | 'admin_audit';
+  action?: string;
+  entityType?: string;
+  entityId?: string;
   userId?: string;
   title?: string;
   summary?: string;

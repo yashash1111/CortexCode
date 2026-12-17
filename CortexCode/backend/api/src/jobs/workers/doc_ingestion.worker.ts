@@ -2,6 +2,7 @@ import { Worker, Job } from 'bullmq';
 import fs from 'fs/promises';
 import { connection } from '../../config/redis';
 import prisma from '../../config/prisma';
+import { emitRealtimeEvent } from '../../modules/realtime/socket.service';
 import { AIClient } from '../../modules/ai/services/ai.client';
 import { EmbeddingService } from '../../modules/ai/services/embeddingService';
 
@@ -158,6 +159,23 @@ export const docIngestionWorker = new Worker(
       });
       await job.updateProgress(100);
 
+      emitRealtimeEvent({
+        eventId: `doc_processed_${documentId}`,
+        type: 'file_upload',
+        action: 'document_processed',
+        entityType: 'document',
+        entityId: documentId,
+        userId,
+        title: 'Document Processed',
+        summary: `${doc.fileName} indexed (${chunks.length} chunks)`,
+        data: {
+          documentId,
+          workspaceId,
+          chunks: chunks.length,
+          status: 'INDEXED',
+        },
+      });
+
       return { documentId, chunks: chunks.length };
     } catch (error: any) {
       console.error('[DocIngestionWorker] Failed:', error.message);
@@ -178,6 +196,17 @@ export const docIngestionWorker = new Worker(
           where: { id: documentId },
           data: { status: 'FAILED' },
         }).catch(() => {});
+        emitRealtimeEvent({
+          eventId: `doc_failed_${documentId}_${job.attemptsMade}`,
+          type: 'file_upload',
+          action: 'document_failed',
+          entityType: 'document',
+          entityId: documentId,
+          userId,
+          title: 'Document Processing Failed',
+          summary: `Ingestion failed for document ${documentId}`,
+          data: { documentId, status: 'FAILED' },
+        });
       }
       throw error;
     }

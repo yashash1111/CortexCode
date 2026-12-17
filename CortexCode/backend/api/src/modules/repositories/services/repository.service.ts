@@ -1,5 +1,6 @@
 import prisma from '../../../config/prisma';
 import axios from 'axios';
+import { emitRealtimeEvent } from '../../realtime/socket.service';
 
 export class RepositoryService {
   static async importRepository(
@@ -45,7 +46,7 @@ export class RepositoryService {
       return existing;
     }
 
-    return prisma.repository.create({
+    const created = await prisma.repository.create({
       data: {
         userId,
         workspaceId: data.workspaceId || null,
@@ -62,6 +63,25 @@ export class RepositoryService {
         githubUrl: ghData.html_url || `https://github.com/${data.githubFullName}`,
       },
     });
+
+    emitRealtimeEvent({
+      eventId: `repo_connected_${created.id}`,
+      type: 'project_created',
+      action: 'repository_connected',
+      entityType: 'repository',
+      entityId: created.id,
+      userId,
+      title: 'Repository Connected',
+      summary: `${created.fullName} (${created.language || 'Unknown'})`,
+      data: {
+        repositoryId: created.id,
+        fullName: created.fullName,
+        language: created.language,
+        private: created.private,
+      },
+    });
+
+    return created;
   }
 
   static async listRepositories(userId: string) {
@@ -89,6 +109,20 @@ export class RepositoryService {
       throw new Error('Repository not found or access denied');
     }
     await prisma.repository.delete({ where: { id } });
+    emitRealtimeEvent({
+      eventId: `repo_disconnected_${repo.id}`,
+      type: 'project_created',
+      action: 'repository_disconnected',
+      entityType: 'repository',
+      entityId: repo.id,
+      userId,
+      title: 'Repository Disconnected',
+      summary: `${repo.fullName} removed`,
+      data: {
+        repositoryId: repo.id,
+        fullName: repo.fullName,
+      },
+    });
     return { message: 'Deleted successfully' };
   }
 }

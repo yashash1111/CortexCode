@@ -3,6 +3,7 @@ import path from 'path';
 import prisma from '../../../config/prisma';
 import { NotificationService } from '../../notifications/services/notification.service';
 import { buildTaskNotificationEmail } from '../../notifications/services/emailTemplates';
+import { emitRealtimeEvent } from '../../realtime/socket.service';
 import { extractResumeTextFromPdf } from './pdfExtractor';
 import { analyzeResumeWithAI } from './resumeAnalyzerService';
 import { findLiveMatchingJobs } from './liveJobMatcher';
@@ -117,6 +118,23 @@ export async function processResumeAnalysisPipeline(params: {
         progress: 100,
         stageDetail: 'Resume analysis and live job matching complete.',
         completedAt: new Date(),
+      },
+    });
+
+    emitRealtimeEvent({
+      eventId: `resume_completed_${analysisId}`,
+      type: 'activity',
+      action: 'resume_analysis_completed',
+      entityType: 'resume_analysis',
+      entityId: analysisId,
+      userId,
+      title: 'Resume Analysis Completed',
+      summary: `ATS ${analysis.atsScore ?? 'N/A'}% · Overall ${analysis.overallScore ?? 'N/A'}% · ${jobs.length} matched jobs`,
+      data: {
+        analysisId,
+        atsScore: analysis.atsScore ?? null,
+        overallScore: analysis.overallScore ?? null,
+        matchedJobs: jobs.length,
       },
     });
 

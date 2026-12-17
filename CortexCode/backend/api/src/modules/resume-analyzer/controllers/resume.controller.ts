@@ -72,8 +72,11 @@ export class ResumeController {
       emitRealtimeEvent({
         eventId: `resume_uploaded_${analysis.id}`,
         type: 'file_upload',
+        action: 'resume_analysis_started',
+        entityType: 'resume_analysis',
+        entityId: analysis.id,
         userId,
-        title: 'Resume Uploaded for Analysis',
+        title: 'Resume Analysis Started',
         summary: `${file.originalname} (${Math.round(file.size / 1024)} KB)`,
         data: { analysisId: analysis.id, fileName: file.originalname, processingMode: enqueueResult.mode },
       });

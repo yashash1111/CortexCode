@@ -6,6 +6,7 @@ import { EntitlementService } from './entitlement.service';
 import { NotificationService } from '../notifications/services/notification.service';
 import { buildBillingEmail } from '../notifications/services/emailTemplates';
 import { SUBSCRIPTION_PLANS } from './plans';
+import { emitRealtimeEvent } from '../realtime/socket.service';
 
 export function getRazorpayConfig() {
   const keyId = process.env.RAZORPAY_KEY_ID?.trim() || '';
@@ -224,6 +225,26 @@ export class RazorpayBillingService {
           failureReason: gatewayPayment.error_description || null,
         },
       });
+      if (isFailed) {
+        emitRealtimeEvent({
+          eventId: `payment_failed_${paymentRecord.id}`,
+          type: 'payment',
+          action: 'failed',
+          entityType: 'payment',
+          entityId: paymentRecord.id,
+          userId,
+          title: 'Payment Failed',
+          summary: `${paymentRecord.plan.name} payment failed (${paymentRecord.currency} ${(paymentRecord.amount / 100).toFixed(2)})`,
+          data: {
+            paymentId: paymentRecord.id,
+            orderId: paymentRecord.razorpayOrderId,
+            amountPaise: paymentRecord.amount,
+            currency: paymentRecord.currency,
+            planCode: paymentRecord.plan.code,
+            status: 'failed',
+          },
+        });
+      }
       const err = new Error(
         isFailed
           ? gatewayPayment.error_description || 'Payment failed at Razorpay gateway. Your subscription was not changed.'
@@ -247,7 +268,7 @@ export class RazorpayBillingService {
         },
       });
 
-      const expiresAt = await EntitlementService.activateProSubscription(tx, {
+      const activation = await EntitlementService.activateProSubscription(tx, {
         userId,
         planId: paymentRecord.plan.id,
         planCode: paymentRecord.plan.code,
@@ -255,7 +276,45 @@ export class RazorpayBillingService {
         paymentId: updatedPayment.id,
       });
 
-      return { updatedPayment, expiresAt };
+      return { updatedPayment, ...activation };
+    });
+
+    const amountDisplay = `${paymentRecord.currency} ${(result.updatedPayment.amount / 100).toFixed(2)}`;
+    emitRealtimeEvent({
+      eventId: `payment_verified_${result.updatedPayment.id}`,
+      type: 'payment',
+      action: 'verified',
+      entityType: 'payment',
+      entityId: result.updatedPayment.id,
+      userId,
+      title: 'Payment Verified & Captured',
+      summary: `${paymentRecord.plan.name} • ${amountDisplay}`,
+      data: {
+        paymentId: result.updatedPayment.id,
+        orderId: result.updatedPayment.razorpayOrderId,
+        amountPaise: result.updatedPayment.amount,
+        currency: result.updatedPayment.currency,
+        planCode: paymentRecord.plan.code,
+        method: result.updatedPayment.method || 'razorpay',
+        status: 'captured',
+      },
+    });
+    emitRealtimeEvent({
+      eventId: `sub_${result.changeType}_${result.updatedPayment.id}`,
+      type: 'subscription_updated',
+      action: result.changeType,
+      entityType: 'subscription',
+      entityId: result.subscriptionId,
+      userId,
+      title: `Subscription ${result.changeType.charAt(0).toUpperCase() + result.changeType.slice(1)}`,
+      summary: `${paymentRecord.plan.name} active until ${result.expiresAt.toISOString().slice(0, 10)}`,
+      data: {
+        subscriptionId: result.subscriptionId,
+        planCode: paymentRecord.plan.code,
+        changeType: result.changeType,
+        status: 'active',
+        expiresAt: result.expiresAt.toISOString(),
+      },
     });
 
     const [entitlement, subscription] = await Promise.all([
@@ -309,6 +368,13 @@ export class RazorpayBillingService {
       return { duplicate: true, eventId, eventType };
     }
 
+    let webhookSubOutcome: {
+      changeType: 'created' | 'renewed' | 'upgraded' | 'downgraded';
+      subscriptionId: string;
+      expiresAt: Date;
+    } | null = null;
+    let refundedPaymentInfo: { id: string; userId: string; amount: number; currency: string; orderId: string } | null = null;
+
     await prisma.$transaction(async (tx) => {
       await tx.paymentWebhookEvent.create({
         data: {
@@ -339,7 +405,7 @@ export class RazorpayBillingService {
                 capturedAt: new Date(),
               },
             });
-            await EntitlementService.activateProSubscription(tx, {
+            webhookSubOutcome = await EntitlementService.activateProSubscription(tx, {
               userId: paymentRecord.userId,
               planId: paymentRecord.plan.id,
               planCode: paymentRecord.plan.code,
@@ -371,6 +437,13 @@ export class RazorpayBillingService {
             data: { status: 'refunded' },
           });
           await EntitlementService.revokeProEntitlement(tx, paymentRecord.userId, 'refunded');
+          refundedPaymentInfo = {
+            id: paymentRecord.id,
+            userId: paymentRecord.userId,
+            amount: paymentRecord.amount,
+            currency: paymentRecord.currency,
+            orderId: paymentRecord.razorpayOrderId,
+          };
         }
       }
     });
@@ -382,6 +455,48 @@ export class RazorpayBillingService {
         include: { user: { select: { name: true } }, plan: { select: { name: true, code: true } } },
       });
       if (paymentRow) {
+        emitRealtimeEvent({
+          eventId: `payment_captured_${paymentRow.id}`,
+          type: 'payment',
+          action: 'captured',
+          entityType: 'payment',
+          entityId: paymentRow.id,
+          userId: paymentRow.userId,
+          title: 'Payment Captured',
+          summary: `${paymentRow.plan.name} • ${paymentRow.currency} ${(paymentRow.amount / 100).toFixed(2)}`,
+          data: {
+            paymentId: paymentRow.id,
+            orderId: paymentRow.razorpayOrderId,
+            amountPaise: paymentRow.amount,
+            currency: paymentRow.currency,
+            planCode: paymentRow.plan.code,
+            status: 'captured',
+          },
+        });
+        if (webhookSubOutcome) {
+          const outcome = webhookSubOutcome as {
+            changeType: 'created' | 'renewed' | 'upgraded' | 'downgraded';
+            subscriptionId: string;
+            expiresAt: Date;
+          };
+          emitRealtimeEvent({
+            eventId: `sub_${outcome.changeType}_${paymentRow.id}`,
+            type: 'subscription_updated',
+            action: outcome.changeType,
+            entityType: 'subscription',
+            entityId: outcome.subscriptionId,
+            userId: paymentRow.userId,
+            title: `Subscription ${outcome.changeType.charAt(0).toUpperCase() + outcome.changeType.slice(1)}`,
+            summary: `${paymentRow.plan.name} active until ${outcome.expiresAt.toISOString().slice(0, 10)}`,
+            data: {
+              subscriptionId: outcome.subscriptionId,
+              planCode: paymentRow.plan.code,
+              changeType: outcome.changeType,
+              status: 'active',
+              expiresAt: outcome.expiresAt.toISOString(),
+            },
+          });
+        }
         const amountStr = `₹${(paymentRow.amount / 100).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`;
         const invoiceNo = `CC-INV-${paymentRow.id.replace(/-/g, '').slice(0, 8).toUpperCase()}`;
         void NotificationService.notify({
@@ -410,9 +525,27 @@ export class RazorpayBillingService {
       const orderId = String(paymentEntity.order_id || '');
       const paymentRow = await prisma.payment.findUnique({
         where: { razorpayOrderId: orderId },
-        include: { user: { select: { name: true } }, plan: { select: { name: true } } },
+        include: { user: { select: { name: true } }, plan: { select: { name: true, code: true } } },
       });
       if (paymentRow) {
+        emitRealtimeEvent({
+          eventId: `payment_failed_${paymentRow.id}`,
+          type: 'payment',
+          action: 'failed',
+          entityType: 'payment',
+          entityId: paymentRow.id,
+          userId: paymentRow.userId,
+          title: 'Payment Failed',
+          summary: `${paymentRow.plan.name} payment failed (${paymentRow.currency} ${(paymentRow.amount / 100).toFixed(2)})`,
+          data: {
+            paymentId: paymentRow.id,
+            orderId: paymentRow.razorpayOrderId,
+            amountPaise: paymentRow.amount,
+            currency: paymentRow.currency,
+            planCode: paymentRow.plan.code,
+            status: 'failed',
+          },
+        });
         void NotificationService.notify({
           userId: paymentRow.userId,
           eventId: `billing_failed_${paymentRow.id}`,
@@ -434,6 +567,35 @@ export class RazorpayBillingService {
           }),
         }).catch(() => {});
       }
+    } else if (refundedPaymentInfo) {
+      const ref = refundedPaymentInfo as { id: string; userId: string; amount: number; currency: string; orderId: string };
+      emitRealtimeEvent({
+        eventId: `payment_refunded_${ref.id}`,
+        type: 'payment',
+        action: 'refunded',
+        entityType: 'payment',
+        entityId: ref.id,
+        userId: ref.userId,
+        title: 'Payment Refunded',
+        summary: `Refund processed (${ref.currency} ${(ref.amount / 100).toFixed(2)})`,
+        data: {
+          paymentId: ref.id,
+          orderId: ref.orderId,
+          amountPaise: ref.amount,
+          currency: ref.currency,
+          status: 'refunded',
+        },
+      });
+      emitRealtimeEvent({
+        eventId: `sub_refunded_${ref.id}`,
+        type: 'subscription_updated',
+        action: 'refunded',
+        entityType: 'subscription',
+        userId: ref.userId,
+        title: 'Subscription Revoked (Refunded)',
+        summary: 'Pro entitlement revoked following payment refund',
+        data: { paymentId: ref.id, status: 'refunded' },
+      });
     }
 
     return { duplicate: false, eventId, eventType };

@@ -11,6 +11,7 @@ import { DocRagService, formatCitationLabel } from '../services/docRagService';
 import { DocEvalService } from '../services/docEvalService';
 import { AIGateway, GatewayMessage } from '../../ai/services/aiGateway';
 import { ActivityService } from '../../profile/services/activity.service';
+import { emitRealtimeEvent } from '../../realtime/socket.service';
 
 const router = Router();
 router.use(authenticate);
@@ -90,6 +91,24 @@ router.post('/upload', upload.single('file') as any, async (req: Request, res: R
       documentId: document.id,
       fileName: file.originalname,
     }).catch(() => {});
+
+    emitRealtimeEvent({
+      eventId: `doc_uploaded_${document.id}`,
+      type: 'file_upload',
+      action: 'document_uploaded',
+      entityType: 'document',
+      entityId: document.id,
+      userId,
+      title: 'Document Uploaded',
+      summary: `${file.originalname} (${Math.round(file.size / 1024)} KB)`,
+      data: {
+        documentId: document.id,
+        workspaceId,
+        fileName: file.originalname,
+        mimeType: document.mimeType,
+        sizeBytes: file.size,
+      },
+    });
 
     return res.status(202).json({
       success: true,

@@ -5,6 +5,7 @@ import { EntitlementService } from './entitlement.service';
 import { SUBSCRIPTION_PLANS } from './plans';
 import { getRazorpayConfig, RazorpayBillingService } from './razorpay.service';
 import { buildPaymentReceiptPdf } from './receiptPdf';
+import { emitRealtimeEvent } from '../realtime/socket.service';
 
 const createOrderSchema = z.object({
   planCode: z.enum(['pro_monthly', 'pro_yearly']),
@@ -140,6 +141,22 @@ export class BillingController {
       const updated = await prisma.subscription.update({
         where: { id: activeSub.id },
         data: { autoRenew: false, cancelledAt: new Date(), status: 'cancelled' },
+      });
+
+      emitRealtimeEvent({
+        eventId: `sub_cancelled_${updated.id}`,
+        type: 'subscription_updated',
+        action: 'cancelled',
+        entityType: 'subscription',
+        entityId: updated.id,
+        userId,
+        title: 'Subscription Cancelled',
+        summary: `Subscription cancelled (access remains until ${updated.expiresAt.toISOString().slice(0, 10)})`,
+        data: {
+          subscriptionId: updated.id,
+          status: 'cancelled',
+          expiresAt: updated.expiresAt.toISOString(),
+        },
       });
 
       return res.json({

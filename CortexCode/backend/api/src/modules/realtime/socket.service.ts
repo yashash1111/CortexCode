@@ -18,12 +18,50 @@ export type RealtimeEventType =
 export interface RealtimeEventPayload {
   eventId: string;
   type: RealtimeEventType;
+  action?: string;
+  entityType?: string;
+  entityId?: string;
   userId?: string;
   title?: string;
   summary?: string;
   data?: Record<string, unknown>;
   createdAt: string;
 }
+
+const VALID_EVENT_TYPES = new Set<RealtimeEventType>([
+  'user_registered',
+  'user_login',
+  'activity',
+  'ai_usage',
+  'file_upload',
+  'project_created',
+  'subscription_updated',
+  'payment',
+  'notification',
+  'admin_audit',
+]);
+
+const SENSITIVE_KEY_PATTERN = /(password|secret|token|signature|apikey|api_key|cvv|cardnumber|card_number|prompt|authorization|cookie)/i;
+
+function sanitizeEventData(input?: Record<string, unknown>): Record<string, unknown> | undefined {
+  if (!input || typeof input !== 'object') return undefined;
+  const clean: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(input)) {
+    if (SENSITIVE_KEY_PATTERN.test(k)) continue;
+    if (v === undefined) continue;
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      clean[k] = sanitizeEventData(v as Record<string, unknown>);
+    } else if (typeof v === 'string') {
+      clean[k] = v.slice(0, 240);
+    } else {
+      clean[k] = v;
+    }
+  }
+  return clean;
+}
+
+const recentAdminEvents: RealtimeEventPayload[] = [];
+const MAX_RECENT_ADMIN_EVENTS = 100;
 
 const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'yashashyashash1@gmail.com').trim().toLowerCase();
 
@@ -220,6 +258,23 @@ export function initSocketServer(httpServer: http.Server): SocketIOServer {
       connectedAt: new Date().toISOString(),
     });
 
+    if (isAdmin) {
+      socket.on('admin:sync', (reqPayload?: { since?: string }) => {
+        try {
+          const sinceMs = reqPayload?.since ? new Date(reqPayload.since).getTime() : 0;
+          const missed = Number.isFinite(sinceMs) && sinceMs > 0
+            ? recentAdminEvents.filter((e) => new Date(e.createdAt).getTime() > sinceMs)
+            : recentAdminEvents.slice(-20);
+          socket.emit('admin:sync_result', {
+            events: missed,
+            syncedAt: new Date().toISOString(),
+          });
+        } catch {
+          /* ignore malformed sync payloads */
+        }
+      });
+    }
+
     socket.on('disconnect', () => {
       const sockets = activeSocketsByUser.get(userId);
       if (sockets) {
@@ -269,23 +324,39 @@ export function initSocketServer(httpServer: http.Server): SocketIOServer {
 export function emitRealtimeEvent(input: {
   eventId: string;
   type: RealtimeEventType;
+  action?: string;
+  entityType?: string;
+  entityId?: string;
   userId?: string;
   title?: string;
   summary?: string;
   data?: Record<string, unknown>;
-}) {
-  if (!ioInstance) return;
-  if (!rememberEventId(input.eventId)) return;
+}): boolean {
+  if (!input.eventId || !VALID_EVENT_TYPES.has(input.type)) {
+    console.warn('[SocketIO] Rejected invalid realtime event:', input?.type, input?.eventId);
+    return false;
+  }
+  if (!rememberEventId(input.eventId)) return false;
 
   const payload: RealtimeEventPayload = {
     eventId: input.eventId,
     type: input.type,
+    ...(input.action ? { action: input.action } : {}),
+    ...(input.entityType ? { entityType: input.entityType } : {}),
+    ...(input.entityId ? { entityId: input.entityId } : {}),
     userId: input.userId,
-    title: input.title,
-    summary: input.summary,
-    data: input.data,
+    title: input.title ? input.title.slice(0, 140) : undefined,
+    summary: input.summary ? input.summary.slice(0, 240) : undefined,
+    data: sanitizeEventData(input.data),
     createdAt: new Date().toISOString(),
   };
+
+  recentAdminEvents.push(payload);
+  if (recentAdminEvents.length > MAX_RECENT_ADMIN_EVENTS) {
+    recentAdminEvents.shift();
+  }
+
+  if (!ioInstance) return true;
 
   ioInstance.to('admin:realtime').emit('admin:event', payload);
   ioInstance.to('admin:realtime').emit(`admin:${input.type}`, payload);
@@ -293,4 +364,5 @@ export function emitRealtimeEvent(input: {
   if (input.userId) {
     ioInstance.to(`user:${input.userId}`).emit('user:event', payload);
   }
+  return true;
 }

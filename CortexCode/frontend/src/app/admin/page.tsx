@@ -256,28 +256,90 @@ function AdminControlCenterInner() {
   useEffect(() => {
     if (accessState !== 'authorized') return;
 
+    const EVENT_TABS_MAP: Record<RealtimeAdminEvent['type'], AdminTab[]> = {
+      payment: ['overview', 'billing', 'users'],
+      subscription_updated: ['overview', 'billing', 'users'],
+      ai_usage: ['overview', 'monitoring'],
+      file_upload: ['overview', 'monitoring'],
+      project_created: ['overview', 'monitoring'],
+      user_registered: ['overview', 'users', 'sessions'],
+      user_login: ['overview', 'users', 'sessions'],
+      activity: ['overview', 'sessions'],
+      notification: ['monitoring'],
+      admin_audit: ['overview', 'audit', 'admins'],
+    };
+
+    let lastEventAt = new Date().toISOString();
+    let hasConnectedOnce = false;
+    let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const scheduleSelectiveRefresh = (evtType?: RealtimeAdminEvent['type'], force = false) => {
+      if (!force && evtType) {
+        const affectedTabs = EVENT_TABS_MAP[evtType] || ['overview'];
+        if (!affectedTabs.includes(tab)) {
+          return;
+        }
+      }
+      if (refreshTimer) clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(() => {
+        refreshTimer = null;
+        void loadTabData();
+      }, 400);
+    };
+
     const unsubscribeStatus = subscribeRealtimeStatus(setRealtimeStatus);
     const socket = getRealtimeSocket();
+
     const handleAdminEvent = (evt: RealtimeAdminEvent) => {
-      if (isDuplicateRealtimeEvent(evt?.eventId)) return;
-      void loadTabData();
-      if (evt?.title) {
+      if (!evt?.eventId || isDuplicateRealtimeEvent(evt.eventId)) return;
+      if (evt.createdAt) lastEventAt = evt.createdAt;
+      scheduleSelectiveRefresh(evt.type);
+      if (evt.title) {
         toast.showInfo(evt.title, evt.summary);
       }
     };
 
+    const handleReconnected = (payload: { isAdmin?: boolean }) => {
+      if (!payload?.isAdmin) return;
+      if (hasConnectedOnce) {
+        // Recover missed events during disconnect and resync authoritative PostgreSQL state
+        socket?.emit('admin:sync', { since: lastEventAt });
+        scheduleSelectiveRefresh(undefined, true);
+      }
+      hasConnectedOnce = true;
+    };
+
+    const handleSyncResult = (payload: { events?: RealtimeAdminEvent[] }) => {
+      const missed = Array.isArray(payload?.events) ? payload.events : [];
+      let needsRefresh = false;
+      for (const evt of missed) {
+        if (!evt?.eventId || isDuplicateRealtimeEvent(evt.eventId)) continue;
+        if (evt.createdAt) lastEventAt = evt.createdAt;
+        const affectedTabs = EVENT_TABS_MAP[evt.type] || ['overview'];
+        if (affectedTabs.includes(tab)) needsRefresh = true;
+      }
+      if (needsRefresh) {
+        scheduleSelectiveRefresh(undefined, true);
+      }
+    };
+
     socket?.on('admin:event', handleAdminEvent);
+    socket?.on('realtime:connected', handleReconnected);
+    socket?.on('admin:sync_result', handleSyncResult);
 
     const timer = setInterval(() => {
       void loadTabData();
-    }, 30_000);
+    }, 60_000);
 
     return () => {
       unsubscribeStatus();
       socket?.off('admin:event', handleAdminEvent);
+      socket?.off('realtime:connected', handleReconnected);
+      socket?.off('admin:sync_result', handleSyncResult);
+      if (refreshTimer) clearTimeout(refreshTimer);
       clearInterval(timer);
     };
-  }, [accessState, loadTabData, toast]);
+  }, [accessState, tab, loadTabData, toast]);
 
   const handleRefresh = async () => {
     if (refreshing) return;

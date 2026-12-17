@@ -36,6 +36,9 @@ export class MockInterviewController {
       emitRealtimeEvent({
         eventId: `mi_created_${session.id}`,
         type: 'activity',
+        action: 'mock_interview_created',
+        entityType: 'mock_interview',
+        entityId: session.id,
         userId,
         title: 'Mock Interview Started',
         summary: `${session.role} (${session.interviewType})`,
@@ -270,6 +273,20 @@ export class MockInterviewController {
         sessionId: req.params.id,
         source: 'mock_interview_finish',
       }).catch(() => {});
+      emitRealtimeEvent({
+        eventId: `mi_completed_${req.params.id}`,
+        type: 'activity',
+        action: 'mock_interview_completed',
+        entityType: 'mock_interview',
+        entityId: req.params.id,
+        userId,
+        title: 'Mock Interview Completed',
+        summary: `Interview report generated (Score: ${result?.report?.overallScore ?? 'N/A'}%)`,
+        data: {
+          sessionId: req.params.id,
+          overallScore: result?.report?.overallScore ?? null,
+        },
+      });
       res.json({ success: true, data: result });
     } catch (err: any) {
       const status = typeof err?.status === 'number' ? err.status : 500;
