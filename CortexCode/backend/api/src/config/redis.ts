@@ -1,6 +1,18 @@
 import Redis from 'ioredis';
 
-const EXPLICIT_REDIS_URL = process.env.REDIS_URL?.trim();
+function normalizeRedisUrl(raw?: string): string | undefined {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return undefined;
+  const hasTlsFlag = /--tls\b/i.test(trimmed);
+  const match = trimmed.match(/rediss?:\/\/\S+/i);
+  let extracted = match ? match[0] : trimmed;
+  if ((hasTlsFlag || /upstash\.io/i.test(extracted)) && extracted.startsWith('redis://')) {
+    extracted = 'rediss://' + extracted.slice('redis://'.length);
+  }
+  return extracted;
+}
+
+const EXPLICIT_REDIS_URL = normalizeRedisUrl(process.env.REDIS_URL);
 const REDIS_URL = EXPLICIT_REDIS_URL || 'redis://localhost:6379';
 const IS_TLS = REDIS_URL.startsWith('rediss://');
 
