@@ -20,7 +20,8 @@ interface CachedAuthEntry {
 }
 
 const authSessionCache = new Map<string, CachedAuthEntry>();
-const AUTH_CACHE_TTL_MS = 5_000;
+const authInFlight = new Map<string, Promise<CachedAuthEntry | null>>();
+const AUTH_CACHE_TTL_MS = 15_000;
 const MAX_AUTH_CACHE_ENTRIES = 500;
 
 export function invalidateAuthSessionCache(userId?: string): void {
@@ -28,6 +29,11 @@ export function invalidateAuthSessionCache(userId?: string): void {
   for (const key of authSessionCache.keys()) {
     if (key === userId || key.startsWith(`${userId}:`)) {
       authSessionCache.delete(key);
+    }
+  }
+  for (const key of authInFlight.keys()) {
+    if (key === userId || key.startsWith(`${userId}:`)) {
+      authInFlight.delete(key);
     }
   }
 }
@@ -69,80 +75,92 @@ export const authenticate = async (req: Request, res: Response, next: NextFuncti
       return next();
     }
 
-    const now = new Date();
-    const user = await prisma.user.findUnique({
-      where: { id: payload.userId },
-      select: {
-        id: true,
-        email: true,
-        name: true,
-        role: true,
-        emailVerified: true,
-        accountStatus: true,
-        adminRole: {
+    let entryPromise = authInFlight.get(cacheKey);
+    if (!entryPromise) {
+      entryPromise = (async (): Promise<CachedAuthEntry | null> => {
+        const now = new Date();
+        const user = await prisma.user.findUnique({
+          where: { id: payload.userId },
           select: {
-            level: true,
-            status: true,
-            sessionLockedAt: true,
-            permissions: { select: { permission: true } },
-          },
-        },
-        ...(payload.sid
-          ? {
-              refreshTokens: {
-                where: {
-                  id: payload.sid,
-                  revokedAt: null,
-                  expiresAt: { gt: now },
-                },
-                select: { id: true },
-                take: 1,
+            id: true,
+            email: true,
+            name: true,
+            role: true,
+            emailVerified: true,
+            accountStatus: true,
+            adminRole: {
+              select: {
+                level: true,
+                status: true,
+                sessionLockedAt: true,
+                permissions: { select: { permission: true } },
               },
-            }
-          : {}),
-      },
-    });
+            },
+            ...(payload.sid
+              ? {
+                  refreshTokens: {
+                    where: {
+                      id: payload.sid,
+                      revokedAt: null,
+                      expiresAt: { gt: now },
+                    },
+                    select: { id: true },
+                    take: 1,
+                  },
+                }
+              : {}),
+          },
+        });
 
-    if (!user || (user.accountStatus || '').toLowerCase() !== 'active') {
+        if (!user || (user.accountStatus || '').toLowerCase() !== 'active') {
+          return null;
+        }
+
+        const requiresActiveSessionRecord =
+          isMainSuperAdminEmail(user.email) || user.role === 'SUPER_ADMIN' || Boolean(payload.sid);
+
+        if (requiresActiveSessionRecord) {
+          const matchedTokens = (user as { refreshTokens?: Array<{ id: string }> }).refreshTokens;
+          if (!payload.sid || !matchedTokens || matchedTokens.length === 0) {
+            return null;
+          }
+        }
+
+        const adminCtx = buildAdminContextFromUser(user);
+        const entry: CachedAuthEntry = {
+          email: user.email,
+          name: user.name,
+          adminContext: adminCtx,
+          expiresAt: Date.now() + AUTH_CACHE_TTL_MS,
+        };
+        if (authSessionCache.size >= MAX_AUTH_CACHE_ENTRIES) {
+          const oldest = authSessionCache.keys().next().value;
+          if (oldest) authSessionCache.delete(oldest);
+        }
+        authSessionCache.set(cacheKey, entry);
+        return entry;
+      })().finally(() => {
+        authInFlight.delete(cacheKey);
+      });
+      authInFlight.set(cacheKey, entryPromise);
+    }
+
+    const entry = await entryPromise;
+    if (!entry) {
       return res.status(401).json({
         success: false,
-        error: { message: 'Account is unavailable or suspended. Please log in again.' }
+        error: { message: 'Session has been revoked, suspended, or expired. Please log in again.' }
       });
     }
 
-    const requiresActiveSessionRecord =
-      isMainSuperAdminEmail(user.email) || user.role === 'SUPER_ADMIN' || Boolean(payload.sid);
-
-    if (requiresActiveSessionRecord) {
-      const matchedTokens = (user as { refreshTokens?: Array<{ id: string }> }).refreshTokens;
-      if (!payload.sid || !matchedTokens || matchedTokens.length === 0) {
-        return res.status(401).json({
-          success: false,
-          error: { message: 'Session has been revoked or expired. Please log in again.' }
-        });
-      }
-    }
-
-    const adminCtx = buildAdminContextFromUser(user);
-    if (authSessionCache.size >= MAX_AUTH_CACHE_ENTRIES) {
-      const oldest = authSessionCache.keys().next().value;
-      if (oldest) authSessionCache.delete(oldest);
-    }
-    authSessionCache.set(cacheKey, {
-      email: user.email,
-      name: user.name,
-      adminContext: adminCtx,
-      expiresAt: Date.now() + AUTH_CACHE_TTL_MS,
-    });
-
     req.user = {
       ...payload,
-      email: user.email,
-      name: user.name,
+      email: entry.email,
+      name: entry.name,
     };
 
-    if (adminCtx) {
-      req.adminContext = adminCtx;
+    if (entry.adminContext) {
+      req.adminContext = entry.adminContext;
     }
 
     req.authDurationMs = Date.now() - authStart;
