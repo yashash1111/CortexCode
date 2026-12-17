@@ -531,3 +531,111 @@ test('Crash recovery: stale SUBMITTING lease (>90s) is reclaimed, and existing A
     (EvaluationService as any).evaluateAssessmentSubmission = origEval;
   }
 });
+
+test('Fencing token prevents expired lease owner from finalizing or overwriting after another worker reclaims lease', async () => {
+  const sessId = `fence-sess-${Date.now()}`;
+  const userId = 'fence-user-1';
+  let dbStatus = 'ACTIVE';
+  let dbLeaseToken: string | null = null;
+  let dbSubmittedAt: Date | null = null;
+  let dbResult: any = null;
+  let evalNumber = 0;
+
+  const origFindSess = prisma.assessmentSession.findUnique;
+  const origUpdateMany = prisma.assessmentSession.updateMany;
+  const origFindRes = prisma.assessmentResult.findUnique;
+  const origTx = prisma.$transaction;
+  const origEval = EvaluationService.evaluateAssessmentSubmission;
+
+  try {
+    (prisma.assessmentSession as any).findUnique = async ({ where }: any) =>
+      where.id === sessId
+        ? { id: sessId, userId, assessmentId: 'asm-101', status: dbStatus, submittedAt: dbSubmittedAt, terminationReason: dbLeaseToken }
+        : null;
+
+    (prisma.assessmentSession as any).updateMany = async ({ where, data }: any) => {
+      if (where.id !== sessId || dbStatus !== where.status) return { count: 0 };
+      if (where.terminationReason !== undefined && dbLeaseToken !== where.terminationReason) return { count: 0 };
+      if (where.OR && dbSubmittedAt && dbSubmittedAt >= where.OR[0].submittedAt.lt) return { count: 0 };
+      dbStatus = data.status;
+      if (data.submittedAt !== undefined) dbSubmittedAt = data.submittedAt;
+      if (data.terminationReason !== undefined) dbLeaseToken = data.terminationReason;
+      return { count: 1 };
+    };
+
+    (prisma.assessmentResult as any).findUnique = async ({ where }: any) =>
+      where.sessionId === sessId ? dbResult : null;
+
+    (prisma as any).$transaction = async (fn: any) => {
+      const tx = {
+        assessmentSession: {
+          updateMany: async ({ where, data }: any) => {
+            if (where.id !== sessId || dbStatus !== where.status) return { count: 0 };
+            if (where.terminationReason !== undefined && dbLeaseToken !== where.terminationReason) return { count: 0 };
+            dbStatus = data.status;
+            if (data.submittedAt !== undefined) dbSubmittedAt = data.submittedAt;
+            if (data.terminationReason !== undefined) dbLeaseToken = data.terminationReason;
+            return { count: 1 };
+          },
+        },
+        assessmentResult: {
+          upsert: async ({ create }: any) => {
+            dbResult = create;
+            return create;
+          },
+        },
+      };
+      return fn(tx);
+    };
+
+    (EvaluationService as any).evaluateAssessmentSubmission = async () => {
+      evalNumber += 1;
+      const myRun = evalNumber;
+      if (myRun === 1) {
+        // Worker 1 stalls; simulate lease expiry and Worker 2 reclaiming
+        dbSubmittedAt = new Date(Date.now() - 120_000);
+        const r2 = createMockRes();
+        await AssessmentController.submitAssessment({ user: { userId }, params: { sessionId: sessId }, body: {} } as any, r2);
+        assert.equal(r2.statusCode, 200);
+      }
+      return {
+        overallScore: myRun === 1 ? 10 : 95, // Worker 1 stale score 10 must NOT overwrite Worker 2 score 95
+        totalMarks: 100,
+        obtainedMarks: myRun === 1 ? 10 : 95,
+        mcqScore: myRun === 1 ? 10 : 95,
+        codingScore: 0,
+        subjectiveScore: 0,
+        comprehensionScore: 0,
+        sectionScores: {},
+        questionScores: {},
+        subjectBreakdown: {},
+        codingResults: [],
+        subjectiveEvaluations: [],
+        comprehensionEvaluations: [],
+        topicAnalysis: [],
+        knowledgeGaps: { strong: [], developing: [], needsImprovement: [] },
+        recommendations: [],
+        learningPath: {},
+        integritySummary: {},
+        strengths: [],
+        weaknesses: [],
+        aiReport: `run-${myRun}`,
+        evaluationStatus: 'COMPLETED',
+        evaluatorVersion: 'test',
+        auditTrail: [],
+      };
+    };
+
+    const r1 = createMockRes();
+    await AssessmentController.submitAssessment({ user: { userId }, params: { sessionId: sessId }, body: {} } as any, r1);
+    assert.equal(r1.statusCode, 409);
+    assert.equal(dbStatus, 'SUBMITTED');
+    assert.equal(dbResult.overallScore, 95);
+  } finally {
+    (prisma.assessmentSession as any).findUnique = origFindSess;
+    (prisma.assessmentSession as any).updateMany = origUpdateMany;
+    (prisma.assessmentResult as any).findUnique = origFindRes;
+    (prisma as any).$transaction = origTx;
+    (EvaluationService as any).evaluateAssessmentSubmission = origEval;
+  }
+});

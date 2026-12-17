@@ -4,6 +4,7 @@ import { authenticate } from '../../middleware/auth.middleware';
 import {
   requireAdminContext,
   requireUnlockedAdminSession,
+  requireAdminPermission,
 } from '../admin/services/adminHierarchy';
 import { SupportController } from './support.controller';
 import {
@@ -61,10 +62,10 @@ router.get('/tickets/:ticketId', authenticate, SupportController.getUserTicket);
 router.post('/tickets/:ticketId/messages', authenticate, handleSupportUpload, SupportController.addUserMessage);
 router.patch('/tickets/:ticketId/status', authenticate, SupportController.updateUserStatus);
 
-// Dedicated Admin Support Routes (strictly require AdminContext + Unlocked Session)
-router.get('/admin/tickets', authenticate, requireAdminContext, requireUnlockedAdminSession, SupportController.listAdminTickets);
-router.get('/admin/tickets/:ticketId', authenticate, requireAdminContext, requireUnlockedAdminSession, SupportController.getAdminTicket);
-router.post('/admin/tickets/:ticketId/replies', authenticate, requireAdminContext, requireUnlockedAdminSession, handleSupportUpload, SupportController.addAdminReply);
-router.patch('/admin/tickets/:ticketId', authenticate, requireAdminContext, requireUnlockedAdminSession, SupportController.updateAdminTicket);
+// Dedicated Admin Support Routes (strictly require AdminContext + Unlocked Session + Granular Permission)
+router.get('/admin/tickets', authenticate, requireAdminContext, requireUnlockedAdminSession, requireAdminPermission('users.read'), SupportController.listAdminTickets);
+router.get('/admin/tickets/:ticketId', authenticate, requireAdminContext, requireUnlockedAdminSession, requireAdminPermission('users.read'), SupportController.getAdminTicket);
+router.post('/admin/tickets/:ticketId/replies', authenticate, requireAdminContext, requireUnlockedAdminSession, requireAdminPermission('users.manage'), handleSupportUpload, SupportController.addAdminReply);
+router.patch('/admin/tickets/:ticketId', authenticate, requireAdminContext, requireUnlockedAdminSession, requireAdminPermission('users.manage'), SupportController.updateAdminTicket);
 
 export default router;

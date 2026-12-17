@@ -3,6 +3,7 @@ import { z } from 'zod';
 import prisma from '../../../config/prisma';
 import { authenticate } from '../../../middleware/auth.middleware';
 import { requireAdmin } from '../../../middleware/rbac.middleware';
+import { requireAdminPermission } from '../services/adminHierarchy';
 import {
   ALL_CENTRAL_PROVIDER_IDS,
   CENTRAL_PROVIDERS,
@@ -29,7 +30,7 @@ const updateProviderSchema = z.object({
 });
 
 // GET /api/admin/ai-providers
-router.get('/', async (_req: Request, res: Response) => {
+router.get('/', requireAdminPermission('monitoring.read'), async (_req: Request, res: Response) => {
   try {
     const [providers, recentEvents, usageAgg, usageByProvider] = await Promise.all([
       ProviderHealthManager.getEffectiveConfigs(),
@@ -77,7 +78,7 @@ router.get('/', async (_req: Request, res: Response) => {
 });
 
 // PATCH /api/admin/ai-providers/:provider
-router.patch('/:provider', async (req: Request, res: Response) => {
+router.patch('/:provider', requireAdminPermission('settings.manage'), async (req: Request, res: Response) => {
   const providerId = req.params.provider as CentralAIProviderName;
   if (!ALL_CENTRAL_PROVIDER_IDS.includes(providerId)) {
     return res.status(400).json({ success: false, error: { message: 'Invalid AI provider' } });
@@ -128,7 +129,7 @@ router.patch('/:provider', async (req: Request, res: Response) => {
 });
 
 // POST /api/admin/ai-providers/:provider/test
-router.post('/:provider/test', async (req: Request, res: Response) => {
+router.post('/:provider/test', requireAdminPermission('settings.manage'), async (req: Request, res: Response) => {
   const providerId = req.params.provider as CentralAIProviderName;
   if (!ALL_CENTRAL_PROVIDER_IDS.includes(providerId)) {
     return res.status(400).json({ success: false, error: { message: 'Invalid AI provider' } });
