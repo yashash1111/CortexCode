@@ -18,6 +18,7 @@ const inMemoryAssessments = new Map<string, any>();
 const inMemorySessions = new Map<string, any>();
 const inMemoryAnswers = new Map<string, Map<string, any>>();
 const inMemoryResults = new Map<string, any>();
+const SUBMISSION_LEASE_MS = 90_000;
 const inMemoryQuestionBank = new Map<string, GeneratedQuestion>();
 const inFlightSubmissions = new Map<string, Promise<any>>();
 const codeRunRateLimits = new Map<string, { count: number; resetAt: number }>();
@@ -729,6 +730,7 @@ export class AssessmentController {
       assessment.status = 'PUBLISHED';
       assessment.updatedAt = new Date().toISOString();
       inMemoryAssessments.set(id, assessment);
+      await prisma.assessment.updateMany({ where: { id }, data: { status: 'PUBLISHED' } }).catch(() => {});
 
       return res.status(200).json({
         success: true,
@@ -756,6 +758,7 @@ export class AssessmentController {
       assessment.status = 'ARCHIVED';
       assessment.updatedAt = new Date().toISOString();
       inMemoryAssessments.set(id, assessment);
+      await prisma.assessment.updateMany({ where: { id }, data: { status: 'ARCHIVED' } }).catch(() => {});
       return res.status(200).json({ success: true, message: 'Assessment archived successfully.' });
     } catch {
       return res.status(500).json({ success: false, error: { message: 'Failed to archive assessment.' } });
@@ -845,7 +848,16 @@ export class AssessmentController {
     try {
       const { id } = req.params;
       const userId = req.user!.userId;
-      let assessment = inMemoryAssessments.get(id) || SEED_ASSESSMENTS.find(a => a.id === id) || SEED_ASSESSMENTS[0];
+      let assessment = inMemoryAssessments.get(id);
+      if (!assessment) {
+        const dbAsm = await prisma.assessment.findUnique({ where: { id }, include: { questions: true } }).catch(() => null);
+        if (dbAsm) {
+          assessment = dbAsm;
+          inMemoryAssessments.set(id, assessment);
+        } else {
+          assessment = SEED_ASSESSMENTS.find(a => a.id === id) || SEED_ASSESSMENTS[0];
+        }
+      }
 
       if (assessment.status === 'DRAFT' || assessment.status === 'ARCHIVED') {
         return res.status(403).json({
@@ -857,10 +869,17 @@ export class AssessmentController {
       const sessionId = `sess-${id}-${userId}`;
       const now = new Date();
       let session = inMemorySessions.get(sessionId);
+      if (!session) {
+        const dbSess = await prisma.assessmentSession.findUnique({ where: { id: sessionId } }).catch(() => null);
+        if (dbSess) {
+          session = dbSess;
+          inMemorySessions.set(sessionId, session);
+        }
+      }
 
       if (session) {
-        const expiry = new Date(session.expiresAt);
-        if (now >= expiry && session.status === 'ACTIVE') {
+        const expiry = session.expiresAt ? new Date(session.expiresAt) : null;
+        if (expiry && now >= expiry && session.status === 'ACTIVE') {
           session.status = 'EXPIRED';
         }
       } else {
@@ -882,6 +901,22 @@ export class AssessmentController {
           updatedAt: now.toISOString()
         };
         inMemorySessions.set(sessionId, session);
+
+        // Persist session in PostgreSQL when assessment exists in DB (enables distributed atomic locks & ProctorEvent FK)
+        await prisma.assessmentSession.upsert({
+          where: { id: sessionId },
+          create: {
+            id: sessionId,
+            userId,
+            assessmentId: assessment.id,
+            status: 'ACTIVE',
+            startedAt: now,
+            expiresAt,
+            currentQuestionIndex: 0,
+            currentSectionId: session.currentSectionId,
+          },
+          update: {},
+        }).catch(() => {});
       }
 
       const existingAnswers: Record<string, any> = {};
@@ -918,7 +953,14 @@ export class AssessmentController {
   static async getSession(req: Request, res: Response) {
     try {
       const { sessionId } = req.params;
-      const session = inMemorySessions.get(sessionId);
+      let session = inMemorySessions.get(sessionId);
+      if (!session) {
+        const dbSess = await prisma.assessmentSession.findUnique({ where: { id: sessionId } }).catch(() => null);
+        if (dbSess) {
+          session = dbSess;
+          inMemorySessions.set(sessionId, session);
+        }
+      }
 
       if (!session) {
         return res.status(404).json({ success: false, error: { message: 'Active session not found.' } });
@@ -989,7 +1031,14 @@ export class AssessmentController {
         return res.status(400).json({ success: false, error: { message: 'questionId is required.' } });
       }
 
-      const session = inMemorySessions.get(sessionId);
+      let session = inMemorySessions.get(sessionId);
+      if (!session) {
+        const dbSess = await prisma.assessmentSession.findUnique({ where: { id: sessionId } }).catch(() => null);
+        if (dbSess) {
+          session = dbSess;
+          inMemorySessions.set(sessionId, session);
+        }
+      }
       if (session) {
         if (!(await isSessionOwnerOrAdmin(session, req))) {
           return res.status(403).json({ success: false, error: { message: 'Access denied to this assessment session.' } });
@@ -1023,7 +1072,7 @@ export class AssessmentController {
         isMarkedForReview,
       });
 
-      inMemoryAnswers.get(sessionId)!.set(questionId, {
+      const savedAnswer = {
         questionId,
         selectedOption: clean.selectedOption !== undefined ? clean.selectedOption : prev.selectedOption,
         selectedOptions: clean.selectedOptions !== undefined ? clean.selectedOptions : prev.selectedOptions,
@@ -1032,7 +1081,30 @@ export class AssessmentController {
         codeLanguage: clean.codeLanguage !== undefined ? clean.codeLanguage : prev.codeLanguage,
         isMarkedForReview: clean.isMarkedForReview !== undefined ? clean.isMarkedForReview : prev.isMarkedForReview,
         savedAt: new Date().toISOString()
-      });
+      };
+      inMemoryAnswers.get(sessionId)!.set(questionId, savedAnswer);
+
+      await prisma.assessmentAnswer.upsert({
+        where: { sessionId_questionId: { sessionId, questionId } },
+        create: {
+          sessionId,
+          questionId,
+          selectedOption: savedAnswer.selectedOption ?? null,
+          selectedOptions: savedAnswer.selectedOptions ?? undefined,
+          subjectiveAnswer: savedAnswer.subjectiveAnswer ?? null,
+          codeAnswer: savedAnswer.codeAnswer ?? null,
+          codeLanguage: savedAnswer.codeLanguage ?? null,
+          isMarkedForReview: !!savedAnswer.isMarkedForReview,
+        },
+        update: {
+          selectedOption: savedAnswer.selectedOption ?? null,
+          selectedOptions: savedAnswer.selectedOptions ?? undefined,
+          subjectiveAnswer: savedAnswer.subjectiveAnswer ?? null,
+          codeAnswer: savedAnswer.codeAnswer ?? null,
+          codeLanguage: savedAnswer.codeLanguage ?? null,
+          isMarkedForReview: !!savedAnswer.isMarkedForReview,
+        },
+      }).catch(() => {});
 
       return res.status(200).json({ success: true, message: 'Answer auto-saved.' });
     } catch {
@@ -1180,13 +1252,19 @@ export class AssessmentController {
       // Distributed DB-backed atomic claim when session exists in PostgreSQL
       let claimedInDb = false;
       if (dbSession) {
+        const leaseTimestamp = new Date();
         const claimed = await prisma.assessmentSession.updateMany({
           where: { id: sessionId, status: 'ACTIVE' },
-          data: { status: 'SUBMITTING' }
+          data: { status: 'SUBMITTING', submittedAt: leaseTimestamp }
         });
         if (claimed.count === 0) {
           const existingDbResult = await prisma.assessmentResult.findUnique({ where: { sessionId } }).catch(() => null);
           if (existingDbResult) {
+            // Heal session state if previous process crashed right after persisting AssessmentResult
+            await prisma.assessmentSession.updateMany({
+              where: { id: sessionId, status: 'SUBMITTING' },
+              data: { status: 'SUBMITTED' }
+            }).catch(() => {});
             inMemoryResults.set(sessionId, existingDbResult);
             return res.status(200).json({
               success: true,
@@ -1194,10 +1272,23 @@ export class AssessmentController {
               data: { result: existingDbResult }
             });
           }
-          return res.status(409).json({
-            success: false,
-            error: { message: 'Assessment submission is already in progress.' }
+
+          // Bounded lease crash recovery: reclaim stale SUBMITTING lease older than SUBMISSION_LEASE_MS
+          const staleCutoff = new Date(Date.now() - SUBMISSION_LEASE_MS);
+          const reclaimed = await prisma.assessmentSession.updateMany({
+            where: {
+              id: sessionId,
+              status: 'SUBMITTING',
+              OR: [{ submittedAt: { lt: staleCutoff } }, { submittedAt: null }],
+            },
+            data: { status: 'SUBMITTING', submittedAt: leaseTimestamp }
           });
+          if (reclaimed.count === 0) {
+            return res.status(409).json({
+              success: false,
+              error: { message: 'Assessment submission is already in progress.' }
+            });
+          }
         }
         claimedInDb = true;
       } else {
@@ -1455,7 +1546,14 @@ export class AssessmentController {
   static async getEvaluationStatus(req: Request, res: Response) {
     try {
       const { sessionId } = req.params;
-      const session = inMemorySessions.get(sessionId);
+      let session = inMemorySessions.get(sessionId);
+      if (!session) {
+        const dbSess = await prisma.assessmentSession.findUnique({ where: { id: sessionId } }).catch(() => null);
+        if (dbSess) {
+          session = dbSess;
+          inMemorySessions.set(sessionId, session);
+        }
+      }
       if (session && !(await isSessionOwnerOrAdmin(session, req))) {
         return res.status(403).json({ success: false, error: { message: 'Access denied to this assessment session.' } });
       }

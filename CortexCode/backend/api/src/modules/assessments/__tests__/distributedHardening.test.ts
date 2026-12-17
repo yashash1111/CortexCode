@@ -37,11 +37,10 @@ test('Distributed submission: DB atomic claim (ACTIVE -> SUBMITTING) prevents si
       where.id === sessId ? { id: sessId, userId, assessmentId: 'asm-101', status: dbStatus } : null;
 
     (prisma.assessmentSession as any).updateMany = async ({ where, data }: any) => {
-      if (where.id === sessId && dbStatus === where.status) {
-        dbStatus = data.status;
-        return { count: 1 };
-      }
-      return { count: 0 };
+      if (where.id !== sessId || dbStatus !== where.status) return { count: 0 };
+      if (where.OR) return { count: 0 }; // lease is fresh, not stale
+      dbStatus = data.status;
+      return { count: 1 };
     };
 
     (prisma.assessmentResult as any).findUnique = async ({ where }: any) =>
@@ -140,11 +139,10 @@ test('Failed evaluation or DB transaction rollback resets SUBMITTING -> ACTIVE f
     (prisma.assessmentSession as any).findUnique = async ({ where }: any) =>
       where.id === sessId ? { id: sessId, userId, assessmentId: 'asm-101', status: dbStatus } : null;
     (prisma.assessmentSession as any).updateMany = async ({ where, data }: any) => {
-      if (where.id === sessId && dbStatus === where.status) {
-        dbStatus = data.status;
-        return { count: 1 };
-      }
-      return { count: 0 };
+      if (where.id !== sessId || dbStatus !== where.status) return { count: 0 };
+      if (where.OR) return { count: 0 }; // lease is fresh, not stale
+      dbStatus = data.status;
+      return { count: 1 };
     };
     (EvaluationService as any).evaluateAssessmentSubmission = async () => ({
       overallScore: 50,
@@ -305,4 +303,231 @@ test('Proctoring rejects forged sessionId (404), deduplicates rapid repeat event
     }
   }
   assert.equal(hit429, true);
+});
+
+test('Admin permission matrix: locked secondary admin denied, analytics.read != sessions.manage, sessions.manage != analytics.read', async () => {
+  const origUserFind = prisma.user.findUnique;
+  try {
+    (prisma.user as any).findUnique = async ({ where }: any) => {
+      if (where.id === 'sec-locked') {
+        return {
+          id: 'sec-locked',
+          email: 'locked@example.com',
+          name: 'Locked Admin',
+          role: 'ADMIN',
+          emailVerified: true,
+          accountStatus: 'active',
+          adminRole: {
+            level: 'SECONDARY_ADMIN',
+            status: 'active',
+            sessionLockedAt: new Date(),
+            permissions: [{ permission: 'analytics.read' }, { permission: 'sessions.manage' }],
+          },
+        };
+      }
+      if (where.id === 'sec-analytics-only') {
+        return {
+          id: 'sec-analytics-only',
+          email: 'analytics@example.com',
+          name: 'Analytics Admin',
+          role: 'ADMIN',
+          emailVerified: true,
+          accountStatus: 'active',
+          adminRole: {
+            level: 'SECONDARY_ADMIN',
+            status: 'active',
+            sessionLockedAt: null,
+            permissions: [{ permission: 'analytics.read' }],
+          },
+        };
+      }
+      if (where.id === 'sec-sessions-only') {
+        return {
+          id: 'sec-sessions-only',
+          email: 'sessions@example.com',
+          name: 'Sessions Admin',
+          role: 'ADMIN',
+          emailVerified: true,
+          accountStatus: 'active',
+          adminRole: {
+            level: 'SECONDARY_ADMIN',
+            status: 'active',
+            sessionLockedAt: null,
+            permissions: [{ permission: 'sessions.manage' }],
+          },
+        };
+      }
+      return null;
+    };
+
+    // 1. Locked secondary admin is denied everywhere -> 403
+    const lockedAnalytics = createMockRes();
+    await AssessmentController.getAssessmentAnalytics(
+      { user: { userId: 'sec-locked' }, params: { id: 'asm-101' } } as any,
+      lockedAnalytics
+    );
+    assert.equal(lockedAnalytics.statusCode, 403);
+
+    const lockedUpdate = createMockRes();
+    await AssessmentController.update(
+      { user: { userId: 'sec-locked' }, params: { id: 'asm-101' }, body: { title: 'X' } } as any,
+      lockedUpdate
+    );
+    assert.equal(lockedUpdate.statusCode, 403);
+
+    // 2. analytics.read ONLY -> 200 on analytics, 403 on publish/update
+    const anaAllowed = createMockRes();
+    await AssessmentController.getAssessmentAnalytics(
+      { user: { userId: 'sec-analytics-only' }, params: { id: 'asm-101' } } as any,
+      anaAllowed
+    );
+    assert.equal(anaAllowed.statusCode, 200);
+
+    const anaDeniedPublish = createMockRes();
+    await AssessmentController.publish(
+      { user: { userId: 'sec-analytics-only' }, params: { id: 'asm-101' } } as any,
+      anaDeniedPublish
+    );
+    assert.equal(anaDeniedPublish.statusCode, 403);
+
+    // 3. sessions.manage ONLY -> 403 on analytics/export
+    const sessDeniedAnalytics = createMockRes();
+    await AssessmentController.getAssessmentAnalytics(
+      { user: { userId: 'sec-sessions-only' }, params: { id: 'asm-101' } } as any,
+      sessDeniedAnalytics
+    );
+    assert.equal(sessDeniedAnalytics.statusCode, 403);
+
+    const sessDeniedExport = createMockRes();
+    await AssessmentController.exportResults(
+      { user: { userId: 'sec-sessions-only' }, params: { id: 'asm-101' }, query: {} } as any,
+      sessDeniedExport
+    );
+    assert.equal(sessDeniedExport.statusCode, 403);
+  } finally {
+    (prisma.user as any).findUnique = origUserFind;
+  }
+});
+
+test('Crash recovery: stale SUBMITTING lease (>90s) is reclaimed, and existing AssessmentResult heals SUBMITTING -> SUBMITTED without re-eval', async () => {
+  const sessId = `crash-sess-${Date.now()}`;
+  const userId = 'crash-user-1';
+  let dbStatus = 'SUBMITTING';
+  let dbSubmittedAt: Date | null = new Date(Date.now() - 120_000); // 120s ago (stale)
+  let dbResult: any = null;
+  let evalCount = 0;
+
+  const origFindSess = prisma.assessmentSession.findUnique;
+  const origUpdateMany = prisma.assessmentSession.updateMany;
+  const origFindRes = prisma.assessmentResult.findUnique;
+  const origTx = prisma.$transaction;
+  const origEval = EvaluationService.evaluateAssessmentSubmission;
+
+  try {
+    (prisma.assessmentSession as any).findUnique = async ({ where }: any) =>
+      where.id === sessId
+        ? { id: sessId, userId, assessmentId: 'asm-101', status: dbStatus, submittedAt: dbSubmittedAt }
+        : null;
+
+    (prisma.assessmentSession as any).updateMany = async ({ where, data }: any) => {
+      if (where.id !== sessId || dbStatus !== where.status) return { count: 0 };
+      if (where.OR && dbSubmittedAt && dbSubmittedAt >= where.OR[0].submittedAt.lt) {
+        return { count: 0 };
+      }
+      dbStatus = data.status;
+      if (data.submittedAt) dbSubmittedAt = data.submittedAt;
+      return { count: 1 };
+    };
+
+    (prisma.assessmentResult as any).findUnique = async ({ where }: any) =>
+      where.sessionId === sessId ? dbResult : null;
+
+    (prisma as any).$transaction = async (fn: any) => {
+      const tx = {
+        assessmentResult: {
+          upsert: async ({ create }: any) => {
+            dbResult = create;
+            return create;
+          },
+        },
+        assessmentSession: {
+          updateMany: async ({ where, data }: any) => {
+            if (where.id === sessId && dbStatus === where.status) {
+              dbStatus = data.status;
+              return { count: 1 };
+            }
+            return { count: 0 };
+          },
+        },
+      };
+      return fn(tx);
+    };
+
+    (EvaluationService as any).evaluateAssessmentSubmission = async () => {
+      evalCount += 1;
+      return {
+        overallScore: 75,
+        totalMarks: 100,
+        obtainedMarks: 75,
+        mcqScore: 75,
+        codingScore: 0,
+        subjectiveScore: 0,
+        comprehensionScore: 0,
+        sectionScores: {},
+        questionScores: {},
+        subjectBreakdown: {},
+        codingResults: [],
+        subjectiveEvaluations: [],
+        comprehensionEvaluations: [],
+        topicAnalysis: [],
+        knowledgeGaps: { strong: [], developing: [], needsImprovement: [] },
+        recommendations: [],
+        learningPath: {},
+        integritySummary: {},
+        strengths: [],
+        weaknesses: [],
+        aiReport: 'recovered',
+        evaluationStatus: 'COMPLETED',
+        evaluatorVersion: 'test',
+        auditTrail: [],
+      };
+    };
+
+    // 1. Reclaim stale SUBMITTING lease (>90s)
+    const r1 = createMockRes();
+    await AssessmentController.submitAssessment({ user: { userId }, params: { sessionId: sessId }, body: {} } as any, r1);
+    assert.equal(r1.statusCode, 200);
+    assert.equal(evalCount, 1);
+    assert.equal(dbStatus, 'SUBMITTED');
+
+    // 2. Simulate process restart (fresh sessionId not in inMemorySessions) after result persisted but before session updated to SUBMITTED
+    const sessId2 = `crash-heal-${Date.now()}`;
+    let dbStatus2 = 'SUBMITTING';
+    const dbResult2 = { id: `res-${sessId2}`, sessionId: sessId2, userId, overallScore: 80 };
+    (prisma.assessmentSession as any).findUnique = async ({ where }: any) =>
+      where.id === sessId2
+        ? { id: sessId2, userId, assessmentId: 'asm-101', status: dbStatus2, submittedAt: new Date() }
+        : null;
+    (prisma.assessmentSession as any).updateMany = async ({ where, data }: any) => {
+      if (where.id === sessId2 && dbStatus2 === where.status) {
+        dbStatus2 = data.status;
+        return { count: 1 };
+      }
+      return { count: 0 };
+    };
+    (prisma.assessmentResult as any).findUnique = async ({ where }: any) =>
+      where.sessionId === sessId2 ? dbResult2 : null;
+
+    const r2 = createMockRes();
+    await AssessmentController.submitAssessment({ user: { userId }, params: { sessionId: sessId2 }, body: {} } as any, r2);
+    assert.equal(r2.statusCode, 200);
+    assert.equal(evalCount, 1); // MUST NOT re-evaluate
+    assert.equal(dbStatus2, 'SUBMITTED');
+  } finally {
+    (prisma.assessmentSession as any).findUnique = origFindSess;
+    (prisma.assessmentSession as any).updateMany = origUpdateMany;
+    (prisma.assessmentResult as any).findUnique = origFindRes;
+    (prisma as any).$transaction = origTx;
+    (EvaluationService as any).evaluateAssessmentSubmission = origEval;
+  }
 });
