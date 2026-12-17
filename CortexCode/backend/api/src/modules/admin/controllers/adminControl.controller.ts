@@ -336,14 +336,17 @@ export class AdminControlController {
   static async heartbeat(req: Request, res: Response) {
     try {
       const userId = req.user!.userId;
-      await AdminDashboardService.recordHeartbeat(
+      const status =
+        typeof req.body?.status === 'string' ? req.body.status.trim().toLowerCase() : 'online';
+      const result = await AdminDashboardService.recordHeartbeat(
         userId,
         req.body?.currentPath ? String(req.body.currentPath) : undefined,
-        req.headers['user-agent']
+        req.headers['user-agent'],
+        status
       );
-      return res.json({ success: true });
+      return res.json({ success: true, data: result });
     } catch {
-      return res.status(500).json({ success: false });
+      return res.status(500).json({ success: false, error: { message: 'Failed to record presence heartbeat.' } });
     }
   }
 }

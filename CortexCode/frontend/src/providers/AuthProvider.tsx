@@ -4,7 +4,11 @@ import React, { createContext, useContext, useState, useEffect, useCallback } fr
 import { useRouter } from 'next/navigation';
 import { apiClient } from '@/lib/apiClient';
 import { signOutFirebase } from '@/lib/firebase';
-import { disconnectRealtimeSocket, refreshRealtimeSocketAuth } from '@/lib/socketClient';
+import {
+  disconnectRealtimeSocket,
+  getRealtimeSocket,
+  refreshRealtimeSocketAuth,
+} from '@/lib/socketClient';
 
 export interface User {
   id?: string;
@@ -142,6 +146,52 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
   }, [checkAuth]);
 
+  // Authenticated Presence Heartbeat Lifecycle (immediate + every 60s + visibility/focus/online)
+  useEffect(() => {
+    if (typeof window === 'undefined' || !user?.email) return;
+
+    const sendHeartbeat = (statusOverride?: 'online' | 'idle') => {
+      const status = statusOverride ?? (document.hidden ? 'idle' : 'online');
+      void apiClient
+        .post(
+          '/api/admin/control/heartbeat',
+          {
+            currentPath: window.location.pathname,
+            status,
+          },
+          { timeout: 5000 }
+        )
+        .catch(() => {
+          // Silently tolerate transient network interruptions; next interval or online event retries
+        });
+    };
+
+    // Establish authenticated Socket.IO presence + immediate REST heartbeat
+    getRealtimeSocket();
+    sendHeartbeat('online');
+
+    const intervalId = window.setInterval(() => {
+      sendHeartbeat();
+    }, 60_000);
+
+    const handleVisibility = () => {
+      sendHeartbeat(document.hidden ? 'idle' : 'online');
+    };
+    const handleFocus = () => sendHeartbeat('online');
+    const handleOnline = () => sendHeartbeat('online');
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('focus', handleFocus);
+    window.addEventListener('online', handleOnline);
+
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [user?.email]);
+
   const login = async (email: string, password: string) => {
     setLoading(true);
     try {
@@ -194,6 +244,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       await Promise.race([
         Promise.all([
+          apiClient
+            .post('/api/admin/control/heartbeat', { currentPath: window.location.pathname, status: 'offline' }, { timeout: 1000 })
+            .catch(() => {}),
           apiClient.post('/api/auth/logout', undefined, { timeout: 1500 }).catch(() => {}),
           signOutFirebase().catch(() => {}),
         ]),

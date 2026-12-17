@@ -63,8 +63,22 @@ function AdminControlCenterInner() {
   const [userSortOrder, setUserSortOrder] = useState<'asc' | 'desc'>('desc');
   const [userPage, setUserPage] = useState(1);
 
-  const [liveSessions, setLiveSessions] = useState<{ onlineUsers: any[]; activeSessions: any[] }>({
+  const [liveSessions, setLiveSessions] = useState<{
+    summary?: {
+      totalRegistered: number;
+      onlineCount: number;
+      idleCount: number;
+      offlineCount: number;
+      activeSessionsCount: number;
+    };
+    onlineUsers: any[];
+    idleUsers?: any[];
+    recentOfflineUsers?: any[];
+    activeSessions: any[];
+  }>({
     onlineUsers: [],
+    idleUsers: [],
+    recentOfflineUsers: [],
     activeSessions: [],
   });
 
@@ -537,8 +551,12 @@ function AdminControlCenterInner() {
 
       {tab === 'sessions' && (
         <LiveSessionsSection
+          summary={liveSessions.summary}
           onlineUsers={liveSessions.onlineUsers}
+          idleUsers={liveSessions.idleUsers}
+          recentOfflineUsers={liveSessions.recentOfflineUsers}
           activeSessions={liveSessions.activeSessions}
+          loading={tabLoading}
           onRevokeUserSessions={handleRevokeUserSessions}
         />
       )}

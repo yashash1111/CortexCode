@@ -15,78 +15,209 @@ import {
 } from 'lucide-react';
 import type { MonitoringData } from './types';
 
+function summarizeDevice(ua?: string | null): string {
+  if (!ua) return 'Unknown device';
+  const browser = ua.includes('Edg/')
+    ? 'Edge'
+    : ua.includes('Chrome/')
+      ? 'Chrome'
+      : ua.includes('Firefox/')
+        ? 'Firefox'
+        : ua.includes('Safari/')
+          ? 'Safari'
+          : 'Browser';
+  const os = ua.includes('Mac OS')
+    ? 'macOS'
+    : ua.includes('Windows')
+      ? 'Windows'
+      : ua.includes('Android')
+        ? 'Android'
+        : ua.includes('iPhone') || ua.includes('iPad')
+          ? 'iOS'
+          : ua.includes('Linux')
+            ? 'Linux'
+            : 'Web';
+  return `${browser} · ${os}`;
+}
+
 export function LiveSessionsSection({
+  summary,
   onlineUsers,
+  idleUsers = [],
+  recentOfflineUsers = [],
   activeSessions,
+  loading = false,
   onRevokeUserSessions,
 }: {
+  summary?: {
+    totalRegistered: number;
+    onlineCount: number;
+    idleCount: number;
+    offlineCount: number;
+    activeSessionsCount: number;
+  };
   onlineUsers: any[];
+  idleUsers?: any[];
+  recentOfflineUsers?: any[];
   activeSessions: any[];
+  loading?: boolean;
   onRevokeUserSessions: (userId: string) => Promise<void>;
 }) {
-  return (
-    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-      <div className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] overflow-hidden">
-        <div className="px-4 py-3 border-b border-[var(--border-default)] flex items-center justify-between">
-          <h3 className="text-sm font-semibold text-[var(--text-primary)] flex items-center gap-2">
-            <Activity className="w-4 h-4 text-emerald-500" />
-            Online Users ({onlineUsers.length})
-          </h3>
-          <span className="text-[11px] text-[var(--text-muted)]">2-minute heartbeat window</span>
+  if (loading && !summary && onlineUsers.length === 0 && activeSessions.length === 0) {
+    return (
+      <div className="space-y-4 animate-pulse">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          {[1, 2, 3, 4].map((i) => (
+            <div key={i} className="h-20 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)]" />
+          ))}
         </div>
-        <div className="divide-y divide-[var(--border-default)] max-h-96 overflow-y-auto">
-          {onlineUsers.length === 0 ? (
-            <div className="py-10 text-center text-xs text-[var(--text-muted)]">
-              No active user heartbeats in the last 2 minutes.
-            </div>
-          ) : (
-            onlineUsers.map((u) => (
-              <div key={u.id} className="p-3.5 flex items-center justify-between gap-3 text-xs">
-                <div className="min-w-0">
-                  <div className="font-semibold text-[var(--text-primary)] truncate">{u.user?.name || u.user?.email}</div>
-                  <div className="text-[11px] text-[var(--text-muted)] truncate">
-                    {u.user?.email} · {u.currentPath || '/'}
-                  </div>
-                </div>
-                <span className="text-[10px] text-emerald-500 font-semibold shrink-0">
-                  {new Date(u.lastHeartbeatAt).toLocaleTimeString()}
-                </span>
-              </div>
-            ))
-          )}
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="h-64 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)]" />
+          <div className="h-64 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)]" />
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      {/* Real-Time Presence Summary KPIs */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)]">
+          <div className="text-[11px] font-medium text-[var(--text-muted)]">Total Registered Users</div>
+          <div className="mt-1 text-2xl font-bold text-[var(--text-primary)]">
+            {(summary?.totalRegistered ?? 0).toLocaleString()}
+          </div>
+        </div>
+        <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)]">
+          <div className="text-[11px] font-medium text-[var(--text-muted)]">Online Now</div>
+          <div className="mt-1 text-2xl font-bold text-emerald-600 dark:text-emerald-400">
+            {(summary?.onlineCount ?? onlineUsers.length).toLocaleString()}
+          </div>
+        </div>
+        <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)]">
+          <div className="text-[11px] font-medium text-[var(--text-muted)]">Idle Users (2–10m)</div>
+          <div className="mt-1 text-2xl font-bold text-amber-600 dark:text-amber-400">
+            {(summary?.idleCount ?? idleUsers.length).toLocaleString()}
+          </div>
+        </div>
+        <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)]">
+          <div className="text-[11px] font-medium text-[var(--text-muted)]">Active Sessions</div>
+          <div className="mt-1 text-2xl font-bold text-[var(--accent-primary)]">
+            {(summary?.activeSessionsCount ?? activeSessions.length).toLocaleString()}
+          </div>
         </div>
       </div>
 
-      <div className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] overflow-hidden">
-        <div className="px-4 py-3 border-b border-[var(--border-default)] flex items-center justify-between">
-          <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-            Active JWT Refresh Sessions ({activeSessions.length})
-          </h3>
-          <span className="text-[11px] text-[var(--text-muted)]">Non-revoked tokens</span>
-        </div>
-        <div className="divide-y divide-[var(--border-default)] max-h-96 overflow-y-auto">
-          {activeSessions.length === 0 ? (
-            <div className="py-10 text-center text-xs text-[var(--text-muted)]">No active sessions found.</div>
-          ) : (
-            activeSessions.map((s) => (
-              <div key={s.id} className="p-3.5 flex items-center justify-between gap-3 text-xs">
-                <div className="min-w-0">
-                  <div className="font-semibold text-[var(--text-primary)] truncate">{s.user?.email || s.userId}</div>
-                  <div className="text-[11px] text-[var(--text-muted)]">
-                    Issued {new Date(s.createdAt).toLocaleDateString()} · Expires{' '}
-                    {new Date(s.expiresAt).toLocaleDateString()}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => onRevokeUserSessions(s.userId)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-500/30 text-rose-500 text-[11px] font-semibold hover:bg-rose-500/10 cursor-pointer shrink-0"
-                >
-                  <LogOut className="w-3 h-3" /> Revoke
-                </button>
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] overflow-hidden">
+          <div className="px-4 py-3 border-b border-[var(--border-default)] flex items-center justify-between">
+            <h3 className="text-sm font-semibold text-[var(--text-primary)] flex items-center gap-2">
+              <Activity className="w-4 h-4 text-emerald-500" />
+              Online &amp; Idle Users ({onlineUsers.length + idleUsers.length})
+            </h3>
+            <span className="text-[11px] text-[var(--text-muted)]">Live presence</span>
+          </div>
+          <div className="divide-y divide-[var(--border-default)] max-h-96 overflow-y-auto">
+            {onlineUsers.length === 0 && idleUsers.length === 0 ? (
+              <div className="py-10 text-center text-xs text-[var(--text-muted)]">
+                No active user heartbeats recorded right now.
               </div>
-            ))
+            ) : (
+              [...onlineUsers, ...idleUsers].map((u) => {
+                const isIdle = u.effectiveStatus === 'idle';
+                return (
+                  <div key={u.id} className="p-3.5 flex items-center justify-between gap-3 text-xs">
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            isIdle ? 'bg-amber-400' : 'bg-emerald-500'
+                          }`}
+                        />
+                        <span className="font-semibold text-[var(--text-primary)] truncate">
+                          {u.user?.name || u.user?.email}
+                        </span>
+                        {u.activeTabs > 1 && (
+                          <span className="px-1.5 py-0.5 rounded bg-[var(--bg-secondary)] text-[10px] text-[var(--text-muted)]">
+                            {u.activeTabs} tabs
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-[var(--text-muted)] truncate">
+                        {u.user?.email} · {u.currentPath || '/'} · {summarizeDevice(u.deviceInfo)}
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <div
+                        className={`text-[10px] font-semibold uppercase ${
+                          isIdle
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-emerald-600 dark:text-emerald-400'
+                        }`}
+                      >
+                        {isIdle ? 'Idle' : 'Online'}
+                      </div>
+                      <div className="text-[10px] text-[var(--text-muted)]">
+                        {new Date(u.lastHeartbeatAt).toLocaleTimeString()}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          {recentOfflineUsers.length > 0 && (
+            <div className="border-t border-[var(--border-default)] px-4 py-2.5 bg-[var(--bg-secondary)]/40">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-1.5">
+                Recently Offline (Last Seen)
+              </div>
+              <div className="space-y-1">
+                {recentOfflineUsers.slice(0, 5).map((u) => (
+                  <div key={u.id} className="flex items-center justify-between text-[11px] text-[var(--text-secondary)]">
+                    <span className="truncate">{u.user?.email || u.userId}</span>
+                    <span className="text-[10px] text-[var(--text-muted)] shrink-0">
+                      {new Date(u.lastHeartbeatAt).toLocaleString()}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
           )}
+        </div>
+
+        <div className="rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] overflow-hidden">
+          <div className="px-4 py-3 border-b border-[var(--border-default)] flex items-center justify-between">
+            <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+              Active JWT Refresh Sessions ({activeSessions.length})
+            </h3>
+            <span className="text-[11px] text-[var(--text-muted)]">Non-revoked tokens</span>
+          </div>
+          <div className="divide-y divide-[var(--border-default)] max-h-96 overflow-y-auto">
+            {activeSessions.length === 0 ? (
+              <div className="py-10 text-center text-xs text-[var(--text-muted)]">No active sessions found.</div>
+            ) : (
+              activeSessions.map((s) => (
+                <div key={s.id} className="p-3.5 flex items-center justify-between gap-3 text-xs">
+                  <div className="min-w-0">
+                    <div className="font-semibold text-[var(--text-primary)] truncate">{s.user?.email || s.userId}</div>
+                    <div className="text-[11px] text-[var(--text-muted)]">
+                      Issued {new Date(s.createdAt).toLocaleDateString()} · Expires{' '}
+                      {new Date(s.expiresAt).toLocaleDateString()}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onRevokeUserSessions(s.userId)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-rose-500/30 text-rose-500 text-[11px] font-semibold hover:bg-rose-500/10 cursor-pointer shrink-0"
+                  >
+                    <LogOut className="w-3 h-3" /> Revoke
+                  </button>
+                </div>
+              ))
+            )}
+          </div>
         </div>
       </div>
     </div>

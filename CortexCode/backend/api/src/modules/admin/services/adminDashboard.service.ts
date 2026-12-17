@@ -9,6 +9,7 @@ import { assertNotTargetingMainSuperAdmin, type AdminAuthContext } from './admin
 import { recordAdminAuditLog } from './adminManagement.service';
 import { NotificationService } from '../../notifications/services/notification.service';
 import { buildSecurityEventEmail } from '../../notifications/services/emailTemplates';
+import { emitRealtimeEvent, getActiveSocketCountForUser } from '../../realtime/socket.service';
 
 export type OverviewDateRange = 'all' | 'today' | 'yesterday' | '7d' | '30d' | 'custom';
 
@@ -926,13 +927,28 @@ export class AdminDashboardService {
   }
 
   static async getLivePresenceAndSessions() {
-    const onlineCutoff = new Date(Date.now() - 2 * 60 * 1000);
+    const now = Date.now();
+    const onlineCutoff = new Date(now - 2 * 60 * 1000); // Online: heartbeat within 2 minutes
+    const idleCutoff = new Date(now - 10 * 60 * 1000); // Idle: 2–10 minutes; >10 minutes -> offline
     const genuineWhere = buildGenuineUserWhere();
-    const [onlineUsers, activeSessions] = await Promise.all([
+
+    // Expire stale non-offline presence records older than 10 minutes
+    await prisma.userPresence
+      .updateMany({
+        where: {
+          status: { not: 'offline' },
+          lastHeartbeatAt: { lt: idleCutoff },
+        },
+        data: { status: 'offline' },
+      })
+      .catch(() => {});
+
+    const [totalRegistered, allPresence, activeSessions] = await Promise.all([
+      prisma.user.count({ where: genuineWhere }),
       prisma.userPresence.findMany({
-        where: { status: 'online', lastHeartbeatAt: { gte: onlineCutoff }, user: genuineWhere },
+        where: { user: genuineWhere },
         orderBy: { lastHeartbeatAt: 'desc' },
-        take: 50,
+        take: 100,
         include: {
           user: { select: { id: true, name: true, email: true, role: true, accountStatus: true } },
         },
@@ -950,7 +966,47 @@ export class AdminDashboardService {
         },
       }),
     ]);
-    return { onlineUsers, activeSessions };
+
+    const onlineUsers: Array<Record<string, unknown>> = [];
+    const idleUsers: Array<Record<string, unknown>> = [];
+    const recentOfflineUsers: Array<Record<string, unknown>> = [];
+
+    for (const row of allPresence) {
+      const hbTime = row.lastHeartbeatAt.getTime();
+      const activeTabs = getActiveSocketCountForUser(row.userId);
+      const enriched = {
+        ...row,
+        activeTabs,
+        effectiveStatus:
+          row.status === 'offline' || hbTime < idleCutoff.getTime()
+            ? 'offline'
+            : row.status === 'idle' || hbTime < onlineCutoff.getTime()
+              ? 'idle'
+              : 'online',
+      };
+
+      if (enriched.effectiveStatus === 'online') {
+        onlineUsers.push(enriched);
+      } else if (enriched.effectiveStatus === 'idle') {
+        idleUsers.push(enriched);
+      } else if (recentOfflineUsers.length < 25) {
+        recentOfflineUsers.push(enriched);
+      }
+    }
+
+    return {
+      summary: {
+        totalRegistered,
+        onlineCount: onlineUsers.length,
+        idleCount: idleUsers.length,
+        offlineCount: Math.max(0, totalRegistered - onlineUsers.length - idleUsers.length),
+        activeSessionsCount: activeSessions.length,
+      },
+      onlineUsers,
+      idleUsers,
+      recentOfflineUsers,
+      activeSessions,
+    };
   }
 
   static async getSubscriptionsAndPayments(params?: {
@@ -1207,22 +1263,71 @@ export class AdminDashboardService {
     return { invoiceNumber, pdfBuffer };
   }
 
-  static async recordHeartbeat(userId: string, currentPath?: string, deviceInfo?: string) {
+  static async recordHeartbeat(
+    userId: string,
+    currentPath?: string,
+    deviceInfo?: string,
+    requestedStatus?: string
+  ) {
+    const normalizedStatus: 'online' | 'idle' | 'offline' =
+      requestedStatus === 'offline'
+        ? 'offline'
+        : requestedStatus === 'idle'
+          ? 'idle'
+          : 'online';
+
+    // Multi-tab protection: if another socket tab is still active, do not mark offline unless explicitly logging out
+    const activeTabs = getActiveSocketCountForUser(userId);
+    const finalStatus =
+      normalizedStatus === 'idle' && activeTabs > 1 ? 'online' : normalizedStatus;
+
+    const prev = await prisma.userPresence.findUnique({
+      where: { userId },
+      select: { status: true, lastHeartbeatAt: true },
+    });
+
+    const now = new Date();
+    const safePath = currentPath ? currentPath.slice(0, 200) : null;
+    const safeDevice = deviceInfo ? deviceInfo.slice(0, 240) : null;
+
     await prisma.userPresence.upsert({
       where: { userId },
       update: {
-        status: 'online',
-        lastHeartbeatAt: new Date(),
-        currentPath: currentPath || null,
-        deviceInfo: deviceInfo || null,
+        status: finalStatus,
+        lastHeartbeatAt: now,
+        ...(safePath !== null ? { currentPath: safePath } : {}),
+        ...(safeDevice !== null ? { deviceInfo: safeDevice } : {}),
       },
       create: {
         userId,
-        status: 'online',
-        lastHeartbeatAt: new Date(),
-        currentPath: currentPath || null,
-        deviceInfo: deviceInfo || null,
+        status: finalStatus,
+        lastHeartbeatAt: now,
+        currentPath: safePath,
+        deviceInfo: safeDevice,
       },
     });
+
+    const wasStale = !prev || now.getTime() - prev.lastHeartbeatAt.getTime() > 2 * 60 * 1000;
+    if (!prev || prev.status !== finalStatus || wasStale) {
+      emitRealtimeEvent({
+        eventId: `presence_${finalStatus}_${userId}_${Math.floor(now.getTime() / 5000)}`,
+        type: 'activity',
+        userId,
+        title:
+          finalStatus === 'online'
+            ? 'User Active'
+            : finalStatus === 'idle'
+              ? 'User Idle'
+              : 'User Signed Out',
+        summary: `Presence changed to ${finalStatus}${safePath ? ` on ${safePath}` : ''}`,
+        data: { presenceStatus: finalStatus, currentPath: safePath },
+      });
+    }
+
+    return {
+      status: finalStatus,
+      activeTabs,
+      serverTime: now.toISOString(),
+    };
   }
 }

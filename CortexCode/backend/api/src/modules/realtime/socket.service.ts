@@ -30,6 +30,13 @@ const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'yashashyashash1@gmail.com').tri
 let ioInstance: SocketIOServer | null = null;
 const recentEventIds = new Set<string>();
 const MAX_DEDUPE_CACHE = 5000;
+const activeSocketsByUser = new Map<string, Set<string>>();
+const offlineGraceTimers = new Map<string, NodeJS.Timeout>();
+const OFFLINE_GRACE_MS = 15_000;
+
+export function getActiveSocketCountForUser(userId: string): number {
+  return activeSocketsByUser.get(userId)?.size || 0;
+}
 
 function rememberEventId(eventId: string): boolean {
   if (recentEventIds.has(eventId)) return false;
@@ -150,12 +157,62 @@ export function initSocketServer(httpServer: http.Server): SocketIOServer {
 
   io.on('connection', (socket: Socket) => {
     const userId = socket.data.userId as string;
+    const userEmail = (socket.data.email as string) || '';
     const isAdmin = Boolean(socket.data.isAdmin);
+    const userAgent =
+      typeof socket.handshake.headers['user-agent'] === 'string'
+        ? socket.handshake.headers['user-agent'].slice(0, 240)
+        : undefined;
 
     socket.join(`user:${userId}`);
     if (isAdmin) {
       socket.join('admin:realtime');
     }
+
+    // Cancel any pending offline grace timer on reconnect
+    const pendingTimer = offlineGraceTimers.get(userId);
+    if (pendingTimer) {
+      clearTimeout(pendingTimer);
+      offlineGraceTimers.delete(userId);
+    }
+
+    let userSockets = activeSocketsByUser.get(userId);
+    const wasOffline = !userSockets || userSockets.size === 0;
+    if (!userSockets) {
+      userSockets = new Set<string>();
+      activeSocketsByUser.set(userId, userSockets);
+    }
+    userSockets.add(socket.id);
+
+    // Record online presence atomically
+    void prisma.userPresence
+      .upsert({
+        where: { userId },
+        update: {
+          status: 'online',
+          lastHeartbeatAt: new Date(),
+          ...(userAgent ? { deviceInfo: userAgent } : {}),
+        },
+        create: {
+          userId,
+          status: 'online',
+          lastHeartbeatAt: new Date(),
+          deviceInfo: userAgent || null,
+        },
+      })
+      .then(() => {
+        if (wasOffline) {
+          emitRealtimeEvent({
+            eventId: `presence_online_${userId}_${Math.floor(Date.now() / 10000)}`,
+            type: 'activity',
+            userId,
+            title: 'User Online',
+            summary: `${userEmail || 'User'} connected`,
+            data: { presenceStatus: 'online', activeTabs: userSockets?.size || 1 },
+          });
+        }
+      })
+      .catch(() => {});
 
     socket.emit('realtime:connected', {
       userId,
@@ -164,7 +221,44 @@ export function initSocketServer(httpServer: http.Server): SocketIOServer {
     });
 
     socket.on('disconnect', () => {
-      // Connection cleaned up automatically by Socket.IO
+      const sockets = activeSocketsByUser.get(userId);
+      if (sockets) {
+        sockets.delete(socket.id);
+        if (sockets.size > 0) {
+          // Another tab or device for this user is still connected — keep user online
+          return;
+        }
+        activeSocketsByUser.delete(userId);
+      }
+
+      // Grace window so transient network drops or page refreshes don't flap offline
+      const disconnectedAt = Date.now();
+      const timer = setTimeout(() => {
+        offlineGraceTimers.delete(userId);
+        if ((activeSocketsByUser.get(userId)?.size || 0) > 0) return;
+
+        void prisma.userPresence
+          .findUnique({ where: { userId }, select: { lastHeartbeatAt: true, status: true } })
+          .then(async (row) => {
+            if (!row || row.status === 'offline') return;
+            if (row.lastHeartbeatAt.getTime() > disconnectedAt) return;
+            await prisma.userPresence.update({
+              where: { userId },
+              data: { status: 'offline' },
+            });
+            emitRealtimeEvent({
+              eventId: `presence_offline_${userId}_${Math.floor(Date.now() / 10000)}`,
+              type: 'activity',
+              userId,
+              title: 'User Offline',
+              summary: `${userEmail || 'User'} went offline`,
+              data: { presenceStatus: 'offline' },
+            });
+          })
+          .catch(() => {});
+      }, OFFLINE_GRACE_MS);
+
+      offlineGraceTimers.set(userId, timer);
     });
   });
 
