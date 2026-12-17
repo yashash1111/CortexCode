@@ -1,8 +1,18 @@
 import { initializeApp, getApps, cert, type App, type ServiceAccount } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
-import { getFirestore } from 'firebase-admin/firestore';
 import { getMessaging } from 'firebase-admin/messaging';
 import prisma from '../../../config/prisma';
+
+function tryGetFirestore(app: App) {
+  try {
+    // Lazy-require so missing optional @google-cloud/firestore never crashes server startup
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { getFirestore } = require('firebase-admin/firestore') as typeof import('firebase-admin/firestore');
+    return getFirestore(app);
+  } catch {
+    return null;
+  }
+}
 
 let firebaseApp: App | null = null;
 let initAttempted = false;
@@ -87,7 +97,9 @@ export class FirebaseAdminService {
     if (!app) return false;
 
     try {
-      await getFirestore(app)
+      const db = tryGetFirestore(app);
+      if (!db) return false;
+      await db
         .collection('users')
         .doc(userId)
         .collection('notifications')
@@ -117,7 +129,9 @@ export class FirebaseAdminService {
   static async markFirestoreRead(userId: string, notificationId: string, read = true) {
     const app = getFirebaseApp();
     if (!app) return;
-    await getFirestore(app)
+    const db = tryGetFirestore(app);
+    if (!db) return;
+    await db
       .collection('users')
       .doc(userId)
       .collection('notifications')
@@ -129,7 +143,9 @@ export class FirebaseAdminService {
   static async deleteFirestoreNotification(userId: string, notificationId: string) {
     const app = getFirebaseApp();
     if (!app) return;
-    await getFirestore(app)
+    const db = tryGetFirestore(app);
+    if (!db) return;
+    await db
       .collection('users')
       .doc(userId)
       .collection('notifications')
