@@ -4,6 +4,7 @@ import { hashPassword, verifyPassword } from '../../../shared/utils/password';
 import { generateAccessToken, generateRefreshToken, verifyRefreshToken } from '../../../shared/utils/jwt';
 import { isMainSuperAdminEmail } from '../../admin/services/adminHierarchy';
 import { disconnectUserSockets } from '../../realtime/socket.service';
+import { invalidateAuthSessionCache } from '../../../middleware/auth.middleware';
 
 function hashRefreshToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
@@ -46,6 +47,7 @@ export class AuthService {
         data: { revokedAt: new Date() },
       });
       disconnectUserSockets(user.id, 'new_admin_login');
+      invalidateAuthSessionCache(user.id);
     }
 
     const refreshToken = generateRefreshToken(user.id);
@@ -107,6 +109,7 @@ export class AuthService {
         data: { revokedAt: new Date() },
       });
       disconnectUserSockets(user.id, 'new_admin_login');
+      invalidateAuthSessionCache(user.id);
     }
 
     const refreshToken = generateRefreshToken(user.id);
@@ -207,6 +210,7 @@ export class AuthService {
         data: { revokedAt: now },
       });
       disconnectUserSockets(userId, 'logout');
+      invalidateAuthSessionCache(userId);
     }
   }
 

@@ -1,17 +1,39 @@
 import { Request, Response, NextFunction } from 'express';
 import { verifyAccessToken, JwtPayload } from '../shared/utils/jwt';
 import prisma from '../config/prisma';
-import { buildAdminContextFromUser, isMainSuperAdminEmail } from '../modules/admin/services/adminHierarchy';
+import { buildAdminContextFromUser, isMainSuperAdminEmail, type AdminAuthContext } from '../modules/admin/services/adminHierarchy';
 
 declare global {
   namespace Express {
     interface Request {
       user?: JwtPayload & { email?: string; name?: string };
+      authDurationMs?: number;
+    }
+  }
+}
+
+interface CachedAuthEntry {
+  email: string;
+  name: string;
+  adminContext: AdminAuthContext | null;
+  expiresAt: number;
+}
+
+const authSessionCache = new Map<string, CachedAuthEntry>();
+const AUTH_CACHE_TTL_MS = 5_000;
+const MAX_AUTH_CACHE_ENTRIES = 500;
+
+export function invalidateAuthSessionCache(userId?: string): void {
+  if (!userId) return;
+  for (const key of authSessionCache.keys()) {
+    if (key === userId || key.startsWith(`${userId}:`)) {
+      authSessionCache.delete(key);
     }
   }
 }
 
 export const authenticate = async (req: Request, res: Response, next: NextFunction) => {
+  const authStart = Date.now();
   // Extract token from HttpOnly cookie or Authorization Bearer header
   let token: string | undefined = req.cookies?.accessToken;
 
@@ -31,6 +53,22 @@ export const authenticate = async (req: Request, res: Response, next: NextFuncti
 
   try {
     const payload = verifyAccessToken(token);
+    const cacheKey = `${payload.userId}:${payload.sid || 'nosid'}`;
+    const nowMs = Date.now();
+    const cached = authSessionCache.get(cacheKey);
+    if (cached && cached.expiresAt > nowMs) {
+      req.user = {
+        ...payload,
+        email: cached.email,
+        name: cached.name,
+      };
+      if (cached.adminContext) {
+        req.adminContext = cached.adminContext;
+      }
+      req.authDurationMs = Date.now() - authStart;
+      return next();
+    }
+
     const now = new Date();
     const user = await prisma.user.findUnique({
       where: { id: payload.userId },
@@ -85,17 +123,29 @@ export const authenticate = async (req: Request, res: Response, next: NextFuncti
       }
     }
 
+    const adminCtx = buildAdminContextFromUser(user);
+    if (authSessionCache.size >= MAX_AUTH_CACHE_ENTRIES) {
+      const oldest = authSessionCache.keys().next().value;
+      if (oldest) authSessionCache.delete(oldest);
+    }
+    authSessionCache.set(cacheKey, {
+      email: user.email,
+      name: user.name,
+      adminContext: adminCtx,
+      expiresAt: Date.now() + AUTH_CACHE_TTL_MS,
+    });
+
     req.user = {
       ...payload,
       email: user.email,
       name: user.name,
     };
 
-    const adminCtx = buildAdminContextFromUser(user);
     if (adminCtx) {
       req.adminContext = adminCtx;
     }
 
+    req.authDurationMs = Date.now() - authStart;
     next();
   } catch (error) {
     return res.status(401).json({

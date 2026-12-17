@@ -8,6 +8,7 @@ import { EmailDispatcherService } from '../../notifications/services/emailDispat
 import { NotificationService } from '../../notifications/services/notification.service';
 import { emitRealtimeEvent, disconnectUserSockets } from '../../realtime/socket.service';
 import { AdminDashboardService } from './adminDashboard.service';
+import { invalidateAuthSessionCache } from '../../../middleware/auth.middleware';
 import {
   assertNotTargetingMainSuperAdmin,
   GRANULAR_ADMIN_PERMISSIONS,
@@ -41,6 +42,8 @@ export async function recordAdminAuditLog(params: {
     },
   });
   AdminDashboardService.invalidateOverviewCache();
+  invalidateAuthSessionCache(params.targetId || undefined);
+  invalidateAuthSessionCache(params.actorId);
 }
 
 export class AdminManagementService {

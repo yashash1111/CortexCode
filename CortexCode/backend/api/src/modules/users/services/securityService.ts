@@ -1,8 +1,9 @@
 import { Request } from 'express';
-import { PrismaClient } from '@prisma/client';
+import prisma from '../../../config/prisma';
+import { invalidateAuthSessionCache } from '../../../middleware/auth.middleware';
 import { sendLoginAlert, sendPasswordChangeAlert } from './emailService';
 
-const prisma = new PrismaClient();
+
 
 export interface UserAgentInfo {
   device: string;
@@ -155,6 +156,7 @@ export async function revokeUserSessions(userId: string) {
       where: { userId, revokedAt: null },
       data: { revokedAt: new Date() }
     });
+    invalidateAuthSessionCache(userId);
     return true;
   } catch {
     return false;

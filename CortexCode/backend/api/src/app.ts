@@ -53,6 +53,16 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   res.setHeader('X-Request-Id', requestId);
 
   const startedAt = Date.now();
+  const origWriteHead = res.writeHead.bind(res);
+  (res as any).writeHead = (...args: any[]) => {
+    if (!res.headersSent) {
+      const totalMs = Date.now() - startedAt;
+      const authMs = typeof req.authDurationMs === 'number' ? req.authDurationMs : 0;
+      res.setHeader('Server-Timing', `auth;dur=${authMs}, total;dur=${totalMs}`);
+    }
+    return origWriteHead(...args);
+  };
+
   res.on('finish', () => {
     if (res.statusCode >= 400) {
       console.warn(

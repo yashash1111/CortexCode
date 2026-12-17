@@ -1,5 +1,5 @@
 import { Request, Response } from 'express';
-import { PrismaClient } from '@prisma/client';
+import prisma from '../../../config/prisma';
 import {
   generateAssessmentQuestions,
   evaluateSubjectiveAnswer,
@@ -10,7 +10,7 @@ import {
 import { executeCandidateCode } from '../services/codeExecutionService';
 import { EvaluationService, EvaluationResultPayload } from '../services/evaluationService';
 
-const prisma = new PrismaClient();
+
 
 // In-Memory Assessment & Session Store (Zero-downtime & fallback support)
 const inMemoryAssessments = new Map<string, any>();
