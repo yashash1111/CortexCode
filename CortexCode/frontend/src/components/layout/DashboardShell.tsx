@@ -53,12 +53,7 @@ export function DashboardShell({
       : []),
   ];
 
-  const initials = (user?.name || user?.email || 'U')
-    .split(' ')
-    .map((p) => p[0])
-    .join('')
-    .slice(0, 2)
-    .toUpperCase();
+  const firstLetter = (user?.name || user?.email || 'U').trim().charAt(0).toUpperCase();
 
   const renderSidebar = (isMobile: boolean) => {
     const isCollapsed = !isMobile && collapsed;
@@ -161,9 +156,13 @@ export function DashboardShell({
                 <Link
                   href="/profile"
                   title={`${user.name || 'Account'} (${user.email})`}
-                  className="w-9 h-9 rounded-full bg-[var(--accent-soft)] border border-[var(--accent-border)] flex items-center justify-center text-xs font-bold text-[var(--accent-primary)]"
+                  className="w-9 h-9 rounded-full overflow-hidden bg-[var(--btn-primary-bg)] flex items-center justify-center text-xs font-bold text-[var(--btn-primary-text)]"
                 >
-                  {initials}
+                  {user.avatarUrl ? (
+                    <img src={user.avatarUrl} alt={user.name || 'Avatar'} className="w-full h-full object-cover" />
+                  ) : (
+                    firstLetter
+                  )}
                 </Link>
                 <Link
                   href="/logout"
@@ -177,8 +176,12 @@ export function DashboardShell({
             ) : (
               <div className="rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] p-2.5 space-y-2.5">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <div className="w-8 h-8 rounded-full bg-[var(--accent-soft)] border border-[var(--accent-border)] flex items-center justify-center text-xs font-bold text-[var(--accent-primary)] shrink-0">
-                    {initials}
+                  <div className="w-8 h-8 rounded-full overflow-hidden bg-[var(--btn-primary-bg)] flex items-center justify-center text-xs font-bold text-[var(--btn-primary-text)] shrink-0">
+                    {user.avatarUrl ? (
+                      <img src={user.avatarUrl} alt={user.name || 'Avatar'} className="w-full h-full object-cover" />
+                    ) : (
+                      firstLetter
+                    )}
                   </div>
                   <div className="min-w-0 flex-1">
                     <div className="text-xs font-semibold text-[var(--text-primary)] truncate">

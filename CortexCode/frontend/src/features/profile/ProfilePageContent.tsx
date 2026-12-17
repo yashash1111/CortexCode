@@ -134,6 +134,7 @@ export function ProfilePageContent() {
   const [billing, setBilling] = useState<any | null>(null);
 
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const [showAvatarViewer, setShowAvatarViewer] = useState(false);
   const [showCoverPicker, setShowCoverPicker] = useState(false);
   const [customCoverUrl, setCustomCoverUrl] = useState('');
 
@@ -537,10 +538,10 @@ export function ProfilePageContent() {
   if (error || !profile) {
     return (
       <div className="mx-auto max-w-2xl rounded-2xl border border-rose-500/30 bg-rose-500/5 p-8 text-center">
-        <p className="text-sm font-medium text-rose-400">{error || 'Unable to load your profile.'}</p>
+        <p className="text-sm font-medium text-rose-600 dark:text-rose-400">{error || 'Unable to load your profile.'}</p>
         <button
           onClick={loadAll}
-          className="mt-4 inline-flex items-center gap-2 rounded-lg bg-[var(--accent)] px-4 py-2 text-xs font-medium text-white hover:opacity-90"
+          className="mt-4 inline-flex items-center gap-2 rounded-lg bg-[var(--btn-primary-bg)] px-4 py-2 text-xs font-medium text-white hover:opacity-90"
         >
           <RefreshCw className="h-3.5 w-3.5" />
           Retry
@@ -553,15 +554,70 @@ export function ProfilePageContent() {
     ? String(billing.entitlement.planCode || 'Pro').replace('_', ' ').toUpperCase()
     : 'FREE PLAN';
 
-  const initials = (profile.name || profile.email || 'U')
-    .split(' ')
-    .map((p) => p[0])
-    .join('')
-    .slice(0, 2)
-    .toUpperCase();
+  const firstLetter = (profile.name || profile.email || 'U').trim().charAt(0).toUpperCase();
 
   return (
     <div className="mx-auto max-w-6xl space-y-6 pb-12">
+      {/* Full-Size Avatar Lightbox Viewer */}
+      {showAvatarViewer && profile.avatarUrl && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Profile photo preview"
+          onClick={() => setShowAvatarViewer(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl border border-[var(--border-default)] bg-[var(--modal-bg)] p-4 shadow-2xl space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-[var(--text-primary)]">Profile Photo</h3>
+              <button
+                type="button"
+                onClick={() => setShowAvatarViewer(false)}
+                className="rounded-lg p-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] cursor-pointer"
+                aria-label="Close photo preview"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-secondary)]">
+              <img
+                src={profile.avatarUrl}
+                alt={profile.name || 'Profile photo'}
+                className="max-h-[60vh] w-full object-contain"
+              />
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAvatarViewer(false);
+                  fileInputRef.current?.click();
+                }}
+                disabled={uploadingAvatar}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--btn-primary-bg)] hover:bg-[var(--btn-primary-hover)] px-3.5 py-2 text-xs font-semibold text-[var(--btn-primary-text)] cursor-pointer"
+              >
+                <Camera className="h-3.5 w-3.5" />
+                Edit Photo
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowAvatarViewer(false);
+                  void handleAvatarRemove();
+                }}
+                disabled={uploadingAvatar}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/35 bg-rose-500/10 px-3.5 py-2 text-xs font-semibold text-rose-600 dark:text-rose-600 dark:text-rose-400 hover:bg-rose-500/20 cursor-pointer"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Delete Photo
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {/* Cover Customizer Modal (never clipped by header overflow) */}
       {showCoverPicker && (
         <div
@@ -677,26 +733,33 @@ export function ProfilePageContent() {
           <div className="-mt-12 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
             <div className="flex flex-col gap-4 sm:flex-row sm:items-end">
               {/* Avatar */}
-              <div className="relative h-24 w-24 shrink-0 overflow-hidden rounded-2xl border-4 border-[var(--bg-card)] bg-[var(--bg-elevated)] shadow-md">
+              <div className="relative h-24 w-24 shrink-0 overflow-hidden rounded-2xl border-4 border-[var(--bg-card)] bg-[var(--bg-secondary)] shadow-md">
                 {profile.avatarUrl ? (
                   <img
                     src={profile.avatarUrl}
                     alt={profile.name || 'User avatar'}
-                    className="h-full w-full object-cover"
+                    onClick={() => setShowAvatarViewer(true)}
+                    className="h-full w-full object-cover cursor-pointer"
                   />
                 ) : (
-                  <div className="flex h-full w-full items-center justify-center bg-[var(--accent)]/15 text-2xl font-bold text-[var(--accent)]">
-                    {initials}
+                  <div className="flex h-full w-full items-center justify-center bg-[var(--btn-primary-bg)] text-3xl font-bold text-[var(--btn-primary-text)] select-none">
+                    {firstLetter}
                   </div>
                 )}
                 <button
                   type="button"
-                  onClick={() => fileInputRef.current?.click()}
+                  onClick={() => (profile.avatarUrl ? setShowAvatarViewer(true) : fileInputRef.current?.click())}
                   disabled={uploadingAvatar}
-                  title="Upload avatar"
-                  className="absolute inset-0 flex items-center justify-center bg-black/50 text-white opacity-0 transition hover:opacity-100"
+                  title={profile.avatarUrl ? 'View profile photo' : 'Upload profile photo'}
+                  className="absolute inset-0 flex items-center justify-center bg-black/45 text-white opacity-0 transition hover:opacity-100 cursor-pointer"
                 >
-                  {uploadingAvatar ? <Loader2 className="h-5 w-5 animate-spin" /> : <Camera className="h-5 w-5" />}
+                  {uploadingAvatar ? (
+                    <Loader2 className="h-5 w-5 animate-spin" />
+                  ) : profile.avatarUrl ? (
+                    <Eye className="h-5 w-5" />
+                  ) : (
+                    <Camera className="h-5 w-5" />
+                  )}
                 </button>
                 <input
                   ref={fileInputRef}
@@ -713,12 +776,12 @@ export function ProfilePageContent() {
                     {profile.name || 'CortexCode Developer'}
                   </h1>
                   {profile.emailVerified && (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-400">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-700 dark:text-emerald-400">
                       <CheckCircle2 className="h-3 w-3" />
                       Verified
                     </span>
                   )}
-                  <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent)]/15 px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent)]">
+                  <span className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-soft)] border border-[var(--accent-border)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--accent-primary)]">
                     {planLabel}
                   </span>
                 </div>
@@ -726,19 +789,19 @@ export function ProfilePageContent() {
                   {profile.developerRole || 'Software Developer'}
                   {profile.username ? ` • @${profile.username}` : ''}
                 </p>
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--text-muted)]">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--text-secondary)]">
                   <span className="inline-flex items-center gap-1">
-                    <Mail className="h-3.5 w-3.5" />
+                    <Mail className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                     {profile.email}
                   </span>
                   {location && (
                     <span className="inline-flex items-center gap-1">
-                      <MapPin className="h-3.5 w-3.5" />
+                      <MapPin className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                       {location}
                     </span>
                   )}
                   <span className="inline-flex items-center gap-1">
-                    <Calendar className="h-3.5 w-3.5" />
+                    <Calendar className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                     Joined {new Date(profile.createdAt).toLocaleDateString()}
                   </span>
                 </div>
@@ -749,18 +812,37 @@ export function ProfilePageContent() {
               {profile.avatarUrl && (
                 <button
                   type="button"
-                  onClick={handleAvatarRemove}
+                  onClick={() => setShowAvatarViewer(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-secondary)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer"
+                >
+                  <Eye className="h-3.5 w-3.5" />
+                  View Photo
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={uploadingAvatar}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-secondary)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition cursor-pointer disabled:opacity-50"
+              >
+                {uploadingAvatar ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Camera className="h-3.5 w-3.5" />}
+                {profile.avatarUrl ? 'Edit Photo' : 'Upload Photo'}
+              </button>
+              {profile.avatarUrl && (
+                <button
+                  type="button"
+                  onClick={() => void handleAvatarRemove()}
                   disabled={uploadingAvatar}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-default)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-subtle)]"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/35 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-600 dark:text-rose-600 dark:text-rose-400 hover:bg-rose-500/20 transition cursor-pointer disabled:opacity-50"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
-                  Remove Photo
+                  Delete Photo
                 </button>
               )}
               <button
                 type="button"
                 onClick={() => setEditingPersonal((v) => !v)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] hover:bg-[var(--btn-primary-hover)] px-3.5 py-1.5 text-xs font-semibold text-[var(--btn-primary-text)] transition cursor-pointer"
               >
                 <Edit3 className="h-3.5 w-3.5" />
                 {editingPersonal ? 'Close Edit' : 'Edit Profile'}
@@ -785,12 +867,12 @@ export function ProfilePageContent() {
                   Next: {completion.missing.slice(0, 3).join(', ')}
                 </span>
               ) : (
-                <span className="text-emerald-400">All key profile sections complete</span>
+                <span className="text-emerald-700 dark:text-emerald-400">All key profile sections complete</span>
               )}
             </div>
             <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--border-default)]">
               <div
-                className="h-full rounded-full bg-[var(--accent)] transition-all duration-300"
+                className="h-full rounded-full bg-[var(--btn-primary-bg)] transition-all duration-300"
                 style={{ width: `${completion.percent}%` }}
               />
             </div>
@@ -876,7 +958,7 @@ export function ProfilePageContent() {
                   <button
                     type="submit"
                     disabled={savingSection === 'personal'}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 py-2 text-xs font-medium text-white disabled:opacity-60"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-4 py-2 text-xs font-medium text-white disabled:opacity-60"
                   >
                     {savingSection === 'personal' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
                     Save Personal Info
@@ -981,7 +1063,7 @@ export function ProfilePageContent() {
                           <button
                             type="button"
                             onClick={() => setAchievements((prev) => prev.filter((_, i) => i !== idx))}
-                            className="text-[var(--text-muted)] hover:text-rose-400"
+                            className="text-[var(--text-muted)] hover:text-rose-600 dark:text-rose-400"
                           >
                             <X className="h-3.5 w-3.5" />
                           </button>
@@ -1002,7 +1084,7 @@ export function ProfilePageContent() {
                   <button
                     type="submit"
                     disabled={savingSection === 'academic'}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 py-2 text-xs font-medium text-white disabled:opacity-60"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-4 py-2 text-xs font-medium text-white disabled:opacity-60"
                   >
                     {savingSection === 'academic' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
                     Save Details
@@ -1031,7 +1113,7 @@ export function ProfilePageContent() {
                           key={`${ach}-${idx}`}
                           className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-default)] bg-[var(--bg-subtle)] px-3 py-1 text-xs text-[var(--text-primary)]"
                         >
-                          <Award className="h-3 w-3 text-amber-400" />
+                          <Award className="h-3 w-3 text-amber-600 dark:text-amber-400" />
                           {ach}
                         </span>
                       ))}
@@ -1084,7 +1166,7 @@ export function ProfilePageContent() {
                 type="button"
                 onClick={handleAddSkill}
                 disabled={savingSection === 'skills' || !newSkillName.trim()}
-                className="inline-flex items-center gap-1 rounded-xl bg-[var(--accent)] px-3.5 py-2 text-xs font-medium text-white disabled:opacity-50"
+                className="inline-flex items-center gap-1 rounded-xl bg-[var(--btn-primary-bg)] px-3.5 py-2 text-xs font-medium text-white disabled:opacity-50"
               >
                 <Plus className="h-3.5 w-3.5" />
                 Add
@@ -1109,7 +1191,7 @@ export function ProfilePageContent() {
                     <button
                       type="button"
                       onClick={() => handleRemoveSkill(skill.name)}
-                      className="text-[var(--text-muted)] hover:text-rose-400"
+                      className="text-[var(--text-muted)] hover:text-rose-600 dark:text-rose-400"
                       aria-label={`Remove ${skill.name}`}
                     >
                       <X className="h-3.5 w-3.5" />
@@ -1192,7 +1274,7 @@ export function ProfilePageContent() {
                 <button
                   type="submit"
                   disabled={savingSection === 'socials'}
-                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-[var(--accent)] px-4 py-2 text-xs font-medium text-white disabled:opacity-60"
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-[var(--btn-primary-bg)] px-4 py-2 text-xs font-medium text-white disabled:opacity-60"
                 >
                   {savingSection === 'socials' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
                   Save Links
@@ -1204,7 +1286,7 @@ export function ProfilePageContent() {
                 <SocialRow icon={Globe} label="Website" url={websiteUrl} />
                 <SocialRow icon={Link2} label="LinkedIn" url={linkedinUrl} />
                 {connected?.github?.connected && (
-                  <div className="mt-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-emerald-400">
+                  <div className="mt-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-emerald-700 dark:text-emerald-400">
                     GitHub OAuth Connected ({connected.github.username || 'Linked'})
                   </div>
                 )}
@@ -1229,7 +1311,7 @@ export function ProfilePageContent() {
                   onClick={() => handleVisibilityChange(mode)}
                   className={`rounded-lg px-2 py-1.5 text-xs font-medium capitalize transition ${
                     visibility === mode
-                      ? 'bg-[var(--accent)] text-white shadow-sm'
+                      ? 'bg-[var(--btn-primary-bg)] text-white shadow-sm'
                       : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                   }`}
                 >
@@ -1258,7 +1340,7 @@ export function ProfilePageContent() {
                     <span className="inline-flex items-center gap-1 font-medium text-[var(--text-primary)]">
                       {enabled ? (
                         <>
-                          <Eye className="h-3.5 w-3.5 text-emerald-400" /> Visible
+                          <Eye className="h-3.5 w-3.5 text-emerald-700 dark:text-emerald-400" /> Visible
                         </>
                       ) : (
                         <>

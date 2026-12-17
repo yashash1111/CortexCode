@@ -7,6 +7,53 @@ import { verifyPassword } from '../../../shared/utils/password';
 import { revokeUserSessions } from '../../users/services/securityService';
 import { ActivityService } from './activity.service';
 import { EntitlementService } from '../../billing/entitlement.service';
+import { emitRealtimeEvent } from '../../realtime/socket.service';
+
+async function recordProfileActivity(params: {
+  userId: string;
+  email: string;
+  name?: string | null;
+  action: string;
+  title: string;
+  summary: string;
+  metadata?: Record<string, unknown>;
+}) {
+  const eventId = `profile_${params.action}_${params.userId}_${Date.now()}`;
+  try {
+    await Promise.all([
+      prisma.activityLog.create({
+        data: {
+          userId: params.userId,
+          action: params.action,
+          metadata: (params.metadata || {}) as Prisma.InputJsonValue,
+        },
+      }),
+      prisma.securityEvent.create({
+        data: {
+          userId: params.userId,
+          type: params.action.toUpperCase(),
+          success: true,
+        },
+      }),
+    ]);
+  } catch (err) {
+    console.warn('[ProfileService] Failed to persist profile activity:', err);
+  }
+
+  emitRealtimeEvent({
+    eventId,
+    type: 'activity',
+    userId: params.userId,
+    title: params.title,
+    summary: params.summary,
+    data: {
+      action: params.action,
+      email: params.email,
+      name: params.name || params.email,
+      ...(params.metadata || {}),
+    },
+  });
+}
 
 export const AVATAR_UPLOAD_DIR = path.resolve(__dirname, '../../../../uploads/avatars');
 const LOCAL_AVATAR_PREFIX = '/api/profile/avatar/';
@@ -411,6 +458,18 @@ export class ProfileService {
       },
     });
 
+    await recordProfileActivity({
+      userId,
+      email: updated.email,
+      name: updated.name,
+      action: 'profile_updated',
+      title: 'Profile Updated',
+      summary: `${updated.email} updated their profile details`,
+      metadata: {
+        updatedFields: Object.keys(data).filter((k) => (data as Record<string, unknown>)[k] !== undefined),
+      },
+    });
+
     return formatSafeUser(updated);
   }
 
@@ -427,6 +486,19 @@ export class ProfileService {
     const updated = await prisma.user.update({
       where: { id: userId },
       data: { avatarUrl: newAvatarUrl },
+    });
+
+    const isRemoval = !newAvatarUrl;
+    await recordProfileActivity({
+      userId,
+      email: updated.email,
+      name: updated.name,
+      action: isRemoval ? 'profile_photo_deleted' : 'profile_photo_updated',
+      title: isRemoval ? 'Profile Photo Deleted' : 'Profile Photo Updated',
+      summary: isRemoval
+        ? `${updated.email} deleted their profile photo`
+        : `${updated.email} uploaded a new profile photo`,
+      metadata: { hasAvatar: Boolean(newAvatarUrl), avatarUrl: newAvatarUrl },
     });
 
     return formatSafeUser(updated);
@@ -565,6 +637,19 @@ export class ProfileService {
       data: { preferences: finalJson as unknown as Prisma.InputJsonValue },
     });
 
+    const isCoverUpdate = data.coverImageUrl !== undefined;
+    await recordProfileActivity({
+      userId,
+      email: updated.email,
+      name: updated.name,
+      action: isCoverUpdate ? 'profile_cover_updated' : 'profile_preferences_updated',
+      title: isCoverUpdate ? 'Profile Cover Updated' : 'Profile Preferences Updated',
+      summary: isCoverUpdate
+        ? `${updated.email} updated their profile cover`
+        : `${updated.email} updated their profile preferences`,
+      metadata: { updatedKeys: Object.keys(data) },
+    });
+
     return formatSafeUser(updated);
   }
 
@@ -583,6 +668,16 @@ export class ProfileService {
     const updated = await prisma.user.update({
       where: { id: userId },
       data: { skills: deduped as unknown as Prisma.InputJsonValue },
+    });
+
+    await recordProfileActivity({
+      userId,
+      email: updated.email,
+      name: updated.name,
+      action: 'profile_skills_updated',
+      title: 'Profile Skills Updated',
+      summary: `${updated.email} updated their skills (${deduped.length} listed)`,
+      metadata: { skillCount: deduped.length },
     });
 
     return formatSafeUser(updated);
