@@ -25,6 +25,7 @@ coverage
 .env.production.local
 !.env.example
 !**/.env.example
+infrastructure/judge0/judge0.conf
 
 # OS / IDE
 .DS_Store

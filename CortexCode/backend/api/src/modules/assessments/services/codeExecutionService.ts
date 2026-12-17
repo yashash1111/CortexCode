@@ -19,9 +19,19 @@ export interface TestCaseResult {
   runtimeMs: number;
 }
 
+export type ExecutionStatusLabel =
+  | 'Accepted'
+  | 'Wrong Answer'
+  | 'Compilation Error'
+  | 'Runtime Error'
+  | 'Time Limit Exceeded'
+  | 'Memory Limit Exceeded'
+  | 'Execution Service Unavailable';
+
 export interface CodeExecutionResponse {
   success: boolean;
   serviceUnavailable?: boolean;
+  statusLabel?: ExecutionStatusLabel;
   passedCount: number;
   totalCount: number;
   runtimeMs: number;
@@ -92,6 +102,7 @@ async function runViaJudge0(
   stderr: string;
   compileOutput: string;
   timedOut: boolean;
+  memoryExceeded: boolean;
   isCompileError: boolean;
   isInternalError: boolean;
   statusDescription: string;
@@ -148,17 +159,22 @@ async function runViaJudge0(
   const stdout = truncateOutput(decodeBase64(data.stdout));
   const stderr = truncateOutput(decodeBase64(data.stderr) || decodeBase64(data.message));
   const compileOutput = truncateOutput(decodeBase64(data.compile_output));
+  const memoryKb = Number(data.memory || 0);
+  const statusDesc = data.status?.description || 'Unknown';
+  const memoryExceeded =
+    memoryKb >= 128_000 || /memory limit/i.test(statusDesc) || /bad_alloc|out of memory/i.test(stderr);
 
   return {
     stdout,
     stderr,
     compileOutput,
     timedOut: statusId === 5,
+    memoryExceeded,
     isCompileError: statusId === 6 || compileOutput.length > 0,
     isInternalError: statusId === 13 || statusId === 1 || statusId === 2,
-    statusDescription: data.status?.description || 'Unknown',
+    statusDescription: statusDesc,
     runtimeMs: data.time ? Math.round(Number(data.time) * 1000) : Date.now() - t0,
-    memoryKb: Number(data.memory || 0),
+    memoryKb,
   };
 }
 
@@ -191,6 +207,7 @@ export async function executeCandidateCode(
     return {
       success: false,
       serviceUnavailable: true,
+      statusLabel: 'Execution Service Unavailable',
       passedCount: 0,
       totalCount: testCases.length,
       runtimeMs: 0,
@@ -228,6 +245,7 @@ export async function executeCandidateCode(
   let lastError: string | undefined;
   let runnerUnavailable = false;
   let maxMemoryKb = 0;
+  let statusLabel: ExecutionStatusLabel = 'Accepted';
 
   for (let i = 0; i < casesToRun.length; i++) {
     const tc = casesToRun[i];
@@ -240,6 +258,7 @@ export async function executeCandidateCode(
 
       if (j0.isInternalError) {
         runnerUnavailable = true;
+        statusLabel = 'Execution Service Unavailable';
         lastError = `Judge0 internal status: ${j0.statusDescription}`;
         results.push({
           input: stdin,
@@ -253,6 +272,7 @@ export async function executeCandidateCode(
 
       if (j0.isCompileError) {
         const compileMsg = j0.compileOutput || j0.statusDescription || 'Compilation Error';
+        statusLabel = 'Compilation Error';
         lastError = compileMsg;
         // Fail fast on compilation errors so remaining test cases do not waste sandbox quota
         for (let k = i; k < casesToRun.length; k++) {
@@ -267,10 +287,17 @@ export async function executeCandidateCode(
         break;
       }
 
-      if (j0.stderr || j0.timedOut) {
+      if (j0.stderr || j0.timedOut || j0.memoryExceeded) {
         const errText = j0.timedOut
           ? 'Time Limit Exceeded'
-          : j0.stderr || j0.statusDescription;
+          : j0.memoryExceeded
+            ? 'Memory Limit Exceeded'
+            : j0.stderr || j0.statusDescription;
+        statusLabel = j0.timedOut
+          ? 'Time Limit Exceeded'
+          : j0.memoryExceeded
+            ? 'Memory Limit Exceeded'
+            : 'Runtime Error';
         lastError = errText;
         results.push({
           input: stdin,
@@ -307,9 +334,16 @@ export async function executeCandidateCode(
   const totalRuntimeMs = Math.max(1, Date.now() - startTime);
   const memoryMb = maxMemoryKb > 0 ? Math.round(maxMemoryKb / 1024) : 0;
 
+  if (runnerUnavailable) {
+    statusLabel = 'Execution Service Unavailable';
+  } else if (!lastError && passedCount < results.length) {
+    statusLabel = 'Wrong Answer';
+  }
+
   return {
     success: !lastError && passedCount === results.length,
     ...(runnerUnavailable ? { serviceUnavailable: true } : {}),
+    statusLabel,
     passedCount,
     totalCount: results.length,
     runtimeMs: totalRuntimeMs,

@@ -70,7 +70,7 @@ export default function TestTakingWorkbench({
 
   // Coding State
   const [selectedLanguage, setSelectedLanguage] = useState('javascript');
-  const [codeOutput, setCodeOutput] = useState<{ passed?: number; total?: number; passedCount?: number; totalCount?: number; output?: string; status?: string; details?: Array<{ input: string; expected: string; actual: string; passed: boolean }>; stdout?: string; stderr?: string; executionTimeMs?: number } | null>(null);
+  const [codeOutput, setCodeOutput] = useState<{ passed?: number; total?: number; passedCount?: number; totalCount?: number; output?: string; status?: string; statusLabel?: string; serviceUnavailable?: boolean; details?: Array<{ input: string; expected: string; actual: string; passed: boolean }>; stdout?: string; stderr?: string; executionTimeMs?: number } | null>(null);
   const [isRunningCode, setIsRunningCode] = useState(false);
 
   // Server-Authoritative Timer State
@@ -329,6 +329,10 @@ export default function TestTakingWorkbench({
           passedCount: 0,
           totalCount: currentQ.testCases?.length || 0,
           status: 'ERROR',
+          statusLabel:
+            err?.response?.status === 503
+              ? 'Execution Service Unavailable'
+              : 'Runtime Error',
         }
       );
     } finally {
@@ -541,15 +545,26 @@ export default function TestTakingWorkbench({
                   </div>
 
                   {/* Test Execution Output */}
-                  {codeOutput && (
+                  {(isRunningCode || codeOutput) && (
                     <div className="p-3.5 bg-[#121212] border border-[#262626] rounded-lg space-y-2 text-xs font-mono">
                       <div className="flex items-center justify-between text-neutral-400 text-[11px]">
-                        <span>Test Execution Result</span>
-                        <span className={codeOutput.status === 'ERROR' || (codeOutput.passedCount ?? 0) < (codeOutput.totalCount ?? 0) || (codeOutput.totalCount ?? 0) === 0 ? 'text-red-400 font-bold' : 'text-emerald-400 font-bold'}>
-                          {codeOutput.passedCount ?? 0}/{codeOutput.totalCount ?? 0} Passed
+                        <span>
+                          {isRunningCode
+                            ? 'Running in isolated sandbox...'
+                            : codeOutput?.statusLabel ||
+                              ((codeOutput?.passedCount ?? 0) === (codeOutput?.totalCount ?? 0) && (codeOutput?.totalCount ?? 0) > 0
+                                ? 'Accepted'
+                                : 'Wrong Answer')}
                         </span>
+                        {!isRunningCode && codeOutput && (
+                          <span className={codeOutput.status === 'ERROR' || codeOutput.serviceUnavailable || (codeOutput.passedCount ?? 0) < (codeOutput.totalCount ?? 0) || (codeOutput.totalCount ?? 0) === 0 ? 'text-red-400 font-bold' : 'text-emerald-400 font-bold'}>
+                            {codeOutput.passedCount ?? 0}/{codeOutput.totalCount ?? 0} Passed
+                          </span>
+                        )}
                       </div>
-                      <pre className="text-neutral-300 text-[11px] whitespace-pre-wrap">{codeOutput.output}</pre>
+                      {!isRunningCode && codeOutput && (
+                        <pre className="text-neutral-300 text-[11px] whitespace-pre-wrap">{codeOutput.output}</pre>
+                      )}
                     </div>
                   )}
                 </div>
