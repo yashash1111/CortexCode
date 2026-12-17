@@ -58,9 +58,11 @@ function isOriginAllowed(origin?: string): boolean {
   if (!origin) return true;
   const allowedOrigins = [
     process.env.CLIENT_URL,
+    process.env.FRONTEND_URL,
     'https://cortexcode-frontend.vercel.app',
     'https://cortexcode-web.onrender.com',
     'http://localhost:3000',
+    'http://127.0.0.1:3000',
   ].filter(Boolean) as string[];
   return (
     allowedOrigins.includes(origin) ||
@@ -110,20 +112,35 @@ export function initSocketServer(httpServer: http.Server): SocketIOServer {
 
       const user = await prisma.user.findUnique({
         where: { id: payload.userId },
-        select: { id: true, email: true, role: true, accountStatus: true },
+        select: {
+          id: true,
+          email: true,
+          role: true,
+          accountStatus: true,
+          adminRole: {
+            select: { status: true, level: true, sessionLockedAt: true },
+          },
+        },
       });
 
-      if (!user || user.accountStatus === 'SUSPENDED' || user.accountStatus === 'BANNED') {
+      const acctStatus = (user?.accountStatus || '').toLowerCase();
+      if (!user || acctStatus === 'suspended' || acctStatus === 'banned' || acctStatus === 'deleted') {
         return next(new Error('Account is unavailable or suspended.'));
       }
+
+      const isMainSuperAdmin = user.email.trim().toLowerCase() === ADMIN_EMAIL;
+      const hasActiveAdminRole =
+        user.adminRole?.status === 'active' && !user.adminRole?.sessionLockedAt;
+      const isAdmin =
+        isMainSuperAdmin ||
+        hasActiveAdminRole ||
+        user.role === 'ADMIN' ||
+        user.role === 'SUPER_ADMIN';
 
       socket.data.userId = user.id;
       socket.data.email = user.email;
       socket.data.role = user.role;
-      socket.data.isAdmin =
-        user.role === 'ADMIN' ||
-        user.role === 'SUPER_ADMIN' ||
-        user.email.trim().toLowerCase() === ADMIN_EMAIL;
+      socket.data.isAdmin = isAdmin;
 
       return next();
     } catch {

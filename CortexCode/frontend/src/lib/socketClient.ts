@@ -1,7 +1,20 @@
 'use client';
 
 import { io, type Socket } from 'socket.io-client';
-import { getApiUrl } from './apiConfig';
+import { getRealtimeApiUrl } from './apiConfig';
+
+export type RealtimeConnectionState =
+  | 'disconnected'
+  | 'connecting'
+  | 'connected'
+  | 'reconnecting'
+  | 'error';
+
+export interface RealtimeStatusSnapshot {
+  state: RealtimeConnectionState;
+  isAdminAuthorized: boolean;
+  error: string | null;
+}
 
 export interface RealtimeAdminEvent {
   eventId: string;
@@ -25,37 +38,161 @@ export interface RealtimeAdminEvent {
 
 let socketInstance: Socket | null = null;
 const seenEventIds = new Set<string>();
+const statusListeners = new Set<(snapshot: RealtimeStatusSnapshot) => void>();
+
+let currentStatus: RealtimeStatusSnapshot = {
+  state: 'disconnected',
+  isAdminAuthorized: false,
+  error: null,
+};
+
+function notifyStatus(next: Partial<RealtimeStatusSnapshot>) {
+  currentStatus = { ...currentStatus, ...next };
+  statusListeners.forEach((listener) => {
+    try {
+      listener(currentStatus);
+    } catch {
+      /* ignore listener errors */
+    }
+  });
+}
 
 function readAccessToken(): string | undefined {
   if (typeof window === 'undefined') return undefined;
-  return localStorage.getItem('accessToken') || undefined;
+  try {
+    const token = localStorage.getItem('accessToken')?.trim();
+    return token && token.split('.').length === 3 ? token : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function getRealtimeStatus(): RealtimeStatusSnapshot {
+  return currentStatus;
+}
+
+export function subscribeRealtimeStatus(
+  listener: (snapshot: RealtimeStatusSnapshot) => void
+): () => void {
+  statusListeners.add(listener);
+  listener(currentStatus);
+  return () => {
+    statusListeners.delete(listener);
+  };
 }
 
 export function getRealtimeSocket(): Socket | null {
   if (typeof window === 'undefined') return null;
+
+  const backendUrl = getRealtimeApiUrl();
+  if (!backendUrl) {
+    const msg = 'Realtime backend URL not configured (NEXT_PUBLIC_API_URL).';
+    console.warn('[SocketClient]', msg);
+    notifyStatus({ state: 'error', isAdminAuthorized: false, error: msg });
+    return null;
+  }
+
   if (socketInstance) {
-    if (!socketInstance.connected) {
+    if (!socketInstance.connected && !socketInstance.active) {
       socketInstance.auth = { token: readAccessToken() };
+      notifyStatus({ state: 'connecting', error: null });
       socketInstance.connect();
     }
     return socketInstance;
   }
 
-  const baseUrl = getApiUrl();
-  socketInstance = io(baseUrl, {
+  notifyStatus({ state: 'connecting', isAdminAuthorized: false, error: null });
+
+  const socket = io(backendUrl, {
     withCredentials: true,
     transports: ['websocket', 'polling'],
     autoConnect: true,
     reconnection: true,
-    reconnectionAttempts: Infinity,
-    reconnectionDelay: 1000,
-    reconnectionDelayMax: 8000,
-    auth: {
-      token: readAccessToken(),
+    reconnectionAttempts: 10,
+    reconnectionDelay: 1500,
+    reconnectionDelayMax: 10000,
+    timeout: 10000,
+    auth: (cb) => {
+      cb({ token: readAccessToken() });
     },
   });
 
+  socket.on('connect', () => {
+    // Wait for server `realtime:connected` acknowledgment to confirm authorization
+    notifyStatus({ state: 'connecting', error: null });
+  });
+
+  socket.on('realtime:connected', (payload: { isAdmin?: boolean }) => {
+    notifyStatus({
+      state: 'connected',
+      isAdminAuthorized: Boolean(payload?.isAdmin),
+      error: null,
+    });
+  });
+
+  socket.on('disconnect', (reason) => {
+    const isIntentional = reason === 'io client disconnect';
+    notifyStatus({
+      state: isIntentional ? 'disconnected' : 'reconnecting',
+      isAdminAuthorized: false,
+      error: isIntentional ? null : `Disconnected (${reason})`,
+    });
+  });
+
+  socket.on('connect_error', (err) => {
+    const safeMsg = err?.message || 'Realtime connection failed';
+    console.warn('[SocketClient] Connection error:', safeMsg);
+    notifyStatus({
+      state: 'error',
+      isAdminAuthorized: false,
+      error: safeMsg,
+    });
+  });
+
+  socket.io.on('reconnect_attempt', () => {
+    notifyStatus({ state: 'reconnecting', isAdminAuthorized: false });
+  });
+
+  socket.io.on('reconnect_failed', () => {
+    notifyStatus({
+      state: 'error',
+      isAdminAuthorized: false,
+      error: 'Unable to reconnect to realtime server.',
+    });
+  });
+
+  socketInstance = socket;
   return socketInstance;
+}
+
+export function refreshRealtimeSocketAuth(): void {
+  if (!socketInstance) return;
+  socketInstance.auth = { token: readAccessToken() };
+  if (socketInstance.connected) {
+    socketInstance.disconnect();
+  }
+  notifyStatus({ state: 'connecting', isAdminAuthorized: false, error: null });
+  socketInstance.connect();
+}
+
+export function reconnectRealtimeSocket(): void {
+  if (!socketInstance) {
+    getRealtimeSocket();
+    return;
+  }
+  socketInstance.auth = { token: readAccessToken() };
+  notifyStatus({ state: 'connecting', isAdminAuthorized: false, error: null });
+  socketInstance.connect();
+}
+
+export function disconnectRealtimeSocket(): void {
+  if (socketInstance) {
+    socketInstance.removeAllListeners();
+    socketInstance.disconnect();
+    socketInstance = null;
+  }
+  seenEventIds.clear();
+  notifyStatus({ state: 'disconnected', isAdminAuthorized: false, error: null });
 }
 
 export function isDuplicateRealtimeEvent(eventId?: string): boolean {

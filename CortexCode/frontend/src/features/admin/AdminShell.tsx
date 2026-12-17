@@ -73,6 +73,9 @@ interface AdminShellProps {
   refreshing: boolean;
   onRefresh: () => void;
   lastUpdated: Date | null;
+  realtimeState?: 'disconnected' | 'connecting' | 'connected' | 'reconnecting' | 'error';
+  realtimeError?: string | null;
+  onReconnectRealtime?: () => void;
   children: React.ReactNode;
 }
 
@@ -94,6 +97,9 @@ export function AdminShell({
   refreshing,
   onRefresh,
   lastUpdated,
+  realtimeState = 'disconnected',
+  realtimeError,
+  onReconnectRealtime,
   children,
 }: AdminShellProps) {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -386,6 +392,48 @@ export function AdminShell({
             >
               <Lock className="w-3.5 h-3.5" />
               <span className="hidden md:inline">{locking ? 'Locking...' : 'Lock Session'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if ((realtimeState === 'error' || realtimeState === 'disconnected') && onReconnectRealtime) {
+                  onReconnectRealtime();
+                }
+              }}
+              title={
+                realtimeState === 'connected'
+                  ? 'Realtime Socket.IO connected to admin channel'
+                  : realtimeError || `Realtime status: ${realtimeState}`
+              }
+              className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-semibold transition-colors ${
+                realtimeState === 'connected'
+                  ? 'bg-emerald-500/10 border-emerald-500/25 text-emerald-600 dark:text-emerald-400 cursor-default'
+                  : realtimeState === 'connecting' || realtimeState === 'reconnecting'
+                    ? 'bg-amber-500/10 border-amber-500/25 text-amber-600 dark:text-amber-400 cursor-default'
+                    : 'bg-rose-500/10 border-rose-500/25 text-rose-600 dark:text-rose-400 hover:bg-rose-500/20 cursor-pointer'
+              }`}
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  realtimeState === 'connected'
+                    ? 'bg-emerald-500'
+                    : realtimeState === 'connecting' || realtimeState === 'reconnecting'
+                      ? 'bg-amber-500'
+                      : 'bg-rose-500'
+                }`}
+              />
+              <span>
+                {realtimeState === 'connected'
+                  ? 'Connected'
+                  : realtimeState === 'reconnecting'
+                    ? 'Reconnecting'
+                    : realtimeState === 'connecting'
+                      ? 'Connecting'
+                      : realtimeState === 'error'
+                        ? 'Offline (Retry)'
+                        : 'Disconnected'}
+              </span>
             </button>
 
             <button

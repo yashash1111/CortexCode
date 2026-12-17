@@ -7,7 +7,14 @@ import { ProtectedRoute } from '@/features/auth/ProtectedRoute';
 import { useAuth } from '@/providers/AuthProvider';
 import { useToast } from '@/providers/ToastProvider';
 import { apiClient } from '@/lib/apiClient';
-import { getRealtimeSocket, isDuplicateRealtimeEvent, type RealtimeAdminEvent } from '@/lib/socketClient';
+import {
+  getRealtimeSocket,
+  isDuplicateRealtimeEvent,
+  reconnectRealtimeSocket,
+  subscribeRealtimeStatus,
+  type RealtimeAdminEvent,
+  type RealtimeStatusSnapshot,
+} from '@/lib/socketClient';
 import { AdminShell } from '@/features/admin/AdminShell';
 import { OverviewSection } from '@/features/admin/OverviewSection';
 import { UsersSection } from '@/features/admin/UsersSection';
@@ -39,6 +46,11 @@ function AdminControlCenterInner() {
   const [refreshing, setRefreshing] = useState(false);
   const [tabLoading, setTabLoading] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
+  const [realtimeStatus, setRealtimeStatus] = useState<RealtimeStatusSnapshot>({
+    state: 'disconnected',
+    isAdminAuthorized: false,
+    error: null,
+  });
 
   // Section states
   const [overview, setOverview] = useState<OverviewMetrics | null>(null);
@@ -224,6 +236,7 @@ function AdminControlCenterInner() {
   useEffect(() => {
     if (accessState !== 'authorized') return;
 
+    const unsubscribeStatus = subscribeRealtimeStatus(setRealtimeStatus);
     const socket = getRealtimeSocket();
     const handleAdminEvent = (evt: RealtimeAdminEvent) => {
       if (isDuplicateRealtimeEvent(evt?.eventId)) return;
@@ -240,6 +253,7 @@ function AdminControlCenterInner() {
     }, 30_000);
 
     return () => {
+      unsubscribeStatus();
       socket?.off('admin:event', handleAdminEvent);
       clearInterval(timer);
     };
@@ -443,6 +457,19 @@ function AdminControlCenterInner() {
       refreshing={refreshing}
       onRefresh={() => void handleRefresh()}
       lastUpdated={lastUpdated}
+      realtimeState={
+        realtimeStatus.state === 'connected' && realtimeStatus.isAdminAuthorized
+          ? 'connected'
+          : realtimeStatus.state === 'connected'
+            ? 'error'
+            : realtimeStatus.state
+      }
+      realtimeError={
+        realtimeStatus.state === 'connected' && !realtimeStatus.isAdminAuthorized
+          ? 'Admin realtime channel not authorized'
+          : realtimeStatus.error
+      }
+      onReconnectRealtime={reconnectRealtimeSocket}
     >
       {statusMsg && (
         <div

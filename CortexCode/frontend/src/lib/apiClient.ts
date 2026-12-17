@@ -1,20 +1,44 @@
 import axios from 'axios';
-import { getApiUrl } from './apiConfig';
+import { getApiUrl, isTrustedApiTarget } from './apiConfig';
+import { disconnectRealtimeSocket, refreshRealtimeSocketAuth } from './socketClient';
 
 export const apiClient = axios.create({
   baseURL: getApiUrl(),
   withCredentials: true,
-  timeout: 8000,
+  timeout: 10000,
   headers: {
-    'Content-Type': 'application/json'
+    'Content-Type': 'application/json',
+  },
+});
+
+function readValidAccessToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const token = localStorage.getItem('accessToken')?.trim();
+    if (!token || token.split('.').length !== 3) return null;
+    return token;
+  } catch {
+    return null;
   }
+}
+
+// Request Interceptor: attach Authorization Bearer token for trusted CortexCode API origins
+apiClient.interceptors.request.use((config) => {
+  if (isTrustedApiTarget(config.url, config.baseURL)) {
+    const token = readValidAccessToken();
+    if (token && !config.headers?.Authorization) {
+      config.headers = config.headers || {};
+      config.headers.Authorization = `Bearer ${token}`;
+    }
+  }
+  return config;
 });
 
 let isRefreshing = false;
 let failedQueue: Array<{ resolve: (value?: unknown) => void; reject: (reason?: unknown) => void }> = [];
 
 const processQueue = (error: Error | null) => {
-  failedQueue.forEach(prom => {
+  failedQueue.forEach((prom) => {
     if (error) {
       prom.reject(error);
     } else {
@@ -24,7 +48,7 @@ const processQueue = (error: Error | null) => {
   failedQueue = [];
 };
 
-// Response Interceptor for automatic HTTP-Only cookie token refresh
+// Response Interceptor: automatic token refresh on 401 (supports both HttpOnly cookies and Bearer tokens)
 apiClient.interceptors.response.use(
   (response) => response,
   async (error) => {
@@ -36,29 +60,46 @@ apiClient.interceptors.response.use(
       originalRequest?.url?.includes('/api/auth/me') ||
       originalRequest?.url?.includes('/api/auth/refresh');
 
-    // Check if error is 401 Unauthorized and not an auth endpoint
-    if (error.response?.status === 401 && !originalRequest._retry && !isAuthRoute) {
+    if (error.response?.status === 401 && originalRequest && !originalRequest._retry && !isAuthRoute) {
       if (isRefreshing) {
         return new Promise((resolve, reject) => {
           failedQueue.push({ resolve, reject });
-        }).then(() => {
-          return apiClient(originalRequest);
-        }).catch(err => {
-          return Promise.reject(err);
-        });
+        })
+          .then(() => {
+            const fresh = readValidAccessToken();
+            if (fresh) {
+              originalRequest.headers = originalRequest.headers || {};
+              originalRequest.headers.Authorization = `Bearer ${fresh}`;
+            }
+            return apiClient(originalRequest);
+          })
+          .catch((err) => Promise.reject(err));
       }
 
       originalRequest._retry = true;
       isRefreshing = true;
 
       try {
-        await apiClient.post('/api/auth/refresh');
+        const refreshRes = await apiClient.post('/api/auth/refresh');
+        const newAccessToken = refreshRes.data?.data?.accessToken;
+        if (typeof window !== 'undefined' && typeof newAccessToken === 'string' && newAccessToken.trim()) {
+          localStorage.setItem('accessToken', newAccessToken.trim());
+          refreshRealtimeSocketAuth();
+        }
         processQueue(null);
+        const fresh = readValidAccessToken();
+        if (fresh) {
+          originalRequest.headers = originalRequest.headers || {};
+          originalRequest.headers.Authorization = `Bearer ${fresh}`;
+        }
         return apiClient(originalRequest);
       } catch (refreshError: unknown) {
         processQueue(refreshError instanceof Error ? refreshError : new Error('Token refresh failed'));
         if (typeof window !== 'undefined') {
           localStorage.removeItem('cortexcode_user');
+          localStorage.removeItem('accessToken');
+          localStorage.removeItem('refreshToken');
+          disconnectRealtimeSocket();
         }
         return Promise.reject(refreshError);
       } finally {

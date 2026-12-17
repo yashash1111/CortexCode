@@ -4,6 +4,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback } fr
 import { useRouter } from 'next/navigation';
 import { apiClient } from '@/lib/apiClient';
 import { signOutFirebase } from '@/lib/firebase';
+import { disconnectRealtimeSocket, refreshRealtimeSocketAuth } from '@/lib/socketClient';
 
 export interface User {
   id?: string;
@@ -48,6 +49,7 @@ function clearStoredSession() {
     localStorage.removeItem('cortexcode_user');
     localStorage.removeItem('accessToken');
     localStorage.removeItem('refreshToken');
+    disconnectRealtimeSocket();
   } catch { /* ignore */ }
 }
 
@@ -150,6 +152,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (typeof window !== 'undefined') {
           sessionStorage.setItem(SESSION_ACTIVE_KEY, '1');
           localStorage.setItem('cortexcode_user', JSON.stringify(authenticatedUser));
+          if (typeof response.data?.data?.accessToken === 'string' && response.data.data.accessToken.trim()) {
+            localStorage.setItem('accessToken', response.data.data.accessToken.trim());
+            refreshRealtimeSocketAuth();
+          }
           localStorage.setItem('cortexcode_start_new_chat', '1');
         }
       } else {
@@ -170,6 +176,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (typeof window !== 'undefined') {
           sessionStorage.setItem(SESSION_ACTIVE_KEY, '1');
           localStorage.setItem('cortexcode_user', JSON.stringify(registeredUser));
+          if (typeof response.data?.data?.accessToken === 'string' && response.data.data.accessToken.trim()) {
+            localStorage.setItem('accessToken', response.data.data.accessToken.trim());
+            refreshRealtimeSocketAuth();
+          }
         }
       } else {
         throw new Error(response.data?.error?.message || 'Registration failed.');
