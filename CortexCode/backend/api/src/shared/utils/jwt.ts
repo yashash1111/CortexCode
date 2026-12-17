@@ -11,10 +11,12 @@ function getRequiredSecret(envKey: string): string {
 
 export interface JwtPayload {
   userId: string;
+  sid?: string;
 }
 
-export const generateAccessToken = (userId: string): string => {
-  return jwt.sign({ userId }, getRequiredSecret('JWT_SECRET'), { expiresIn: '15m' });
+export const generateAccessToken = (userId: string, sid?: string): string => {
+  const payload: JwtPayload = sid ? { userId, sid } : { userId };
+  return jwt.sign(payload, getRequiredSecret('JWT_SECRET'), { expiresIn: '15m' });
 };
 
 export const generateRefreshToken = (userId: string): string => {

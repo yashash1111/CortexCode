@@ -15,7 +15,9 @@ export const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ childr
 
   useEffect(() => {
     if (mounted && !loading && !user) {
-      const target = pathname && pathname !== '/' ? `?redirect=${encodeURIComponent(pathname)}` : '';
+      const search = typeof window !== 'undefined' ? window.location.search : '';
+      const fullPath = `${pathname || ''}${search || ''}`;
+      const target = fullPath && fullPath !== '/' ? `?redirect=${encodeURIComponent(fullPath)}` : '';
       router.replace(`/login${target}`);
     }
   }, [mounted, loading, user, pathname, router]);

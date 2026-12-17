@@ -3,6 +3,7 @@ import prisma from '../../../config/prisma';
 import { hashPassword, verifyPassword } from '../../../shared/utils/password';
 import { generateAccessToken, generateRefreshToken, verifyRefreshToken } from '../../../shared/utils/jwt';
 import { isMainSuperAdminEmail } from '../../admin/services/adminHierarchy';
+import { disconnectUserSockets } from '../../realtime/socket.service';
 
 function hashRefreshToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
@@ -32,18 +33,40 @@ export class AuthService {
       },
     });
 
-    const accessToken = generateAccessToken(user.id);
+    const isMainAdmin = isMainSuperAdminEmail(user.email);
+
+    if (isMainAdmin) {
+      // Strictly invalidate all previous Main Admin sessions across other devices/browsers
+      await prisma.refreshToken.updateMany({
+        where: { userId: user.id, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      await prisma.adminSession.updateMany({
+        where: { userId: user.id, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      disconnectUserSockets(user.id, 'new_admin_login');
+    }
+
     const refreshToken = generateRefreshToken(user.id);
 
     const expiresAt = new Date();
-    expiresAt.setDate(expiresAt.getDate() + 7);
-    await prisma.refreshToken.create({
+    if (isMainAdmin) {
+      // Server-side 12h cap for Main Admin; browser cookie is session-only
+      expiresAt.setHours(expiresAt.getHours() + 12);
+    } else {
+      expiresAt.setDate(expiresAt.getDate() + 7);
+    }
+
+    const createdSession = await prisma.refreshToken.create({
       data: {
         userId: user.id,
         tokenHash: hashRefreshToken(refreshToken),
         expiresAt,
       },
     });
+
+    const accessToken = generateAccessToken(user.id, createdSession.id);
 
     const { passwordHash, ...safeUser } = user;
     return { user: safeUser, accessToken, refreshToken };
@@ -71,18 +94,40 @@ export class AuthService {
       data: { lastLoginAt: new Date() },
     }).catch(() => {});
 
-    const accessToken = generateAccessToken(user.id);
+    const isMainAdmin = isMainSuperAdminEmail(user.email);
+
+    if (isMainAdmin) {
+      // Strictly invalidate all previous Main Admin sessions across other devices/browsers
+      await prisma.refreshToken.updateMany({
+        where: { userId: user.id, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      await prisma.adminSession.updateMany({
+        where: { userId: user.id, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      disconnectUserSockets(user.id, 'new_admin_login');
+    }
+
     const refreshToken = generateRefreshToken(user.id);
 
     const expiresAt = new Date();
-    expiresAt.setDate(expiresAt.getDate() + 7);
-    await prisma.refreshToken.create({
+    if (isMainAdmin) {
+      // Server-side 12h cap for Main Admin; browser cookie is session-only
+      expiresAt.setHours(expiresAt.getHours() + 12);
+    } else {
+      expiresAt.setDate(expiresAt.getDate() + 7);
+    }
+
+    const createdSession = await prisma.refreshToken.create({
       data: {
         userId: user.id,
         tokenHash: hashRefreshToken(refreshToken),
         expiresAt,
       },
     });
+
+    const accessToken = generateAccessToken(user.id, createdSession.id);
 
     const { passwordHash, ...safeUser } = user;
     return { user: safeUser, accessToken, refreshToken };
@@ -120,12 +165,17 @@ export class AuthService {
       data: { revokedAt: new Date() },
     });
 
-    const newAccessToken = generateAccessToken(user.id);
+    const isMainAdmin = isMainSuperAdminEmail(user.email);
     const newRefreshToken = generateRefreshToken(user.id);
 
     const expiresAt = new Date();
-    expiresAt.setDate(expiresAt.getDate() + 7);
-    await prisma.refreshToken.create({
+    if (isMainAdmin) {
+      expiresAt.setHours(expiresAt.getHours() + 12);
+    } else {
+      expiresAt.setDate(expiresAt.getDate() + 7);
+    }
+
+    const createdSession = await prisma.refreshToken.create({
       data: {
         userId: user.id,
         tokenHash: hashRefreshToken(newRefreshToken),
@@ -133,7 +183,31 @@ export class AuthService {
       },
     });
 
+    const newAccessToken = generateAccessToken(user.id, createdSession.id);
+
     return { user, accessToken: newAccessToken, refreshToken: newRefreshToken };
+  }
+
+  static async logoutSession(userId?: string, refreshToken?: string) {
+    const now = new Date();
+    if (refreshToken) {
+      const tokenHash = hashRefreshToken(refreshToken);
+      await prisma.refreshToken.updateMany({
+        where: { tokenHash, revokedAt: null },
+        data: { revokedAt: now },
+      });
+    }
+    if (userId) {
+      await prisma.refreshToken.updateMany({
+        where: { userId, revokedAt: null },
+        data: { revokedAt: now },
+      });
+      await prisma.adminSession.updateMany({
+        where: { userId, revokedAt: null },
+        data: { revokedAt: now },
+      });
+      disconnectUserSockets(userId, 'logout');
+    }
   }
 
   static async updatePasswordByEmail(email: string, hashedPassword: string) {

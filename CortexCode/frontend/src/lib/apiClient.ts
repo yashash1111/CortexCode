@@ -14,7 +14,9 @@ export const apiClient = axios.create({
 export function readValidAccessToken(): string | null {
   if (typeof window === 'undefined') return null;
   try {
-    const token = localStorage.getItem('accessToken')?.trim();
+    const token =
+      sessionStorage.getItem('accessToken')?.trim() ||
+      localStorage.getItem('accessToken')?.trim();
     if (!token || token.split('.').length !== 3) return null;
     return token;
   } catch {
@@ -112,8 +114,17 @@ apiClient.interceptors.response.use(
       try {
         const refreshRes = await apiClient.post('/api/auth/refresh');
         const newAccessToken = refreshRes.data?.data?.accessToken;
+        const refreshedUser = refreshRes.data?.data?.user;
+        const isMainAdmin =
+          String(refreshedUser?.email || '').trim().toLowerCase() === 'yashashyash1@gmail.com' ||
+          Boolean(sessionStorage.getItem('accessToken') || sessionStorage.getItem('cortexcode_user'));
         if (typeof window !== 'undefined' && typeof newAccessToken === 'string' && newAccessToken.trim()) {
-          localStorage.setItem('accessToken', newAccessToken.trim());
+          if (isMainAdmin) {
+            sessionStorage.setItem('accessToken', newAccessToken.trim());
+            localStorage.removeItem('accessToken');
+          } else {
+            localStorage.setItem('accessToken', newAccessToken.trim());
+          }
           refreshRealtimeSocketAuth();
         }
         processQueue(null);
@@ -126,6 +137,9 @@ apiClient.interceptors.response.use(
       } catch (refreshError: unknown) {
         processQueue(refreshError instanceof Error ? refreshError : new Error('Token refresh failed'));
         if (typeof window !== 'undefined') {
+          sessionStorage.removeItem('cortexcode_session_active');
+          sessionStorage.removeItem('cortexcode_user');
+          sessionStorage.removeItem('accessToken');
           localStorage.removeItem('cortexcode_user');
           localStorage.removeItem('accessToken');
           localStorage.removeItem('refreshToken');

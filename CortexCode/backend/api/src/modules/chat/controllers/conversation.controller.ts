@@ -418,4 +418,44 @@ export class ConversationController {
       }
     }
   }
+
+  static async createShare(req: Request, res: Response) {
+    try {
+      const userId = req.user!.userId;
+      const expiresInHours =
+        typeof req.body?.expiresInHours === 'number' ? req.body.expiresInHours : undefined;
+      const share = await ConversationService.createShareLink(userId, req.params.id, expiresInHours);
+      res.status(201).json({ success: true, data: share });
+    } catch (err: any) {
+      res.status(err?.status || 500).json({
+        success: false,
+        error: { message: redactSecrets(err?.message || 'Failed to create share link') },
+      });
+    }
+  }
+
+  static async revokeShare(req: Request, res: Response) {
+    try {
+      const userId = req.user!.userId;
+      const result = await ConversationService.revokeShareLink(userId, req.params.id);
+      res.json({ success: true, data: result });
+    } catch (err: any) {
+      res.status(err?.status || 500).json({
+        success: false,
+        error: { message: redactSecrets(err?.message || 'Failed to revoke share link') },
+      });
+    }
+  }
+
+  static async getShared(req: Request, res: Response) {
+    try {
+      const data = await ConversationService.getSharedConversation(req.params.token);
+      res.json({ success: true, data });
+    } catch (err: any) {
+      res.status(err?.status || 500).json({
+        success: false,
+        error: { message: redactSecrets(err?.message || 'Shared conversation unavailable') },
+      });
+    }
+  }
 }

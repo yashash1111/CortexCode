@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import prisma from '../../../config/prisma';
 import { AIGateway, GatewayMessage } from '../../ai/services/aiGateway';
 import { AIService } from '../../ai/services/aiService';
@@ -165,15 +166,21 @@ export class ConversationService {
   }
 
   static async getConversation(userId: string, id: string): Promise<ConversationItemDTO | null> {
-    const conv = await prisma.conversation.findFirst({
-      where: { id, userId },
+    const conv = await prisma.conversation.findUnique({
+      where: { id },
       include: {
         messages: {
           orderBy: { createdAt: 'asc' },
         },
       },
     });
-    return conv ? toConversationDTO(conv) : null;
+    if (!conv) return null;
+    if (conv.userId !== userId) {
+      const err = new Error('You do not have permission to access this conversation.') as Error & { status?: number };
+      err.status = 403;
+      throw err;
+    }
+    return toConversationDTO(conv);
   }
 
   static async updateConversation(
@@ -393,6 +400,123 @@ export class ConversationService {
       conversationId: ctx.conversation.id,
       message: ctx.userMessage,
       aiResponse,
+    };
+  }
+
+  static async createShareLink(userId: string, conversationId: string, expiresInHours?: number) {
+    const conv = await prisma.conversation.findUnique({
+      where: { id: conversationId },
+      select: { id: true, userId: true },
+    });
+    if (!conv) {
+      const err = new Error('Conversation not found') as Error & { status?: number };
+      err.status = 404;
+      throw err;
+    }
+    if (conv.userId !== userId) {
+      const err = new Error('You do not have permission to share this conversation.') as Error & { status?: number };
+      err.status = 403;
+      throw err;
+    }
+
+    const rawToken = crypto.randomBytes(24).toString('base64url');
+    const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+    const expiresAt =
+      typeof expiresInHours === 'number' && Number.isFinite(expiresInHours) && expiresInHours > 0
+        ? new Date(Date.now() + Math.min(expiresInHours, 24 * 90) * 60 * 60 * 1000)
+        : null;
+
+    await prisma.conversationShare.updateMany({
+      where: { conversationId, ownerId: userId, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+
+    const created = await prisma.conversationShare.create({
+      data: {
+        conversationId,
+        ownerId: userId,
+        tokenHash,
+        permission: 'read_only',
+        expiresAt,
+      },
+    });
+
+    return {
+      shareId: created.id,
+      token: rawToken,
+      permission: created.permission,
+      expiresAt: created.expiresAt,
+      createdAt: created.createdAt,
+    };
+  }
+
+  static async revokeShareLink(userId: string, conversationId: string) {
+    const conv = await prisma.conversation.findUnique({
+      where: { id: conversationId },
+      select: { id: true, userId: true },
+    });
+    if (!conv) {
+      const err = new Error('Conversation not found') as Error & { status?: number };
+      err.status = 404;
+      throw err;
+    }
+    if (conv.userId !== userId) {
+      const err = new Error('You do not have permission to revoke sharing for this conversation.') as Error & { status?: number };
+      err.status = 403;
+      throw err;
+    }
+
+    const result = await prisma.conversationShare.updateMany({
+      where: { conversationId, ownerId: userId, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+
+    return { revokedCount: result.count };
+  }
+
+  static async getSharedConversation(rawToken: string) {
+    const trimmed = (rawToken || '').trim();
+    if (!trimmed || trimmed.length < 16) {
+      const err = new Error('Invalid share token.') as Error & { status?: number };
+      err.status = 404;
+      throw err;
+    }
+
+    const tokenHash = crypto.createHash('sha256').update(trimmed).digest('hex');
+    const share = await prisma.conversationShare.findUnique({
+      where: { tokenHash },
+      include: {
+        conversation: {
+          include: {
+            messages: {
+              orderBy: { createdAt: 'asc' },
+            },
+          },
+        },
+      },
+    });
+
+    if (!share || share.revokedAt || (share.expiresAt && share.expiresAt <= new Date())) {
+      const err = new Error('Shared conversation link is invalid, expired, or has been revoked.') as Error & { status?: number };
+      err.status = 404;
+      throw err;
+    }
+
+    return {
+      id: share.conversation.id,
+      title: share.conversation.title,
+      model: share.conversation.model,
+      permission: share.permission,
+      expiresAt: share.expiresAt,
+      createdAt: share.conversation.createdAt,
+      messages: share.conversation.messages.map((m) => ({
+        id: m.id,
+        role: m.role as 'user' | 'assistant' | 'system',
+        content: m.content,
+        mode: m.mode,
+        model: m.model,
+        timestamp: m.createdAt.toISOString(),
+      })),
     };
   }
 }

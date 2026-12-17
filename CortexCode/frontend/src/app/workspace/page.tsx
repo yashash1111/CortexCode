@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import {
   Menu, Sparkles, ChevronDown, Activity, LogOut, X,
   BarChart3, TrendingUp, Zap, MessageSquare, Code2, FileText,
-  Search, Target, Bot, ShieldCheck, Briefcase
+  Search, Target, Bot, ShieldCheck, Briefcase, Share2
 } from 'lucide-react';
 import NotificationBell, { type AppNotification, type AppNotificationType } from '@/components/NotificationBell';
 import UserAvatarDropdown from '@/components/UserAvatarDropdown';
@@ -378,9 +378,33 @@ function WorkspaceContent() {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, isGenerating]);
 
-  // Sync conversations from Prisma backend when authenticated
+  // Sync conversations from Prisma backend when authenticated (+ load direct ?chat= link)
   useEffect(() => {
     if (!user) return;
+    const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+    const requestedChatId = params?.get('chat') || params?.get('conversationId') || null;
+
+    if (requestedChatId && requestedChatId !== DEFAULT_CONV_ID) {
+      apiClient
+        .get(`/api/conversations/${encodeURIComponent(requestedChatId)}`)
+        .then((res) => {
+          const conv = res.data?.data as { id: string; title?: string; messages?: WorkspaceMessage[] } | undefined;
+          if (conv?.id) {
+            setActiveConvId(conv.id);
+            setMessages(Array.isArray(conv.messages) ? conv.messages : []);
+            setActiveWorkspaceTab('chat');
+          }
+        })
+        .catch((err: unknown) => {
+          const status = (err as { response?: { status?: number } })?.response?.status;
+          if (status === 403) {
+            toast.showError('Access Denied', 'You do not have permission to view this private chat.');
+          } else {
+            toast.showError('Conversation Not Found', 'This chat link does not exist or is no longer available.');
+          }
+        });
+    }
+
     apiClient
       .get('/api/conversations')
       .then((res) => {
@@ -390,7 +414,7 @@ function WorkspaceContent() {
         if (total > 0) {
           setConversations(grouped);
           const firstConv = Object.values(grouped).flat()[0];
-          if (firstConv && (!activeConvId || activeConvId === DEFAULT_CONV_ID)) {
+          if (!requestedChatId && firstConv && (!activeConvId || activeConvId === DEFAULT_CONV_ID)) {
             setActiveConvId(firstConv.id);
             const convMsgs = (firstConv as unknown as { messages?: WorkspaceMessage[] }).messages;
             if (Array.isArray(convMsgs) && convMsgs.length > 0) {
@@ -449,6 +473,9 @@ function WorkspaceContent() {
   // Handle Select Conversation
   const handleSelectConversation = async (id: string) => {
     setActiveConvId(id);
+    if (typeof window !== 'undefined' && id && id !== DEFAULT_CONV_ID) {
+      window.history.replaceState(null, '', `/workspace?chat=${encodeURIComponent(id)}`);
+    }
     try {
       const res = await apiClient.get(`/api/conversations/${id}`);
       const conv = res.data?.data as { title?: string; messages?: WorkspaceMessage[] } | undefined;
@@ -457,8 +484,17 @@ function WorkspaceContent() {
         if (conv.title) toast.showInfo('Conversation Loaded', `Opened "${conv.title}"`);
         return;
       }
-    } catch {
-      // Fallback to localStorage cache
+    } catch (err: unknown) {
+      const status = (err as { response?: { status?: number } })?.response?.status;
+      if (status === 403) {
+        toast.showError('Access Denied', 'You do not have permission to access this conversation.');
+        return;
+      }
+      if (status === 404) {
+        toast.showError('Not Found', 'This conversation could not be found.');
+        return;
+      }
+      // Fallback to localStorage cache only on offline/network errors
     }
 
     try {
@@ -473,6 +509,24 @@ function WorkspaceContent() {
     });
     if (found) {
       toast.showInfo('Conversation Loaded', `Opened "${(found as WorkspaceConversation).title}"`);
+    }
+  };
+
+  // Share Conversation (creates cryptographically secure read-only token)
+  const handleShareConversation = async () => {
+    if (!activeConvId || activeConvId === DEFAULT_CONV_ID) return;
+    try {
+      const res = await apiClient.post(`/api/conversations/${encodeURIComponent(activeConvId)}/share`, {
+        expiresInHours: 168, // 7 days
+      });
+      const token = res.data?.data?.token as string | undefined;
+      if (token && typeof window !== 'undefined') {
+        const shareUrl = `${window.location.origin}/shared/${encodeURIComponent(token)}`;
+        await navigator.clipboard?.writeText(shareUrl).catch(() => {});
+        toast.showSuccess('Share Link Copied', 'Read-only public share link copied to clipboard (expires in 7 days).');
+      }
+    } catch {
+      toast.showError('Share Failed', 'Could not generate a share link for this conversation.');
     }
   };
 
@@ -1187,6 +1241,17 @@ function WorkspaceContent() {
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
+            {activeWorkspaceTab === 'chat' && activeConvId && activeConvId !== DEFAULT_CONV_ID && (
+              <button
+                type="button"
+                onClick={handleShareConversation}
+                title="Create read-only public share link"
+                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-[var(--border-default)] bg-[var(--bg-secondary)] text-[var(--text-primary)] hover:border-[var(--accent-border)] transition-colors"
+              >
+                <Share2 size={13} />
+                <span>Share</span>
+              </button>
+            )}
             <ThemeSwitcher />
 
             <NotificationBell

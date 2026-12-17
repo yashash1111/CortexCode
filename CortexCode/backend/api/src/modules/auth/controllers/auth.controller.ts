@@ -6,6 +6,8 @@ import { buildWelcomeEmail } from '../../notifications/services/emailTemplates';
 import { emitRealtimeEvent } from '../../realtime/socket.service';
 import { EmailDispatcherService } from '../../notifications/services/emailDispatcher.service';
 import { setAuthCookies, clearAuthCookies } from '../../../shared/utils/cookies';
+import { isMainSuperAdminEmail } from '../../admin/services/adminHierarchy';
+import { verifyAccessToken, verifyRefreshToken } from '../../../shared/utils/jwt';
 import {
   registerSchema,
   loginSchema,
@@ -92,16 +94,9 @@ export class AuthController {
         password: data.password
       });
 
-      // Set secure HttpOnly cookies
-      setAuthCookies(res, accessToken, refreshToken);
-
-      emitRealtimeEvent({
-        eventId: `user_registered_${user.id}`,
-        type: 'user_registered',
-        userId: user.id,
-        title: 'New User Registered',
-        summary: `${user.name} (${user.email}) created an account`,
-        data: { email: user.email, name: user.name },
+      // Set secure HttpOnly cookies (session-only for Main Admin)
+      setAuthCookies(res, accessToken, refreshToken, {
+        sessionOnly: isMainSuperAdminEmail(user.email),
       });
 
       // Trigger Login Alert Email and record security event
@@ -156,7 +151,9 @@ export class AuthController {
       }
 
       const { user, accessToken, refreshToken: newRefreshToken } = await AuthService.refreshSession(refreshToken);
-      setAuthCookies(res, accessToken, newRefreshToken);
+      setAuthCookies(res, accessToken, newRefreshToken, {
+        sessionOnly: isMainSuperAdminEmail(user.email),
+      });
 
       return res.status(200).json({
         success: true,
@@ -170,6 +167,33 @@ export class AuthController {
   }
 
   static async logout(req: Request, res: Response) {
+    let userId: string | undefined = req.user?.userId;
+    const refreshToken: string | undefined = req.cookies?.refreshToken || req.body?.refreshToken;
+    const accessToken: string | undefined =
+      req.cookies?.accessToken ||
+      (req.headers.authorization?.startsWith('Bearer ')
+        ? req.headers.authorization.split(' ')[1]
+        : undefined);
+
+    if (!userId && accessToken) {
+      try {
+        userId = verifyAccessToken(accessToken).userId;
+      } catch {
+        // Ignore expired access token
+      }
+    }
+    if (!userId && refreshToken) {
+      try {
+        userId = verifyRefreshToken(refreshToken).userId;
+      } catch {
+        // Ignore invalid refresh token
+      }
+    }
+
+    await AuthService.logoutSession(userId, refreshToken).catch((err) =>
+      console.error('[AuthController.logout] Session revocation error:', err)
+    );
+
     clearAuthCookies(res);
     return res.status(200).json({
       success: true,

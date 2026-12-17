@@ -18,7 +18,7 @@ export type SupportCategory = (typeof SUPPORT_CATEGORIES)[number];
 export type SupportPriority = (typeof SUPPORT_PRIORITIES)[number];
 export type SupportStatus = (typeof SUPPORT_STATUSES)[number];
 
-const MAIN_ADMIN_EMAIL = 'yashashyashash1@gmail.com';
+const MAIN_ADMIN_EMAIL = 'yashashyash1@gmail.com';
 
 function sanitizeText(value: string, maxLen = 4000): string {
   return value.replace(/\u0000/g, '').trim().slice(0, maxLen);

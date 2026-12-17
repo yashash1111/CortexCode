@@ -1,5 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { verifyAccessToken, JwtPayload } from '../shared/utils/jwt';
+import prisma from '../config/prisma';
+import { isMainSuperAdminEmail } from '../modules/admin/services/adminHierarchy';
 
 declare global {
   namespace Express {
@@ -9,7 +11,7 @@ declare global {
   }
 }
 
-export const authenticate = (req: Request, res: Response, next: NextFunction) => {
+export const authenticate = async (req: Request, res: Response, next: NextFunction) => {
   // Extract token from HttpOnly cookie or Authorization Bearer header
   let token: string | undefined = req.cookies?.accessToken;
 
@@ -29,7 +31,58 @@ export const authenticate = (req: Request, res: Response, next: NextFunction) =>
 
   try {
     const payload = verifyAccessToken(token);
-    req.user = payload;
+    const user = await prisma.user.findUnique({
+      where: { id: payload.userId },
+      select: {
+        id: true,
+        email: true,
+        name: true,
+        role: true,
+        accountStatus: true,
+      },
+    });
+
+    if (!user || (user.accountStatus || '').toLowerCase() !== 'active') {
+      return res.status(401).json({
+        success: false,
+        error: { message: 'Account is unavailable or suspended. Please log in again.' }
+      });
+    }
+
+    const requiresActiveSessionRecord =
+      isMainSuperAdminEmail(user.email) || user.role === 'SUPER_ADMIN' || Boolean(payload.sid);
+
+    if (requiresActiveSessionRecord) {
+      if (!payload.sid) {
+        return res.status(401).json({
+          success: false,
+          error: { message: 'Session expired or invalid. Please log in again.' }
+        });
+      }
+
+      const activeSession = await prisma.refreshToken.findFirst({
+        where: {
+          id: payload.sid,
+          userId: user.id,
+          revokedAt: null,
+          expiresAt: { gt: new Date() },
+        },
+        select: { id: true },
+      });
+
+      if (!activeSession) {
+        return res.status(401).json({
+          success: false,
+          error: { message: 'Session has been revoked or expired. Please log in again.' }
+        });
+      }
+    }
+
+    req.user = {
+      ...payload,
+      email: user.email,
+      name: user.name,
+    };
     next();
   } catch (error) {
     return res.status(401).json({

@@ -64,7 +64,9 @@ function notifyStatus(next: Partial<RealtimeStatusSnapshot>) {
 function readAccessToken(): string | undefined {
   if (typeof window === 'undefined') return undefined;
   try {
-    const token = localStorage.getItem('accessToken')?.trim();
+    const token =
+      sessionStorage.getItem('accessToken')?.trim() ||
+      localStorage.getItem('accessToken')?.trim();
     return token && token.split('.').length === 3 ? token : undefined;
   } catch {
     return undefined;
@@ -132,6 +134,24 @@ export function getRealtimeSocket(): Socket | null {
       isAdminAuthorized: Boolean(payload?.isAdmin),
       error: null,
     });
+  });
+
+  socket.on('realtime:session_revoked', (payload: { reason?: string }) => {
+    if (typeof window !== 'undefined') {
+      try {
+        sessionStorage.removeItem('cortexcode_session_active');
+        sessionStorage.removeItem('cortexcode_user');
+        sessionStorage.removeItem('accessToken');
+        localStorage.removeItem('cortexcode_user');
+        localStorage.removeItem('accessToken');
+        localStorage.removeItem('refreshToken');
+      } catch { /* ignore */ }
+      disconnectRealtimeSocket();
+      if (!window.location.pathname.startsWith('/login')) {
+        const reason = encodeURIComponent(payload?.reason || 'session_revoked');
+        window.location.replace(`/login?reason=${reason}`);
+      }
+    }
   });
 
   socket.on('disconnect', (reason) => {

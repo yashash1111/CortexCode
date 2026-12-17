@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import prisma from '../../../config/prisma';
 
-export const MAIN_SUPER_ADMIN_EMAIL = 'yashashyashash1@gmail.com';
+export const MAIN_SUPER_ADMIN_EMAIL = 'yashashyash1@gmail.com';
 
 export const GRANULAR_ADMIN_PERMISSIONS = [
   'overview.read',

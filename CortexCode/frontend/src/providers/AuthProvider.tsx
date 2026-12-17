@@ -45,11 +45,39 @@ interface AuthContextType {
 }
 
 const SESSION_ACTIVE_KEY = 'cortexcode_session_active';
+const MAIN_ADMIN_EMAIL = 'yashashyash1@gmail.com';
+
+function isMainAdminUser(u?: { email?: string | null } | null): boolean {
+  return (u?.email || '').trim().toLowerCase() === MAIN_ADMIN_EMAIL;
+}
+
+function persistSessionData(u: User, accessToken?: string) {
+  if (typeof window === 'undefined') return;
+  try {
+    sessionStorage.setItem(SESSION_ACTIVE_KEY, '1');
+    if (isMainAdminUser(u)) {
+      sessionStorage.setItem('cortexcode_user', JSON.stringify(u));
+      if (accessToken) {
+        sessionStorage.setItem('accessToken', accessToken);
+      }
+      localStorage.removeItem('cortexcode_user');
+      localStorage.removeItem('accessToken');
+      localStorage.removeItem('refreshToken');
+    } else {
+      localStorage.setItem('cortexcode_user', JSON.stringify(u));
+      if (accessToken) {
+        localStorage.setItem('accessToken', accessToken);
+      }
+    }
+  } catch { /* ignore */ }
+}
 
 function clearStoredSession() {
   if (typeof window === 'undefined') return;
   try {
     sessionStorage.removeItem(SESSION_ACTIVE_KEY);
+    sessionStorage.removeItem('cortexcode_user');
+    sessionStorage.removeItem('accessToken');
     localStorage.removeItem('cortexcode_user');
     localStorage.removeItem('accessToken');
     localStorage.removeItem('refreshToken');
@@ -69,7 +97,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     queueMicrotask(() => {
       try {
         if (sessionStorage.getItem(SESSION_ACTIVE_KEY) === '1') {
-          const stored = localStorage.getItem('cortexcode_user');
+          const stored =
+            sessionStorage.getItem('cortexcode_user') || localStorage.getItem('cortexcode_user');
           if (stored) {
             setUser(JSON.parse(stored));
           }
@@ -94,26 +123,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (response.data?.success && response.data?.data?.user) {
         const currentUser = response.data.data.user;
         setUser(currentUser);
-        if (typeof window !== 'undefined') {
-          sessionStorage.setItem(SESSION_ACTIVE_KEY, '1');
-          localStorage.setItem('cortexcode_user', JSON.stringify(currentUser));
-        }
-      }
-    } catch {
-      if (typeof window !== 'undefined' && sessionStorage.getItem(SESSION_ACTIVE_KEY) === '1') {
-        const stored = localStorage.getItem('cortexcode_user');
-        if (stored) {
-          try {
-            setUser(JSON.parse(stored));
-          } catch {
-            setUser(null);
-          }
-        } else {
-          setUser(null);
-        }
+        persistSessionData(currentUser);
       } else {
+        clearStoredSession();
         setUser(null);
       }
+    } catch {
+      // Never silently restore an expired or revoked session from cached storage
+      clearStoredSession();
+      setUser(null);
     } finally {
       setLoading(false);
     }
@@ -133,11 +151,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             setUser((prev) => {
               if (!prev) return prev;
               const next = { ...prev, entitlement: ent };
-              try {
-                localStorage.setItem('cortexcode_user', JSON.stringify(next));
-              } catch {
-                // ignore
-              }
+              persistSessionData(next);
               return next;
             });
           }
@@ -199,13 +213,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (response.data?.success) {
         const authenticatedUser = response.data.data.user || { name: email.split('@')[0], email };
         setUser(authenticatedUser);
+        const token =
+          typeof response.data?.data?.accessToken === 'string' && response.data.data.accessToken.trim()
+            ? response.data.data.accessToken.trim()
+            : undefined;
+        persistSessionData(authenticatedUser, token);
+        if (token) {
+          refreshRealtimeSocketAuth();
+        }
         if (typeof window !== 'undefined') {
-          sessionStorage.setItem(SESSION_ACTIVE_KEY, '1');
-          localStorage.setItem('cortexcode_user', JSON.stringify(authenticatedUser));
-          if (typeof response.data?.data?.accessToken === 'string' && response.data.data.accessToken.trim()) {
-            localStorage.setItem('accessToken', response.data.data.accessToken.trim());
-            refreshRealtimeSocketAuth();
-          }
           localStorage.setItem('cortexcode_start_new_chat', '1');
         }
       } else {
@@ -263,10 +279,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const setUserProfile = useCallback((userData: Partial<User>) => {
     setUser(prev => {
       const updated = prev ? { ...prev, ...userData } : (userData as User);
-      if (typeof window !== 'undefined') {
-        sessionStorage.setItem(SESSION_ACTIVE_KEY, '1');
-        localStorage.setItem('cortexcode_user', JSON.stringify(updated));
-      }
+      persistSessionData(updated);
       return updated;
     });
   }, []);

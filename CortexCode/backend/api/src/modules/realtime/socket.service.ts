@@ -65,7 +65,7 @@ function sanitizeEventData(input?: Record<string, unknown>): Record<string, unkn
 const recentAdminEvents: RealtimeEventPayload[] = [];
 const MAX_RECENT_ADMIN_EVENTS = 100;
 
-const ADMIN_EMAIL = 'yashashyashash1@gmail.com';
+const ADMIN_EMAIL = 'yashashyash1@gmail.com';
 
 let ioInstance: SocketIOServer | null = null;
 const recentEventIds = new Set<string>();
@@ -76,6 +76,25 @@ const OFFLINE_GRACE_MS = 15_000;
 
 export function getActiveSocketCountForUser(userId: string): number {
   return activeSocketsByUser.get(userId)?.size || 0;
+}
+
+export function disconnectUserSockets(userId: string, reason = 'session_revoked'): void {
+  if (!ioInstance) return;
+  try {
+    ioInstance.to(`user:${userId}`).emit('realtime:session_revoked', {
+      reason,
+      timestamp: new Date().toISOString(),
+    });
+    ioInstance.in(`user:${userId}`).disconnectSockets(true);
+    activeSocketsByUser.delete(userId);
+    const pendingTimer = offlineGraceTimers.get(userId);
+    if (pendingTimer) {
+      clearTimeout(pendingTimer);
+      offlineGraceTimers.delete(userId);
+    }
+  } catch (err) {
+    console.warn('[Socket.IO] Failed to disconnect user sockets:', (err as Error).message);
+  }
 }
 
 function rememberEventId(eventId: string): boolean {
@@ -183,8 +202,32 @@ export function initSocketServer(httpServer: http.Server): SocketIOServer {
         (!user.adminRole || (user.adminRole.status === 'active' && user.adminRole.level === 'MAIN_SUPER_ADMIN')) &&
         !user.adminRole?.sessionLockedAt;
 
+      const requiresActiveSessionRecord =
+        user.email.trim().toLowerCase() === ADMIN_EMAIL ||
+        user.role === 'SUPER_ADMIN' ||
+        Boolean(payload.sid);
+
+      if (requiresActiveSessionRecord) {
+        if (!payload.sid) {
+          return next(new Error('Session expired or invalid. Please log in again.'));
+        }
+        const activeSession = await prisma.refreshToken.findFirst({
+          where: {
+            id: payload.sid,
+            userId: user.id,
+            revokedAt: null,
+            expiresAt: { gt: new Date() },
+          },
+          select: { id: true },
+        });
+        if (!activeSession) {
+          return next(new Error('Session has been revoked or expired. Please log in again.'));
+        }
+      }
+
       socket.data.userId = user.id;
       socket.data.email = user.email;
+      socket.data.sid = payload.sid;
       socket.data.role = isMainSuperAdmin ? 'SUPER_ADMIN' : 'USER';
       socket.data.isAdmin = isMainSuperAdmin;
 

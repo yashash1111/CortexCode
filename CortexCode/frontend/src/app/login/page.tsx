@@ -13,6 +13,16 @@ import { useAuth } from '@/providers/AuthProvider';
 import { useSearchParams } from 'next/navigation';
 import { useEffect, Suspense } from 'react';
 
+function sanitizeRedirectTarget(rawTarget: string | null): string {
+  if (!rawTarget) return '/workspace';
+  const trimmed = rawTarget.trim();
+  // Allow only relative same-origin paths (prevent open redirects like //evil.com or https://...)
+  if (!trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.startsWith('/\\')) {
+    return '/workspace';
+  }
+  return trimmed;
+}
+
 function LoginContent() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -23,8 +33,14 @@ function LoginContent() {
   const searchParams = useSearchParams();
   const { user, loading: authLoading, login, setUserProfile } = useAuth();
 
-  const redirectTarget = searchParams.get('redirect') || '/workspace';
-  const idleTimeoutNotice = searchParams.get('reason') === 'admin_idle_timeout';
+  const redirectTarget = sanitizeRedirectTarget(
+    searchParams.get('redirect') || searchParams.get('next')
+  );
+  const reasonParam = searchParams.get('reason');
+  const idleTimeoutNotice =
+    reasonParam === 'admin_idle_timeout' ||
+    reasonParam === 'session_revoked' ||
+    reasonParam === 'new_admin_login';
 
   useEffect(() => {
     if (!authLoading && user) {
