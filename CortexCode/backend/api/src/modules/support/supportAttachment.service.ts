@@ -1,0 +1,167 @@
+import crypto from 'crypto';
+import fs from 'fs/promises';
+import path from 'path';
+import { v4 as uuidv4 } from 'uuid';
+
+export const MAX_SUPPORT_ATTACHMENTS = 5;
+export const MAX_SUPPORT_FILE_BYTES = 10 * 1024 * 1024; // 10 MB per file
+
+export const ALLOWED_SUPPORT_EXTENSIONS = new Set([
+  'pdf',
+  'png',
+  'jpg',
+  'jpeg',
+  'webp',
+  'gif',
+  'doc',
+  'docx',
+  'txt',
+  'csv',
+  'md',
+  'json',
+  'log',
+  'zip',
+  'xls',
+  'xlsx',
+  'ppt',
+  'pptx',
+]);
+
+export const ALLOWED_SUPPORT_MIMES = new Set([
+  'application/pdf',
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.ms-excel',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.ms-powerpoint',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  'text/plain',
+  'text/csv',
+  'text/markdown',
+  'application/json',
+  'application/zip',
+  'application/x-zip-compressed',
+  'application/octet-stream', // allowed only when extension is strictly in ALLOWED_SUPPORT_EXTENSIONS
+]);
+
+const SUPPORT_UPLOADS_ROOT = path.resolve(process.cwd(), 'uploads', 'support');
+
+function getSigningSecret(): string {
+  return (
+    process.env.JWT_SECRET ||
+    process.env.ENCRYPTION_KEY ||
+    'cortexcode-support-attachment-fallback-secret'
+  );
+}
+
+export function sanitizeFileName(originalName: string): string {
+  const base = path.basename(originalName || 'attachment');
+  return base.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120) || 'attachment';
+}
+
+export function validateSupportFiles(files: Express.Multer.File[]): { valid: true } | { valid: false; reason: string } {
+  if (!Array.isArray(files) || files.length === 0) {
+    return { valid: true };
+  }
+  if (files.length > MAX_SUPPORT_ATTACHMENTS) {
+    return {
+      valid: false,
+      reason: `A maximum of ${MAX_SUPPORT_ATTACHMENTS} attachments per message is allowed.`,
+    };
+  }
+  for (const file of files) {
+    if (file.size > MAX_SUPPORT_FILE_BYTES) {
+      return {
+        valid: false,
+        reason: `File "${file.originalname}" exceeds the 10 MB limit.`,
+      };
+    }
+    const ext = file.originalname.split('.').pop()?.toLowerCase() || '';
+    if (!ALLOWED_SUPPORT_EXTENSIONS.has(ext)) {
+      return {
+        valid: false,
+        reason: `File type ".${ext || 'unknown'}" is not permitted for security reasons.`,
+      };
+    }
+    const mimeOk = ALLOWED_SUPPORT_MIMES.has(file.mimetype) || file.mimetype.startsWith('text/');
+    if (!mimeOk) {
+      return {
+        valid: false,
+        reason: `Unsupported MIME type "${file.mimetype}" for "${file.originalname}".`,
+      };
+    }
+    if (ext === 'pdf' && file.buffer && file.buffer.length >= 5) {
+      if (file.buffer.subarray(0, 5).toString('ascii') !== '%PDF-') {
+        return {
+          valid: false,
+          reason: `File "${file.originalname}" has an invalid PDF header.`,
+        };
+      }
+    }
+  }
+  return { valid: true };
+}
+
+export async function savePrivateSupportFile(
+  ticketId: string,
+  file: Express.Multer.File
+): Promise<{ storagePath: string; sha256: string; safeFileName: string }> {
+  const dir = path.join(SUPPORT_UPLOADS_ROOT, ticketId);
+  await fs.mkdir(dir, { recursive: true });
+  const safeFileName = sanitizeFileName(file.originalname);
+  const storedName = `${uuidv4()}_${safeFileName}`;
+  const storagePath = path.join(dir, storedName);
+  await fs.writeFile(storagePath, file.buffer);
+  const sha256 = crypto.createHash('sha256').update(file.buffer).digest('hex');
+  return { storagePath, sha256, safeFileName };
+}
+
+export function buildSignedAttachmentUrl(
+  attachmentId: string,
+  viewerUserId: string,
+  expiresInSec = 3600
+): { previewUrl: string; downloadUrl: string; expiresAt: number } {
+  const exp = Math.floor(Date.now() / 1000) + expiresInSec;
+  const payload = `${attachmentId}:${viewerUserId}:${exp}`;
+  const sig = crypto.createHmac('sha256', getSigningSecret()).update(payload).digest('hex');
+  const qs = `uid=${encodeURIComponent(viewerUserId)}&exp=${exp}&sig=${sig}`;
+  return {
+    previewUrl: `/api/support/attachments/${attachmentId}?${qs}`,
+    downloadUrl: `/api/support/attachments/${attachmentId}?${qs}&download=1`,
+    expiresAt: exp,
+  };
+}
+
+export function verifySignedAttachmentToken(params: {
+  attachmentId: string;
+  uid: string;
+  exp: number;
+  sig: string;
+}): boolean {
+  if (!params.attachmentId || !params.uid || !params.sig || !Number.isFinite(params.exp)) {
+    return false;
+  }
+  if (Math.floor(Date.now() / 1000) > params.exp) {
+    return false;
+  }
+  const payload = `${params.attachmentId}:${params.uid}:${params.exp}`;
+  const expected = crypto.createHmac('sha256', getSigningSecret()).update(payload).digest('hex');
+  try {
+    return crypto.timingSafeEqual(Buffer.from(params.sig, 'hex'), Buffer.from(expected, 'hex'));
+  } catch {
+    return false;
+  }
+}
+
+export function isInlinePreviewableMime(mimeType: string): boolean {
+  return (
+    mimeType.startsWith('image/') ||
+    mimeType === 'application/pdf' ||
+    mimeType.startsWith('text/') ||
+    mimeType === 'application/json'
+  );
+}

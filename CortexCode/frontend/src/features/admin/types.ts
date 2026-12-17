@@ -4,6 +4,7 @@ export type AdminTab =
   | 'sessions'
   | 'billing'
   | 'monitoring'
+  | 'support'
   | 'admins'
   | 'audit'
   | 'settings';

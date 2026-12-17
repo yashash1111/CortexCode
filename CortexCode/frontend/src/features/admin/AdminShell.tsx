@@ -23,6 +23,7 @@ import {
   PanelLeftOpen,
   Clock,
   Lock,
+  LifeBuoy,
 } from 'lucide-react';
 import { ThemeSwitcher } from '@/components/ThemeSwitcher';
 import UserAvatarDropdown from '@/components/UserAvatarDropdown';
@@ -44,6 +45,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'sessions', label: 'Active Sessions', icon: Activity, group: 'Core' },
   { id: 'billing', label: 'Subscriptions & Billing', icon: CreditCard, group: 'Operations' },
   { id: 'monitoring', label: 'AI & System Health', icon: Server, group: 'Operations' },
+  { id: 'support', label: 'Help & Support', icon: LifeBuoy, group: 'Operations' },
   { id: 'admins', label: 'Admin Management', icon: UserCog, group: 'Governance', superOnly: true },
   { id: 'audit', label: 'Audit Logs', icon: FileCheck2, group: 'Governance' },
   { id: 'settings', label: 'Security & Policies', icon: Settings, group: 'Governance' },

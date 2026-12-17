@@ -28,7 +28,8 @@ export interface RealtimeAdminEvent {
     | 'subscription_updated'
     | 'payment'
     | 'notification'
-    | 'admin_audit';
+    | 'admin_audit'
+    | 'support_ticket';
   action?: string;
   entityType?: string;
   entityId?: string;

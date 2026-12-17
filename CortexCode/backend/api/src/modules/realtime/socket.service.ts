@@ -13,7 +13,8 @@ export type RealtimeEventType =
   | 'subscription_updated'
   | 'payment'
   | 'notification'
-  | 'admin_audit';
+  | 'admin_audit'
+  | 'support_ticket';
 
 export interface RealtimeEventPayload {
   eventId: string;
@@ -39,6 +40,7 @@ const VALID_EVENT_TYPES = new Set<RealtimeEventType>([
   'payment',
   'notification',
   'admin_audit',
+  'support_ticket',
 ]);
 
 const SENSITIVE_KEY_PATTERN = /(password|secret|token|signature|apikey|api_key|cvv|cardnumber|card_number|prompt|authorization|cookie)/i;

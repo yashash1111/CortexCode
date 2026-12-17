@@ -22,6 +22,7 @@ import { OverviewSection } from '@/features/admin/OverviewSection';
 import { UsersSection } from '@/features/admin/UsersSection';
 import { BillingSection } from '@/features/admin/BillingSection';
 import { LiveSessionsSection, MonitoringAndAiSection, type AdminNotificationMetrics } from '@/features/admin/MonitoringAndAiSection';
+import { SupportAdminSection, type AdminSupportListPayload } from '@/features/admin/SupportAdminSection';
 import { AdminsSection, AuditLogsSection, SettingsSection } from '@/features/admin/AdminsAuditSettingsSection';
 import type {
   AdminMe,
@@ -92,6 +93,29 @@ function AdminControlCenterInner() {
 
   const [monitoring, setMonitoring] = useState<MonitoringData | null>(null);
   const [notificationMetrics, setNotificationMetrics] = useState<AdminNotificationMetrics | null>(null);
+  const [supportData, setSupportData] = useState<AdminSupportListPayload>({
+    tickets: [],
+    total: 0,
+    page: 1,
+    limit: 20,
+    summary: {
+      totalTickets: 0,
+      openCount: 0,
+      inProgressCount: 0,
+      waitingCount: 0,
+      resolvedCount: 0,
+      totalUnreadAdmin: 0,
+    },
+    assignableAdmins: [],
+  });
+  const [supportSearch, setSupportSearch] = useState('');
+  const [supportStatus, setSupportStatus] = useState('all');
+  const [supportPriority, setSupportPriority] = useState('all');
+  const [supportCategory, setSupportCategory] = useState('all');
+  const [supportSortBy, setSupportSortBy] = useState<'lastMessageAt' | 'createdAt' | 'priority' | 'status'>('lastMessageAt');
+  const [supportSortOrder, setSupportSortOrder] = useState<'asc' | 'desc'>('desc');
+  const [supportPage, setSupportPage] = useState(1);
+  const [initialSupportTicketId, setInitialSupportTicketId] = useState<string | null>(null);
   const [tabErrors, setTabErrors] = useState<Partial<Record<AdminTab, AdminApiError>>>({});
   const [notificationsError, setNotificationsError] = useState<AdminApiError | null>(null);
   const tabAbortRef = useRef<AbortController | null>(null);
@@ -147,9 +171,13 @@ function AdminControlCenterInner() {
     const initialTab = params.get('tab') as AdminTab | null;
     if (
       initialTab &&
-      ['overview', 'users', 'sessions', 'billing', 'monitoring', 'admins', 'audit', 'settings'].includes(initialTab)
+      ['overview', 'users', 'sessions', 'billing', 'monitoring', 'support', 'admins', 'audit', 'settings'].includes(initialTab)
     ) {
       setTab(initialTab);
+    }
+    const ticketParam = params.get('ticket');
+    if (ticketParam) {
+      setInitialSupportTicketId(ticketParam);
     }
   }, []);
 
@@ -184,6 +212,7 @@ function AdminControlCenterInner() {
       sessions: '/api/admin/control/live-sessions',
       billing: '/api/admin/control/subscriptions',
       monitoring: '/api/admin/control/monitoring',
+      support: '/api/support/admin/tickets',
       audit: '/api/admin/control/audit-logs',
       admins: '/api/admin/control/admins',
       settings: '/api/admin/control/me',
@@ -286,6 +315,25 @@ function AdminControlCenterInner() {
         } else if (notifSettled.status === 'rejected' && !isRequestCanceled(notifSettled.reason)) {
           setNotificationsError(classifyAdminError(notifSettled.reason, '/api/admin/control/notifications'));
         }
+      } else if (activeTab === 'support') {
+        const res = await apiClient.get('/api/support/admin/tickets', {
+          signal: controller.signal,
+          params: {
+            search: supportSearch,
+            status: supportStatus,
+            priority: supportPriority,
+            category: supportCategory,
+            sortBy: supportSortBy,
+            sortOrder: supportSortOrder,
+            page: supportPage,
+            limit: 20,
+          },
+        });
+        if (reqSeq !== tabReqSeqRef.current) return;
+        if (res.data?.success) {
+          setSupportData(res.data.data);
+          setTabErrors((prev) => ({ ...prev, support: undefined }));
+        }
       } else if (activeTab === 'audit') {
         const res = await apiClient.get('/api/admin/control/audit-logs', {
           signal: controller.signal,
@@ -339,6 +387,13 @@ function AdminControlCenterInner() {
     billingPage,
     auditPage,
     auditAction,
+    supportSearch,
+    supportStatus,
+    supportPriority,
+    supportCategory,
+    supportSortBy,
+    supportSortOrder,
+    supportPage,
     adminMe?.isMainSuperAdmin,
   ]);
 
@@ -363,6 +418,7 @@ function AdminControlCenterInner() {
       activity: ['overview', 'sessions'],
       notification: ['monitoring'],
       admin_audit: ['overview', 'audit', 'admins'],
+      support_ticket: ['overview', 'support'],
     };
 
     let lastEventAt = new Date().toISOString();
@@ -676,6 +732,7 @@ function AdminControlCenterInner() {
             (tab === 'sessions' && (liveSessions.onlineUsers.length > 0 || liveSessions.activeSessions.length > 0)) ||
             (tab === 'billing' && billingData.payments.length > 0) ||
             (tab === 'monitoring' && Boolean(monitoring)) ||
+            (tab === 'support' && supportData.tickets.length > 0) ||
             (tab === 'audit' && auditLogs.length > 0) ||
             (tab === 'admins' && adminsList.admins.length > 0)
           }
@@ -786,6 +843,48 @@ function AdminControlCenterInner() {
 
       {tab === 'monitoring' && (
         <MonitoringAndAiSection data={monitoring} notificationMetrics={notificationMetrics} loading={tabLoading} />
+      )}
+
+      {tab === 'support' && (
+        <SupportAdminSection
+          data={supportData}
+          loading={tabLoading}
+          search={supportSearch}
+          status={supportStatus}
+          priority={supportPriority}
+          category={supportCategory}
+          sortBy={supportSortBy}
+          sortOrder={supportSortOrder}
+          page={supportPage}
+          initialTicketId={initialSupportTicketId}
+          onSearchChange={(v) => {
+            setSupportSearch(v);
+            setSupportPage(1);
+          }}
+          onStatusChange={(v) => {
+            setSupportStatus(v);
+            setSupportPage(1);
+          }}
+          onPriorityChange={(v) => {
+            setSupportPriority(v);
+            setSupportPage(1);
+          }}
+          onCategoryChange={(v) => {
+            setSupportCategory(v);
+            setSupportPage(1);
+          }}
+          onSortChange={(col) => {
+            if (supportSortBy === col) {
+              setSupportSortOrder((o) => (o === 'desc' ? 'asc' : 'desc'));
+            } else {
+              setSupportSortBy(col);
+              setSupportSortOrder('desc');
+            }
+            setSupportPage(1);
+          }}
+          onPageChange={setSupportPage}
+          onRefreshList={() => void loadTabData()}
+        />
       )}
 
       {tab === 'admins' && adminMe.isMainSuperAdmin && (

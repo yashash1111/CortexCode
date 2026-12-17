@@ -190,3 +190,36 @@ export function buildTaskNotificationEmail(params: {
     ctaUrl: params.ctaUrl || `${clientUrl}/workspace`,
   });
 }
+
+export function buildSupportTicketEmail(params: {
+  recipientName?: string | null;
+  subject: string;
+  title: string;
+  message: string;
+  ticketCode: string;
+  ticketSubject: string;
+  status: string;
+  priority?: string;
+  ctaLabel: string;
+  ctaPath: string;
+}) {
+  const clientUrl = (process.env.CLIENT_URL || 'https://cortexcode-frontend.vercel.app').replace(/\/+$/, '');
+  const details: Array<{ label: string; value: string }> = [
+    { label: 'Ticket ID', value: params.ticketCode },
+    { label: 'Subject', value: params.ticketSubject },
+    { label: 'Status', value: params.status.replace(/_/g, ' ').toUpperCase() },
+  ];
+  if (params.priority) {
+    details.push({ label: 'Priority', value: params.priority.toUpperCase() });
+  }
+  return renderBrandedEmail({
+    subject: params.subject,
+    title: params.title,
+    greeting: `Hi ${params.recipientName || 'there'},`,
+    paragraphs: [params.message],
+    details,
+    ctaLabel: params.ctaLabel,
+    ctaUrl: `${clientUrl}${params.ctaPath}`,
+    footerNote: 'Reply directly inside the CortexCode Help & Support Center to keep your conversation tracked in real time.',
+  });
+}

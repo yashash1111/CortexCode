@@ -34,6 +34,7 @@ import memoryRoutes from './modules/ai/routes/memory.routes';
 import { BillingController } from './modules/billing/billing.controller';
 import notificationRoutes from './modules/notifications/routes/notification.routes';
 import { NotificationController } from './modules/notifications/controllers/notification.controller';
+import supportRoutes from './modules/support/support.routes';
 
 const app: Application = express();
 
@@ -129,6 +130,7 @@ app.use('/api/resume-analyzer', resumeRoutes);
 app.use('/api/billing', billingRoutes);
 app.use('/api/memories', memoryRoutes);
 app.use('/api/notifications', notificationRoutes);
+app.use('/api/support', supportRoutes);
 app.use('/api/profile', profileRoutes);
 
 // Real Health Check

@@ -6,7 +6,7 @@ import { usePathname } from 'next/navigation';
 import {
   Plus, Search, MessageSquare, MoreVertical, Edit2, Trash2, Archive,
   Settings, LogOut, PanelLeftClose, PanelLeftOpen, X, Home,
-  Target, Bot, ShieldCheck, Briefcase, Shield, User, FileText
+  Target, Bot, ShieldCheck, Briefcase, Shield, User, FileText, LifeBuoy
 } from 'lucide-react';
 import { useToast } from '@/providers/ToastProvider';
 import { useAuth } from '@/providers/AuthProvider';
@@ -319,6 +319,22 @@ export default function Sidebar({
               >
                 <Settings size={15} className={pathname?.startsWith('/settings') ? 'text-[var(--accent-primary)] shrink-0' : 'text-[var(--text-muted)] shrink-0'} />
                 {!isCollapsed && <span>Settings</span>}
+              </Link>
+
+              <Link
+                href="/support"
+                onClick={() => { if (isMobileOpen) onMobileClose(); }}
+                title="Help & Support"
+                className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs font-medium transition-colors ${
+                  isCollapsed ? 'justify-center' : ''
+                } ${
+                  pathname?.startsWith('/support')
+                    ? 'bg-gradient-to-r from-violet-600/25 to-indigo-600/15 border border-[var(--accent-border)] text-[var(--text-primary)] font-semibold shadow-sm'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--sidebar-item-hover)] border border-transparent'
+                }`}
+              >
+                <LifeBuoy size={15} className={pathname?.startsWith('/support') ? 'text-[var(--accent-primary)] shrink-0' : 'text-[var(--text-muted)] shrink-0'} />
+                {!isCollapsed && <span>Help &amp; Support</span>}
               </Link>
             </div>
 
