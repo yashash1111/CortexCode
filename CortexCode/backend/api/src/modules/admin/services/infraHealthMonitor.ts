@@ -4,6 +4,8 @@ import { NotificationService } from '../../notifications/services/notification.s
 import { emitRealtimeEvent } from '../../realtime/socket.service';
 import { checkRedisHealthDetailed } from '../../../config/redis';
 import { AIClient } from '../../ai/services/ai.client';
+import { getRedisQueueMetrics } from '../../../jobs/workers/workerManager';
+import { AIGateway } from '../../ai/services/aiGateway';
 
 type HealthState = 'unknown' | 'healthy' | 'unhealthy';
 
@@ -70,6 +72,75 @@ export async function getNonBlockingInfraSnapshot(maxWaitMs = 250): Promise<NonB
   // Stale-while-revalidate in background
   void refreshPromise.catch(() => {});
   return cachedSnapshot;
+}
+
+let cachedDiagnostics: { data: any; expiresAt: number } | null = null;
+let diagnosticsInFlight: Promise<any> | null = null;
+let lastDbSuccessAt: string | null = null;
+let lastRedisSuccessAt: string | null = null;
+let lastAiSuccessAt: string | null = null;
+
+export async function getDiagnosticsSnapshot(options?: { fresh?: boolean }) {
+  const now = Date.now();
+  if (!options?.fresh && cachedDiagnostics && cachedDiagnostics.expiresAt > now) {
+    return cachedDiagnostics.data;
+  }
+  if (diagnosticsInFlight) return diagnosticsInFlight;
+
+  diagnosticsInFlight = (async () => {
+    const checkedAt = new Date().toISOString();
+    const [dbOk, redisDetail, queueMetrics, aiWorkerDetail] = await Promise.all([
+      prisma.$queryRaw`SELECT 1`.then(() => true).catch(() => false),
+      checkRedisHealthDetailed(),
+      getRedisQueueMetrics(),
+      AIClient.healthDetailed(),
+    ]);
+
+    if (dbOk) lastDbSuccessAt = checkedAt;
+    if (redisDetail.healthy) lastRedisSuccessAt = checkedAt;
+    if (aiWorkerDetail.healthy) lastAiSuccessAt = checkedAt;
+
+    reportInfraHealthState({
+      redisHealthy: redisDetail.healthy,
+      redisError: redisDetail.error,
+      aiWorkerHealthy: aiWorkerDetail.healthy,
+      aiWorkerError: aiWorkerDetail.error,
+    });
+
+    const data = {
+      serverTime: checkedAt,
+      lastCheckedAt: checkedAt,
+      uptimeSec: Math.round(process.uptime()),
+      services: {
+        api: 'healthy',
+        database: dbOk ? 'healthy' : 'unavailable',
+        redis: redisDetail.healthy ? 'healthy' : 'unavailable',
+        aiService: aiWorkerDetail.healthy
+          ? 'healthy'
+          : aiWorkerDetail.reachable
+            ? 'degraded'
+            : 'unavailable',
+      },
+      lastSuccessAt: {
+        database: lastDbSuccessAt,
+        redis: lastRedisSuccessAt,
+        aiService: lastAiSuccessAt,
+      },
+      redisDetails: {
+        ...redisDetail,
+        ...queueMetrics,
+      },
+      aiWorkerDetails: aiWorkerDetail,
+      providersConfigured: AIGateway.getConfiguredProviders(),
+    };
+
+    cachedDiagnostics = { data, expiresAt: Date.now() + 10_000 };
+    return data;
+  })().finally(() => {
+    diagnosticsInFlight = null;
+  });
+
+  return diagnosticsInFlight;
 }
 
 async function notifyMainAdminInfraEvent(params: {

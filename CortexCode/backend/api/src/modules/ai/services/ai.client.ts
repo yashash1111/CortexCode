@@ -33,19 +33,15 @@ export class AIClient {
   static async healthDetailed(): Promise<AIWorkerHealthDetail> {
     const startedAt = Date.now();
     try {
-      let response: Response | null = null;
-      let lastErr: unknown = null;
-      for (let attempt = 0; attempt < 2; attempt++) {
-        try {
-          response = await fetch(`${this.BASE_URL}/health`, {
-            signal: AbortSignal.timeout(3500),
-          });
-          if (response.ok) break;
-        } catch (err) {
-          lastErr = err;
-        }
-      }
+      const [healthOutcome, authOutcome] = await Promise.all([
+        fetch(`${this.BASE_URL}/health`, { signal: AbortSignal.timeout(2500) }).catch((e) => e),
+        fetch(`${this.BASE_URL}/secure-ping`, {
+          headers: this.getHeaders(),
+          signal: AbortSignal.timeout(2500),
+        }).catch((e) => e),
+      ]);
 
+      const response = healthOutcome instanceof Response ? healthOutcome : null;
       if (!response || !response.ok) {
         return {
           healthy: false,
@@ -57,7 +53,7 @@ export class AIClient {
           lastSuccessAt: lastWorkerSuccessAt,
           error: response
             ? `Worker /health returned HTTP ${response.status}`
-            : (lastErr as Error)?.message || 'AI Worker unreachable',
+            : (healthOutcome as Error)?.message || 'AI Worker unreachable',
         };
       }
 
@@ -66,11 +62,7 @@ export class AIClient {
         providers?: Record<string, boolean>;
       };
 
-      const authRes = await fetch(`${this.BASE_URL}/secure-ping`, {
-        headers: this.getHeaders(),
-        signal: AbortSignal.timeout(3000),
-      }).catch(() => null);
-
+      const authRes = authOutcome instanceof Response ? authOutcome : null;
       const authenticated = Boolean(authRes && authRes.ok);
       const latencyMs = Date.now() - startedAt;
 

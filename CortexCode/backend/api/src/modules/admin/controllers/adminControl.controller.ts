@@ -8,7 +8,7 @@ import { NotificationService } from '../../notifications/services/notification.s
 import prisma from '../../../config/prisma';
 import { checkRedisHealth, checkRedisHealthDetailed } from '../../../config/redis';
 import { getRedisQueueMetrics } from '../../../jobs/workers/workerManager';
-import { reportInfraHealthState } from '../services/infraHealthMonitor';
+import { reportInfraHealthState, getDiagnosticsSnapshot } from '../services/infraHealthMonitor';
 import { AIClient } from '../../ai/services/ai.client';
 import { AIGateway } from '../../ai/services/aiGateway';
 
@@ -263,37 +263,13 @@ export class AdminControlController {
   static async getDiagnostics(req: Request, res: Response) {
     const requestId = (req as any).requestId || undefined;
     try {
-      const [dbOk, redisDetail, queueMetrics, aiWorkerDetail] = await Promise.all([
-        prisma.$queryRaw`SELECT 1`.then(() => true).catch(() => false),
-        checkRedisHealthDetailed(),
-        getRedisQueueMetrics(),
-        AIClient.healthDetailed(),
-      ]);
-      reportInfraHealthState({
-        redisHealthy: redisDetail.healthy,
-        redisError: redisDetail.error,
-        aiWorkerHealthy: aiWorkerDetail.healthy,
-        aiWorkerError: aiWorkerDetail.error,
-      });
-      const providers = AIGateway.getConfiguredProviders();
+      const fresh = req.query.fresh === '1' || req.query.fresh === 'true';
+      const data = await getDiagnosticsSnapshot({ fresh });
       return res.json({
         success: true,
         data: {
           requestId,
-          serverTime: new Date().toISOString(),
-          uptimeSec: Math.round(process.uptime()),
-          services: {
-            api: 'healthy',
-            database: dbOk ? 'healthy' : 'unhealthy',
-            redis: redisDetail.healthy ? 'healthy' : 'unhealthy',
-            aiService: aiWorkerDetail.healthy ? 'healthy' : 'unreachable',
-          },
-          redisDetails: {
-            ...redisDetail,
-            ...queueMetrics,
-          },
-          aiWorkerDetails: aiWorkerDetail,
-          providersConfigured: providers,
+          ...data,
         },
       });
     } catch (err: any) {

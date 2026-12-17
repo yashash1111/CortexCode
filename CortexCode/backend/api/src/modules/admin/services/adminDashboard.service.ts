@@ -1191,8 +1191,8 @@ export class AdminDashboardService {
     const idleCutoff = new Date(now - 10 * 60 * 1000); // Idle: 2–10 minutes; >10 minutes -> offline
     const genuineWhere = buildGenuineUserWhere();
 
-    // Expire stale non-offline presence records older than 10 minutes
-    await prisma.userPresence
+    // Expire stale non-offline presence records in background (status is already computed from lastHeartbeatAt below)
+    void prisma.userPresence
       .updateMany({
         where: {
           status: { not: 'offline' },
@@ -1717,6 +1717,19 @@ export class AdminDashboardService {
         orderBy: { createdAt: 'desc' },
         skip,
         take: safeLimit,
+        select: {
+          id: true,
+          actorId: true,
+          actorEmail: true,
+          actorLevel: true,
+          action: true,
+          targetType: true,
+          targetId: true,
+          outcome: true,
+          ipAddress: true,
+          metadata: true,
+          createdAt: true,
+        },
       }),
     ]);
     return { logs, total, page, limit: safeLimit };
