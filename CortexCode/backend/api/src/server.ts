@@ -9,6 +9,7 @@ import {
   initBackgroundWorkers,
   shutdownBackgroundWorkers,
 } from './jobs/workers/workerManager';
+import { refreshInfraHealthSnapshot } from './modules/admin/services/infraHealthMonitor';
 
 const PORT = process.env.PORT || 3001;
 
@@ -20,6 +21,7 @@ attachRedisWorkerLifecycle();
 
 httpServer.listen(Number(PORT), '0.0.0.0', async () => {
   console.log(`Server is running on port ${PORT} (HTTP + Socket.IO)`);
+  void refreshInfraHealthSnapshot().catch(() => {});
   const started = await initBackgroundWorkers();
   if (!started) {
     console.warn('[Workers] Redis unavailable at boot — workers will auto-initialize when Redis connects.');

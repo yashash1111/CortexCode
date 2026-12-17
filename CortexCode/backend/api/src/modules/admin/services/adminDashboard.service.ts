@@ -2,7 +2,7 @@ import { Prisma } from '@prisma/client';
 import prisma from '../../../config/prisma';
 import { checkRedisHealth, checkRedisHealthDetailed } from '../../../config/redis';
 import { getRedisQueueMetrics } from '../../../jobs/workers/workerManager';
-import { reportInfraHealthState } from './infraHealthMonitor';
+import { reportInfraHealthState, getNonBlockingInfraSnapshot } from './infraHealthMonitor';
 import { AIClient } from '../../ai/services/ai.client';
 import { AIGateway } from '../../ai/services/aiGateway';
 import { buildPaymentReceiptPdf } from '../../billing/receiptPdf';
@@ -321,7 +321,9 @@ function buildTimeSeriesBuckets(
 
 export class AdminDashboardService {
   private static overviewCache = new Map<string, { data: unknown; expiresAt: number }>();
+  private static overviewInFlight = new Map<string, Promise<any>>();
   private static readonly OVERVIEW_CACHE_TTL_MS = 15_000;
+  private static readonly MAX_CACHE_ENTRIES = 20;
 
   static invalidateOverviewCache(): void {
     AdminDashboardService.overviewCache.clear();
@@ -334,29 +336,44 @@ export class AdminDashboardService {
     if (cached && cached.expiresAt > Date.now()) {
       return cached.data as any;
     }
+    const existingInFlight = AdminDashboardService.overviewInFlight.get(cacheKey);
+    if (existingInFlight) {
+      return existingInFlight;
+    }
 
+    const workPromise = AdminDashboardService.computeOverviewMetrics(range, cacheKey, params?.from, params?.to)
+      .finally(() => {
+        AdminDashboardService.overviewInFlight.delete(cacheKey);
+      });
+    AdminDashboardService.overviewInFlight.set(cacheKey, workPromise);
+    return workPromise;
+  }
+
+  private static async computeOverviewMetrics(
+    range: OverviewDateRange,
+    cacheKey: string,
+    from?: string,
+    to?: string
+  ) {
     const now = new Date();
     const startOfToday = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0, 0));
     const startOfWeek = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - 6, 0, 0, 0, 0));
     const startOfMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0, 0));
     const onlineCutoff = new Date(now.getTime() - 2 * 60 * 1000); // 2-minute heartbeat window
-    const bounds = resolveDateBounds(range, params?.from, params?.to);
+    const bounds = resolveDateBounds(range, from, to);
     const createdAtFilter = bounds.gte || bounds.lte ? { createdAt: bounds } : {};
     const startedAtFilter = bounds.gte || bounds.lte ? { startedAt: bounds } : {};
     const capturedAtFilter = bounds.gte || bounds.lte ? { createdAt: bounds } : {};
     const seriesFilter = bounds.gte || bounds.lte ? { createdAt: bounds } : {};
 
     const genuineWhere = buildGenuineUserWhere();
+    const rangeGte = bounds.gte ?? new Date(0);
+    const rangeLte = bounds.lte ?? new Date('9999-12-31T23:59:59.999Z');
+    const isAllRange = !bounds.gte && !bounds.lte;
 
     const [
-      totalUsers,
-      activeUsers,
-      suspendedUsers,
+      userCountsRows,
       onlineUsers,
-      newRegistrationsInRange,
-      regToday,
-      regWeek,
-      regMonth,
       entitlementGroups,
       subscriptionGroups,
       newSubsInRange,
@@ -367,11 +384,11 @@ export class AdminDashboardService {
       assessmentsCount,
       mockInterviewGroups,
       resumeAnalysisGroups,
-      lifetimeDocsCount,
-      lifetimeReposCount,
-      lifetimeAssessmentsCount,
-      lifetimeMockInterviewsCompleted,
-      lifetimeResumeAnalysesCompleted,
+      lifetimeDocsCountRaw,
+      lifetimeReposCountRaw,
+      lifetimeAssessmentsCountRaw,
+      lifetimeMockInterviewsCompletedRaw,
+      lifetimeResumeAnalysesCompletedRaw,
       seriesUsers,
       seriesAiLogs,
       aiBreakdownRaw,
@@ -379,19 +396,36 @@ export class AdminDashboardService {
       recentPaymentsFeed,
       recentAuditFeed,
       dbOk,
-      redisOk,
-      aiServiceOk,
+      infraSnapshot,
     ] = await Promise.all([
-      prisma.user.count({ where: genuineWhere }),
-      prisma.user.count({ where: { AND: [genuineWhere, { accountStatus: 'active' }] } }),
-      prisma.user.count({ where: { AND: [genuineWhere, { accountStatus: 'suspended' }] } }),
+      prisma.$queryRaw<
+        Array<{
+          total: number;
+          active: number;
+          suspended: number;
+          in_range: number;
+          today: number;
+          week: number;
+          month: number;
+        }>
+      >(Prisma.sql`
+        SELECT
+          COUNT(*)::int AS total,
+          COUNT(*) FILTER (WHERE "accountStatus" = 'active')::int AS active,
+          COUNT(*) FILTER (WHERE "accountStatus" = 'suspended')::int AS suspended,
+          COUNT(*) FILTER (WHERE "createdAt" >= ${rangeGte} AND "createdAt" <= ${rangeLte})::int AS in_range,
+          COUNT(*) FILTER (WHERE "createdAt" >= ${startOfToday})::int AS today,
+          COUNT(*) FILTER (WHERE "createdAt" >= ${startOfWeek})::int AS week,
+          COUNT(*) FILTER (WHERE "createdAt" >= ${startOfMonth})::int AS month
+        FROM "User"
+        WHERE "accountStatus" <> 'deleted'
+          AND LOWER("email") <> 'guest@cortexcode.ai'
+          AND LOWER("email") !~ '@(example\\.invalid|example\\.com|example\\.org|example\\.net|test\\.local|mailinator\\.com|localhost)$'
+          AND LOWER("email") !~ '^(qa-test-|test-user-|dummy-|mock-|fake-|seed-)'
+      `),
       prisma.userPresence.count({
         where: { status: 'online', lastHeartbeatAt: { gte: onlineCutoff }, user: genuineWhere },
       }),
-      prisma.user.count({ where: { AND: [genuineWhere, createdAtFilter] } }),
-      prisma.user.count({ where: { AND: [genuineWhere, { createdAt: { gte: startOfToday } }] } }),
-      prisma.user.count({ where: { AND: [genuineWhere, { createdAt: { gte: startOfWeek } }] } }),
-      prisma.user.count({ where: { AND: [genuineWhere, { createdAt: { gte: startOfMonth } }] } }),
       prisma.userEntitlement.groupBy({
         by: ['planCode'],
         where: { isPro: true, user: genuineWhere },
@@ -427,11 +461,11 @@ export class AdminDashboardService {
         where: createdAtFilter,
         _count: { id: true },
       }),
-      prisma.document.count(),
-      prisma.repository.count(),
-      prisma.assessmentSession.count({ where: { submittedAt: { not: null } } }),
-      prisma.mockInterviewSession.count({ where: { status: 'completed' } }),
-      prisma.resumeAnalysis.count({ where: { status: 'completed' } }),
+      isAllRange ? Promise.resolve<number | null>(null) : prisma.document.count(),
+      isAllRange ? Promise.resolve<number | null>(null) : prisma.repository.count(),
+      isAllRange ? Promise.resolve<number | null>(null) : prisma.assessmentSession.count({ where: { submittedAt: { not: null } } }),
+      isAllRange ? Promise.resolve<number | null>(null) : prisma.mockInterviewSession.count({ where: { status: 'completed' } }),
+      isAllRange ? Promise.resolve<number | null>(null) : prisma.resumeAnalysis.count({ where: { status: 'completed' } }),
       prisma.user.findMany({ where: { AND: [genuineWhere, seriesFilter] }, select: { createdAt: true }, take: 5000 }),
       prisma.usageLog.findMany({ where: seriesFilter, select: { createdAt: true, status: true }, take: 10000 }),
       prisma.usageLog.groupBy({
@@ -474,9 +508,17 @@ export class AdminDashboardService {
         select: { id: true, action: true, actorEmail: true, outcome: true, createdAt: true },
       }),
       prisma.$queryRaw`SELECT 1`.then(() => true).catch(() => false),
-      checkRedisHealth(),
-      AIClient.health(),
+      getNonBlockingInfraSnapshot(250),
     ]);
+
+    const uc = userCountsRows[0] || { total: 0, active: 0, suspended: 0, in_range: 0, today: 0, week: 0, month: 0 };
+    const totalUsers = uc.total || 0;
+    const activeUsers = uc.active || 0;
+    const suspendedUsers = uc.suspended || 0;
+    const newRegistrationsInRange = uc.in_range || 0;
+    const regToday = uc.today || 0;
+    const regWeek = uc.week || 0;
+    const regMonth = uc.month || 0;
 
     let proUsers = 0;
     let proMonthlyUsers = 0;
@@ -523,6 +565,12 @@ export class AdminDashboardService {
       resumeAnalysesCount += c;
       if (row.status === 'completed') resumeAnalysesCompletedCount += c;
     }
+
+    const lifetimeDocsCount = lifetimeDocsCountRaw ?? docsCount;
+    const lifetimeReposCount = lifetimeReposCountRaw ?? reposCount;
+    const lifetimeAssessmentsCount = lifetimeAssessmentsCountRaw ?? assessmentsCount;
+    const lifetimeMockInterviewsCompleted = lifetimeMockInterviewsCompletedRaw ?? mockInterviewsCompletedCount;
+    const lifetimeResumeAnalysesCompleted = lifetimeResumeAnalysesCompletedRaw ?? resumeAnalysesCompletedCount;
 
     const aiModelMap = new Map<
       string,
@@ -675,12 +723,17 @@ export class AdminDashboardService {
       recentActivity,
       health: {
         database: dbOk ? 'healthy' : 'unhealthy',
-        redis: redisOk ? 'healthy' : 'unhealthy',
-        aiService: aiServiceOk ? 'healthy' : 'unreachable',
+        redis: infraSnapshot.redis,
+        aiService: infraSnapshot.aiService,
+        checkedAt: infraSnapshot.checkedAt,
         providersConfigured: AIGateway.getConfiguredProviders(),
       },
     };
 
+    if (AdminDashboardService.overviewCache.size >= AdminDashboardService.MAX_CACHE_ENTRIES) {
+      const oldestKey = AdminDashboardService.overviewCache.keys().next().value;
+      if (oldestKey) AdminDashboardService.overviewCache.delete(oldestKey);
+    }
     AdminDashboardService.overviewCache.set(cacheKey, {
       data: resultPayload,
       expiresAt: Date.now() + AdminDashboardService.OVERVIEW_CACHE_TTL_MS,

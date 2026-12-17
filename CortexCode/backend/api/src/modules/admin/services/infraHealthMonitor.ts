@@ -2,6 +2,8 @@ import prisma from '../../../config/prisma';
 import { MAIN_SUPER_ADMIN_EMAIL } from './adminHierarchy';
 import { NotificationService } from '../../notifications/services/notification.service';
 import { emitRealtimeEvent } from '../../realtime/socket.service';
+import { checkRedisHealthDetailed } from '../../../config/redis';
+import { AIClient } from '../../ai/services/ai.client';
 
 type HealthState = 'unknown' | 'healthy' | 'unhealthy';
 
@@ -9,6 +11,66 @@ const lastState: { redis: HealthState; aiWorker: HealthState } = {
   redis: 'unknown',
   aiWorker: 'unknown',
 };
+
+export interface NonBlockingInfraSnapshot {
+  redis: 'healthy' | 'unhealthy' | 'unknown';
+  aiService: 'healthy' | 'unreachable' | 'unknown';
+  checkedAt: string | null;
+}
+
+let cachedSnapshot: NonBlockingInfraSnapshot = {
+  redis: 'unknown',
+  aiService: 'unknown',
+  checkedAt: null,
+};
+let cachedSnapshotAtMs = 0;
+let snapshotInFlight: Promise<NonBlockingInfraSnapshot> | null = null;
+const SNAPSHOT_TTL_MS = 15_000;
+
+export async function refreshInfraHealthSnapshot(): Promise<NonBlockingInfraSnapshot> {
+  if (snapshotInFlight) return snapshotInFlight;
+  snapshotInFlight = (async () => {
+    const [redisDetail, aiDetail] = await Promise.all([
+      checkRedisHealthDetailed(),
+      AIClient.healthDetailed(),
+    ]);
+    reportInfraHealthState({
+      redisHealthy: redisDetail.healthy,
+      redisError: redisDetail.error,
+      aiWorkerHealthy: aiDetail.healthy,
+      aiWorkerError: aiDetail.error,
+    });
+    cachedSnapshot = {
+      redis: redisDetail.healthy ? 'healthy' : 'unhealthy',
+      aiService: aiDetail.healthy ? 'healthy' : 'unreachable',
+      checkedAt: new Date().toISOString(),
+    };
+    cachedSnapshotAtMs = Date.now();
+    return cachedSnapshot;
+  })().finally(() => {
+    snapshotInFlight = null;
+  });
+  return snapshotInFlight;
+}
+
+export async function getNonBlockingInfraSnapshot(maxWaitMs = 250): Promise<NonBlockingInfraSnapshot> {
+  const now = Date.now();
+  if (cachedSnapshotAtMs > 0 && now - cachedSnapshotAtMs < SNAPSHOT_TTL_MS) {
+    return cachedSnapshot;
+  }
+  const refreshPromise = refreshInfraHealthSnapshot();
+  if (cachedSnapshotAtMs === 0 && maxWaitMs > 0) {
+    // On first cold call, allow a short bounded wait (250ms) so fast local/same-region checks populate immediately,
+    // without ever blocking Overview for 5.5s on unreachable/cold external services.
+    return Promise.race([
+      refreshPromise,
+      new Promise<NonBlockingInfraSnapshot>((resolve) => setTimeout(() => resolve(cachedSnapshot), maxWaitMs)),
+    ]);
+  }
+  // Stale-while-revalidate in background
+  void refreshPromise.catch(() => {});
+  return cachedSnapshot;
+}
 
 async function notifyMainAdminInfraEvent(params: {
   serviceKey: 'redis' | 'ai_worker';

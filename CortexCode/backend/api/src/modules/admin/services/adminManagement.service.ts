@@ -7,6 +7,7 @@ import { AdminOtpService } from './adminOtp.service';
 import { EmailDispatcherService } from '../../notifications/services/emailDispatcher.service';
 import { NotificationService } from '../../notifications/services/notification.service';
 import { emitRealtimeEvent, disconnectUserSockets } from '../../realtime/socket.service';
+import { AdminDashboardService } from './adminDashboard.service';
 import {
   assertNotTargetingMainSuperAdmin,
   GRANULAR_ADMIN_PERMISSIONS,
@@ -39,6 +40,7 @@ export async function recordAdminAuditLog(params: {
       metadata: (params.metadata || {}) as Prisma.InputJsonValue,
     },
   });
+  AdminDashboardService.invalidateOverviewCache();
 }
 
 export class AdminManagementService {
