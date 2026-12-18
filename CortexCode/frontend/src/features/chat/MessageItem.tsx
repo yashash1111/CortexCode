@@ -44,15 +44,53 @@ export interface MessageProps {
   onRegenerate?: () => void;
   onCreateVariation?: (prompt: string) => void;
   onUpdateContent?: (id: string, newContent: string) => void;
+  onEditPrompt?: (id: string, newContent: string) => void;
 }
 
-export default function MessageItem({ message, userName, onRegenerate, onCreateVariation, onUpdateContent }: MessageProps) {
+export default function MessageItem({ message, userName, onRegenerate, onCreateVariation, onUpdateContent, onEditPrompt }: MessageProps) {
   const toast = useToast();
   const tts = useTextToSpeech();
   const [copied, setCopied] = useState(false);
   const [feedback, setFeedback] = useState<'like' | 'dislike' | null>(message.feedback || null);
   const [isEditingNote, setIsEditingNote] = useState(false);
   const [editedContent, setEditedContent] = useState(message.content);
+  const [showEditConfirm, setShowEditConfirm] = useState(false);
+  const [editConfirmVisible, setEditConfirmVisible] = useState(false);
+  const [isEditingUserPrompt, setIsEditingUserPrompt] = useState(false);
+  const [userEditDraft, setUserEditDraft] = useState(message.content);
+
+  useEffect(() => {
+    if (showEditConfirm) {
+      const raf = requestAnimationFrame(() => setEditConfirmVisible(true));
+      return () => cancelAnimationFrame(raf);
+    }
+    setEditConfirmVisible(false);
+  }, [showEditConfirm]);
+
+  const handleOpenEditConfirm = () => {
+    setUserEditDraft(message.content);
+    setShowEditConfirm(true);
+  };
+
+  const handleCloseEditConfirm = () => {
+    setEditConfirmVisible(false);
+    setTimeout(() => setShowEditConfirm(false), 180);
+  };
+
+  const handleConfirmEdit = () => {
+    setEditConfirmVisible(false);
+    setTimeout(() => {
+      setShowEditConfirm(false);
+      setIsEditingUserPrompt(true);
+    }, 150);
+  };
+
+  const handleSubmitUserEdit = () => {
+    const trimmed = userEditDraft.trim();
+    if (!trimmed) return;
+    setIsEditingUserPrompt(false);
+    onEditPrompt?.(message.id, trimmed);
+  };
   const [noteSaved, setNoteSaved] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<GeneratedImageAttachment | null>(null);
 
@@ -356,7 +394,7 @@ export default function MessageItem({ message, userName, onRegenerate, onCreateV
   const isUser = message.role === 'user';
 
   return (
-    <div className={`flex gap-3.5 animate-fade-in-up ${isUser ? 'justify-end' : 'justify-start'}`}>
+    <div className={`group flex gap-3.5 animate-fade-in-up ${isUser ? 'justify-end' : 'justify-start'}`}>
       {/* AI Assistant Avatar — CortexCode Logo */}
       {!isUser && (
         <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#2563EB] via-[#3B82F6] to-[#38BDF8] p-[1px] shrink-0 shadow-md mt-0.5 overflow-hidden">
@@ -368,12 +406,15 @@ export default function MessageItem({ message, userName, onRegenerate, onCreateV
         </div>
       )}
 
-      {/* Message Content Bubble */}
+      {/* Message Content Bubble + User Action Row */}
+      <div className={isUser ? 'flex flex-col items-end max-w-xl w-full sm:w-auto' : 'w-full max-w-3xl'}>
       <div
-        className={`rounded-2xl border backdrop-blur-xl text-sm leading-relaxed transition-colors ${
+        className={`rounded-2xl border backdrop-blur-xl text-sm leading-relaxed transition-all duration-200 ${
           isUser
-            ? 'max-w-xl px-4 py-3 bg-[var(--bg-elevated)] border-[var(--accent-border)] text-[var(--text-primary)] rounded-tr-sm shadow-md'
-            : 'w-full max-w-3xl p-5 bg-[var(--bg-card)] border-[var(--accent-border)] text-[var(--text-secondary)] rounded-tl-sm shadow-lg'
+            ? isEditingUserPrompt
+              ? 'w-full min-w-[280px] sm:min-w-[420px] px-4 py-3 bg-[var(--bg-elevated)] border-[var(--accent-primary)] ring-2 ring-[var(--accent-primary)]/20 text-[var(--text-primary)] rounded-tr-sm shadow-lg'
+              : 'w-fit max-w-full px-4 py-3 bg-[var(--bg-elevated)] border-[var(--accent-border)] text-[var(--text-primary)] rounded-tr-sm shadow-md'
+            : 'w-full p-5 bg-[var(--bg-card)] border-[var(--accent-border)] text-[var(--text-secondary)] rounded-tl-sm shadow-lg'
         }`}
       >
         {/* Top Status / Header */}
@@ -499,7 +540,52 @@ export default function MessageItem({ message, userName, onRegenerate, onCreateV
             </div>
           </div>
         ) : isUser ? (
-          <div className="text-sm font-medium whitespace-pre-wrap">{message.content}</div>
+          isEditingUserPrompt ? (
+            <div className="space-y-2.5 animate-fade-in-up">
+              <textarea
+                autoFocus
+                value={userEditDraft}
+                onChange={(e) => setUserEditDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                    e.preventDefault();
+                    handleSubmitUserEdit();
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setIsEditingUserPrompt(false);
+                    setUserEditDraft(message.content);
+                  }
+                }}
+                rows={3}
+                className="w-full p-2.5 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] text-sm text-[var(--text-primary)] focus:outline-none focus:border-[var(--accent-primary)] resize-y transition-colors"
+              />
+              <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+                <span className="hidden sm:inline">Ctrl/⌘ + Enter to send · Esc to cancel</span>
+                <div className="flex items-center gap-2 ml-auto">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsEditingUserPrompt(false);
+                      setUserEditDraft(message.content);
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-[var(--text-secondary)] font-medium transition active:scale-95 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSubmitUserEdit}
+                    disabled={!userEditDraft.trim()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-gradient-to-r from-[#2563EB] to-[#4F46E5] hover:from-[#1D4ED8] hover:to-[#4338CA] disabled:opacity-50 text-white font-semibold shadow-sm transition active:scale-95 cursor-pointer"
+                  >
+                    <Save size={12} /> Save &amp; Send
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="text-sm font-medium whitespace-pre-wrap">{message.content}</div>
+          )
         ) : isEditingNote ? (
           <div className="space-y-2">
             <textarea
@@ -643,6 +729,35 @@ export default function MessageItem({ message, userName, onRegenerate, onCreateV
         )}
       </div>
 
+      {/* User Prompt Copy & Edit Actions (ChatGPT-style) */}
+      {isUser && !isEditingUserPrompt && (
+        <div className="flex items-center justify-end gap-1.5 mt-1.5 px-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 focus-within:opacity-100 transition-opacity duration-200">
+          <button
+            type="button"
+            onClick={handleCopy}
+            title="Copy prompt"
+            aria-label="Copy prompt"
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[var(--bg-card)]/90 hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-[var(--text-muted)] hover:text-[var(--text-primary)] text-[11px] font-medium shadow-sm transition-all active:scale-95 cursor-pointer"
+          >
+            {copied ? <Check size={12} className="text-[var(--status-success)]" /> : <Copy size={12} />}
+            <span>{copied ? 'Copied' : 'Copy'}</span>
+          </button>
+          {onEditPrompt && (
+            <button
+              type="button"
+              onClick={handleOpenEditConfirm}
+              title="Edit prompt"
+              aria-label="Edit prompt"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[var(--bg-card)]/90 hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-[var(--text-muted)] hover:text-[var(--accent-primary)] text-[11px] font-medium shadow-sm transition-all active:scale-95 cursor-pointer"
+            >
+              <Edit3 size={12} />
+              <span>Edit</span>
+            </button>
+          )}
+        </div>
+      )}
+      </div>
+
       {/* User Avatar */}
       {isUser && (
         <div
@@ -652,6 +767,62 @@ export default function MessageItem({ message, userName, onRegenerate, onCreateV
           {userName ? userName.charAt(0).toUpperCase() : <User size={15} />}
         </div>
       )}
+      {/* Edit Prompt Confirmation Modal (Portal with smooth transition) */}
+      {showEditConfirm && typeof document !== 'undefined' && createPortal(
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-prompt-confirm-title"
+          onClick={handleCloseEditConfirm}
+          className={`fixed inset-0 z-[130] flex items-center justify-center p-4 bg-black/60 backdrop-blur-md transition-opacity duration-200 ${
+            editConfirmVisible ? 'opacity-100' : 'opacity-0'
+          }`}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className={`relative w-full max-w-md rounded-2xl border border-[var(--accent-border)] bg-[var(--bg-card)] p-6 shadow-2xl transition-all duration-200 ease-out ${
+              editConfirmVisible ? 'opacity-100 scale-100 translate-y-0' : 'opacity-0 scale-95 translate-y-3'
+            }`}
+          >
+            <div className="flex items-start gap-3.5">
+              <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-[#2563EB]/20 to-[#4F46E5]/20 border border-[#38BDF8]/30 flex items-center justify-center shrink-0 shadow-inner">
+                <Edit3 size={20} className="text-[#38BDF8]" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3 id="edit-prompt-confirm-title" className="text-base font-bold text-[var(--text-primary)]">
+                  Edit &amp; Re-run Prompt?
+                </h3>
+                <p className="mt-1 text-xs leading-relaxed text-[var(--text-muted)]">
+                  Editing this prompt will replace subsequent replies from this message onward and generate a fresh response.
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-4 p-3 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] text-xs text-[var(--text-secondary)] line-clamp-3">
+              &ldquo;{message.content}&rdquo;
+            </div>
+
+            <div className="mt-5 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={handleCloseEditConfirm}
+                className="px-4 py-2 rounded-xl bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-all active:scale-95 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmEdit}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gradient-to-r from-[#2563EB] to-[#4F46E5] hover:from-[#1D4ED8] hover:to-[#4338CA] text-xs font-semibold text-white shadow-lg shadow-blue-500/25 transition-all active:scale-95 cursor-pointer"
+              >
+                <Edit3 size={13} /> Continue to Edit
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
+
       {/* Full-Size Image Lightbox (Portal) */}
       {lightboxImage && typeof document !== 'undefined' && createPortal(
         <div

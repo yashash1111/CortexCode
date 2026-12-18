@@ -653,7 +653,11 @@ function WorkspaceContent() {
   };
 
   // Handle Send Message with Real Backend SSE Streaming
-  const handleSendMessage = async (customPrompt?: string, files?: AttachedFile[]) => {
+  const handleSendMessage = async (
+    customPrompt?: string,
+    files?: AttachedFile[],
+    overrideBaseMessages?: WorkspaceMessage[]
+  ) => {
     const prompt = customPrompt || inputMessage;
     const currentFiles = files || attachedFiles;
     if (!prompt.trim() && currentFiles.length === 0) return;
@@ -716,11 +720,12 @@ function WorkspaceContent() {
     };
 
     setMessages(prev => {
-      const userMessages = prev.filter(m => m.role === 'user');
+      const base = overrideBaseMessages ?? prev;
+      const userMessages = base.filter(m => m.role === 'user');
       if (userMessages.length === 0 && targetConvId) {
         setTimeout(() => autoTitleConversation(targetConvId, userMsg.content), 0);
       }
-      return [...prev, userMsg, tempAiMsg];
+      return [...base, userMsg, tempAiMsg];
     });
 
     setInputMessage('');
@@ -1192,6 +1197,14 @@ function WorkspaceContent() {
   };
 
   // Stop Generating Button Handler (aborts active SSE stream)
+  const handleEditPrompt = (messageId: string, newContent: string) => {
+    if (isGenerating) return;
+    const idx = messages.findIndex(m => m.id === messageId);
+    const targetMsg = idx >= 0 ? messages[idx] : undefined;
+    const priorMessages = idx >= 0 ? messages.slice(0, idx) : undefined;
+    void handleSendMessage(newContent, targetMsg?.attachedFiles, priorMessages);
+  };
+
   const handleStopGenerating = () => {
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
@@ -1396,6 +1409,7 @@ function WorkspaceContent() {
                       onUpdateContent={(id, newContent) =>
                         setMessages(prev => prev.map(m => (m.id === id ? { ...m, content: newContent } : m)))
                       }
+                      onEditPrompt={handleEditPrompt}
                     />
                   ))}
                   <div ref={chatEndRef} />
