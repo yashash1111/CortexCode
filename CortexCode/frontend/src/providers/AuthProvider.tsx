@@ -2,7 +2,12 @@
 
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
-import { apiClient } from '@/lib/apiClient';
+import {
+  apiClient,
+  clearStoredAuthTokens,
+  persistAuthTokens,
+  readStoredRefreshToken,
+} from '@/lib/apiClient';
 import { signOutFirebase } from '@/lib/firebase';
 import {
   disconnectRealtimeSocket,
@@ -33,9 +38,12 @@ export interface User {
   createdAt?: string;
 }
 
+export type AuthStatus = 'initializing' | 'authenticated' | 'unauthenticated';
+
 interface AuthContextType {
   user: User | null;
   loading: boolean;
+  authStatus: AuthStatus;
   isAuthenticated: boolean;
   login: (email: string, password: string) => Promise<void>;
   register: (name: string, email: string, password: string) => Promise<void>;
@@ -51,114 +59,112 @@ function isMainAdminUser(u?: { email?: string | null } | null): boolean {
   return (u?.email || '').trim().toLowerCase() === MAIN_ADMIN_EMAIL;
 }
 
-function persistSessionData(u: User, accessToken?: string) {
+function readCachedUser(): User | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw =
+      sessionStorage.getItem('cortexcode_user') || localStorage.getItem('cortexcode_user');
+    return raw ? (JSON.parse(raw) as User) : null;
+  } catch {
+    return null;
+  }
+}
+
+function persistSessionData(u: User, accessToken?: string, refreshToken?: string) {
   if (typeof window === 'undefined') return;
   try {
+    const isMain = isMainAdminUser(u);
     sessionStorage.setItem(SESSION_ACTIVE_KEY, '1');
-    if (isMainAdminUser(u)) {
+    if (isMain) {
       sessionStorage.setItem('cortexcode_user', JSON.stringify(u));
-      if (accessToken) {
-        sessionStorage.setItem('accessToken', accessToken);
-      }
       localStorage.removeItem('cortexcode_user');
-      localStorage.removeItem('accessToken');
-      localStorage.removeItem('refreshToken');
     } else {
       localStorage.setItem('cortexcode_user', JSON.stringify(u));
-      if (accessToken) {
-        localStorage.setItem('accessToken', accessToken);
-      }
     }
+    persistAuthTokens(accessToken, refreshToken, isMain);
   } catch { /* ignore */ }
 }
 
 function clearStoredSession() {
-  if (typeof window === 'undefined') return;
-  try {
-    sessionStorage.removeItem(SESSION_ACTIVE_KEY);
-    sessionStorage.removeItem('cortexcode_user');
-    sessionStorage.removeItem('accessToken');
-    localStorage.removeItem('cortexcode_user');
-    localStorage.removeItem('accessToken');
-    localStorage.removeItem('refreshToken');
-    disconnectRealtimeSocket();
-  } catch { /* ignore */ }
+  clearStoredAuthTokens();
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [authStatus, setAuthStatus] = useState<AuthStatus>('initializing');
+  const loading = authStatus === 'initializing';
   const router = useRouter();
 
-  // Load local user on mount ONLY if this browser tab session is already active
+  // Hydrate cached user immediately for smooth UI while checkAuth validates with backend
   useEffect(() => {
     queueMicrotask(() => {
-      try {
-        if (sessionStorage.getItem(SESSION_ACTIVE_KEY) === '1') {
-          const stored =
-            sessionStorage.getItem('cortexcode_user') || localStorage.getItem('cortexcode_user');
-          if (stored) {
-            setUser(JSON.parse(stored));
-          }
-        }
-      } catch { /* ignore */ }
+      const cached = readCachedUser();
+      if (cached) {
+        setUser(cached);
+      }
     });
   }, []);
 
-  // Verify existing session on application startup; require fresh login on a restarted session
+  // Verify existing session on startup (apiClient auto-refreshes expired access tokens via singleFlightRefresh)
   const checkAuth = useCallback(async () => {
-    if (typeof window !== 'undefined' && sessionStorage.getItem(SESSION_ACTIVE_KEY) !== '1') {
-      clearStoredSession();
-      setUser(null);
-      setLoading(false);
-      void apiClient.post('/api/auth/logout').catch(() => {});
-      void signOutFirebase().catch(() => {});
-      return;
-    }
-
     try {
-      const response = await apiClient.get('/api/auth/me', { timeout: 1800 });
+      const response = await apiClient.get('/api/auth/me', { timeout: 15000 });
       if (response.data?.success && response.data?.data?.user) {
         const currentUser = response.data.data.user;
         setUser(currentUser);
+        setAuthStatus('authenticated');
         persistSessionData(currentUser);
       } else {
         clearStoredSession();
         setUser(null);
+        setAuthStatus('unauthenticated');
       }
-    } catch {
-      // Never silently restore an expired or revoked session from cached storage
-      clearStoredSession();
-      setUser(null);
-    } finally {
-      setLoading(false);
+    } catch (err: unknown) {
+      const status = (err as { response?: { status?: number } })?.response?.status;
+      if (status === 401 || status === 403 || status === 423) {
+        // Definitive auth rejection (refresh failed, session revoked, or account suspended)
+        clearStoredSession();
+        setUser(null);
+        setAuthStatus('unauthenticated');
+      } else {
+        // Transient network error or Render cold-start timeout: preserve cached user if available
+        const cached = readCachedUser();
+        if (cached) {
+          setUser(cached);
+          setAuthStatus('authenticated');
+        } else {
+          setUser(null);
+          setAuthStatus('unauthenticated');
+        }
+      }
     }
   }, []);
 
   useEffect(() => {
     queueMicrotask(() => {
       void checkAuth();
-      if (typeof window !== 'undefined' && sessionStorage.getItem(SESSION_ACTIVE_KEY) !== '1') {
-        return;
-      }
-      fetch('/api/billing/status', { cache: 'no-store' })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((json) => {
-          const ent = json?.data?.entitlement;
-          if (ent) {
-            setUser((prev) => {
-              if (!prev) return prev;
-              const next = { ...prev, entitlement: ent };
-              persistSessionData(next);
-              return next;
-            });
-          }
-        })
-        .catch(() => {});
     });
   }, [checkAuth]);
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated') return;
+    apiClient
+      .get('/api/billing/status')
+      .then((res) => {
+        const ent = res.data?.data?.entitlement;
+        if (ent) {
+          setUser((prev) => {
+            if (!prev) return prev;
+            const next = { ...prev, entitlement: ent };
+            persistSessionData(next);
+            return next;
+          });
+        }
+      })
+      .catch(() => {});
+  }, [authStatus]);
 
   // Authenticated Presence Heartbeat Lifecycle (immediate + every 60s + visibility/focus/online)
   useEffect(() => {
@@ -207,17 +213,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [user?.email]);
 
   const login = async (email: string, password: string) => {
-    setLoading(true);
+    setAuthStatus('initializing');
     try {
       const response = await apiClient.post('/api/auth/login', { email, password });
       if (response.data?.success) {
         const authenticatedUser = response.data.data.user || { name: email.split('@')[0], email };
-        setUser(authenticatedUser);
         const token =
           typeof response.data?.data?.accessToken === 'string' && response.data.data.accessToken.trim()
             ? response.data.data.accessToken.trim()
             : undefined;
-        persistSessionData(authenticatedUser, token);
+        const refreshTok =
+          typeof response.data?.data?.refreshToken === 'string' && response.data.data.refreshToken.trim()
+            ? response.data.data.refreshToken.trim()
+            : undefined;
+        persistSessionData(authenticatedUser, token, refreshTok);
+        setUser(authenticatedUser);
+        setAuthStatus('authenticated');
         if (token) {
           refreshRealtimeSocketAuth();
         }
@@ -225,45 +236,56 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           localStorage.setItem('cortexcode_start_new_chat', '1');
         }
       } else {
+        setAuthStatus('unauthenticated');
         throw new Error(response.data?.error?.message || 'Login failed.');
       }
-    } finally {
-      setLoading(false);
+    } catch (err) {
+      setAuthStatus('unauthenticated');
+      throw err;
     }
   };
 
   const register = async (name: string, email: string, password: string) => {
-    setLoading(true);
+    setAuthStatus('initializing');
     try {
       const response = await apiClient.post('/api/auth/register', { name, email, password });
       if (response.data?.success) {
         const registeredUser = response.data.data.user || { name, email };
+        const token =
+          typeof response.data?.data?.accessToken === 'string' && response.data.data.accessToken.trim()
+            ? response.data.data.accessToken.trim()
+            : undefined;
+        const refreshTok =
+          typeof response.data?.data?.refreshToken === 'string' && response.data.data.refreshToken.trim()
+            ? response.data.data.refreshToken.trim()
+            : undefined;
+        persistSessionData(registeredUser, token, refreshTok);
         setUser(registeredUser);
-        if (typeof window !== 'undefined') {
-          sessionStorage.setItem(SESSION_ACTIVE_KEY, '1');
-          localStorage.setItem('cortexcode_user', JSON.stringify(registeredUser));
-          if (typeof response.data?.data?.accessToken === 'string' && response.data.data.accessToken.trim()) {
-            localStorage.setItem('accessToken', response.data.data.accessToken.trim());
-            refreshRealtimeSocketAuth();
-          }
+        setAuthStatus('authenticated');
+        if (token) {
+          refreshRealtimeSocketAuth();
         }
       } else {
+        setAuthStatus('unauthenticated');
         throw new Error(response.data?.error?.message || 'Registration failed.');
       }
-    } finally {
-      setLoading(false);
+    } catch (err) {
+      setAuthStatus('unauthenticated');
+      throw err;
     }
   };
 
   const logout = async () => {
-    setLoading(true);
+    const refreshTok = readStoredRefreshToken();
     try {
       await Promise.race([
         Promise.all([
           apiClient
             .post('/api/admin/control/heartbeat', { currentPath: window.location.pathname, status: 'offline' }, { timeout: 1000 })
             .catch(() => {}),
-          apiClient.post('/api/auth/logout', undefined, { timeout: 1500 }).catch(() => {}),
+          apiClient
+            .post('/api/auth/logout', refreshTok ? { refreshToken: refreshTok } : undefined, { timeout: 1500 })
+            .catch(() => {}),
           signOutFirebase().catch(() => {}),
         ]),
         new Promise((resolve) => setTimeout(resolve, 1500)),
@@ -271,7 +293,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } finally {
       setUser(null);
       clearStoredSession();
-      setLoading(false);
+      setAuthStatus('unauthenticated');
       router.replace('/login');
     }
   };
@@ -289,7 +311,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       value={{
         user,
         loading,
-        isAuthenticated: !!user,
+        authStatus,
+        isAuthenticated: authStatus === 'authenticated',
         login,
         register,
         logout,

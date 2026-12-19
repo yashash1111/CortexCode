@@ -2,6 +2,8 @@ import axios from 'axios';
 import { getApiUrl, isTrustedApiTarget } from './apiConfig';
 import { disconnectRealtimeSocket, refreshRealtimeSocketAuth } from './socketClient';
 
+const MAIN_ADMIN_EMAIL = 'yashashyashash1@gmail.com';
+
 export const apiClient = axios.create({
   baseURL: getApiUrl(),
   withCredentials: true,
@@ -21,6 +23,59 @@ export function readValidAccessToken(): string | null {
     return token;
   } catch {
     return null;
+  }
+}
+
+export function readStoredRefreshToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const token =
+      sessionStorage.getItem('refreshToken')?.trim() ||
+      localStorage.getItem('refreshToken')?.trim();
+    return token || null;
+  } catch {
+    return null;
+  }
+}
+
+export function persistAuthTokens(
+  accessToken?: string | null,
+  refreshToken?: string | null,
+  isMainAdmin?: boolean
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const adminSession =
+      Boolean(isMainAdmin) ||
+      Boolean(sessionStorage.getItem('accessToken') || sessionStorage.getItem('cortexcode_user'));
+
+    if (adminSession) {
+      if (accessToken?.trim()) sessionStorage.setItem('accessToken', accessToken.trim());
+      if (refreshToken?.trim()) sessionStorage.setItem('refreshToken', refreshToken.trim());
+      localStorage.removeItem('accessToken');
+      localStorage.removeItem('refreshToken');
+    } else {
+      if (accessToken?.trim()) localStorage.setItem('accessToken', accessToken.trim());
+      if (refreshToken?.trim()) localStorage.setItem('refreshToken', refreshToken.trim());
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+export function clearStoredAuthTokens(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    sessionStorage.removeItem('cortexcode_session_active');
+    sessionStorage.removeItem('cortexcode_user');
+    sessionStorage.removeItem('accessToken');
+    sessionStorage.removeItem('refreshToken');
+    localStorage.removeItem('cortexcode_user');
+    localStorage.removeItem('accessToken');
+    localStorage.removeItem('refreshToken');
+    disconnectRealtimeSocket();
+  } catch {
+    /* ignore */
   }
 }
 
@@ -45,19 +100,50 @@ apiClient.interceptors.request.use((config) => {
   return config;
 });
 
-let isRefreshing = false;
-let failedQueue: Array<{ resolve: (value?: unknown) => void; reject: (reason?: unknown) => void }> = [];
+let refreshPromise: Promise<string | null> | null = null;
 
-const processQueue = (error: Error | null) => {
-  failedQueue.forEach((prom) => {
-    if (error) {
-      prom.reject(error);
-    } else {
-      prom.resolve();
+/**
+ * Single-flight token refresh shared across all concurrent 401 responses.
+ * Clears stored tokens ONLY on definitive auth rejection (401/403), never on transient network/502-504 errors.
+ */
+export async function singleFlightRefresh(): Promise<string | null> {
+  if (refreshPromise) {
+    return refreshPromise;
+  }
+
+  refreshPromise = (async () => {
+    const storedRefresh = readStoredRefreshToken();
+    try {
+      const refreshRes = await apiClient.post(
+        '/api/auth/refresh',
+        storedRefresh ? { refreshToken: storedRefresh } : {},
+        { timeout: 15000 }
+      );
+      const newAccessToken: string | undefined = refreshRes.data?.data?.accessToken;
+      const newRefreshToken: string | undefined = refreshRes.data?.data?.refreshToken;
+      const refreshedUser = refreshRes.data?.data?.user;
+      const isMainAdmin =
+        String(refreshedUser?.email || '').trim().toLowerCase() === MAIN_ADMIN_EMAIL;
+
+      if (typeof newAccessToken === 'string' && newAccessToken.trim()) {
+        persistAuthTokens(newAccessToken, newRefreshToken, isMainAdmin);
+        refreshRealtimeSocketAuth();
+        return newAccessToken.trim();
+      }
+      return null;
+    } catch (err: unknown) {
+      const status = (err as { response?: { status?: number } })?.response?.status;
+      if (status === 401 || status === 403) {
+        clearStoredAuthTokens();
+      }
+      throw err;
+    } finally {
+      refreshPromise = null;
     }
-  });
-  failedQueue = [];
-};
+  })();
+
+  return refreshPromise;
+}
 
 // Response Interceptor: automatic token refresh on 401 (supports both HttpOnly cookies and Bearer tokens)
 apiClient.interceptors.response.use(
@@ -86,68 +172,25 @@ apiClient.interceptors.response.use(
       return apiClient(originalRequest);
     }
 
+    const urlStr = String(originalRequest?.url || '');
     const isAuthRoute =
-      originalRequest?.url?.includes('/api/auth/login') ||
-      originalRequest?.url?.includes('/api/auth/register') ||
-      originalRequest?.url?.includes('/api/auth/me') ||
-      originalRequest?.url?.includes('/api/auth/refresh');
+      urlStr.includes('/api/auth/login') ||
+      urlStr.includes('/api/auth/register') ||
+      urlStr.includes('/api/auth/refresh') ||
+      urlStr.includes('/api/auth/logout');
 
     if (error.response?.status === 401 && originalRequest && !originalRequest._retry && !isAuthRoute) {
-      if (isRefreshing) {
-        return new Promise((resolve, reject) => {
-          failedQueue.push({ resolve, reject });
-        })
-          .then(() => {
-            const fresh = readValidAccessToken();
-            if (fresh) {
-              originalRequest.headers = originalRequest.headers || {};
-              originalRequest.headers.Authorization = `Bearer ${fresh}`;
-            }
-            return apiClient(originalRequest);
-          })
-          .catch((err) => Promise.reject(err));
-      }
-
       originalRequest._retry = true;
-      isRefreshing = true;
-
       try {
-        const refreshRes = await apiClient.post('/api/auth/refresh');
-        const newAccessToken = refreshRes.data?.data?.accessToken;
-        const refreshedUser = refreshRes.data?.data?.user;
-        const isMainAdmin =
-          String(refreshedUser?.email || '').trim().toLowerCase() === 'yashashyashash1@gmail.com' ||
-          Boolean(sessionStorage.getItem('accessToken') || sessionStorage.getItem('cortexcode_user'));
-        if (typeof window !== 'undefined' && typeof newAccessToken === 'string' && newAccessToken.trim()) {
-          if (isMainAdmin) {
-            sessionStorage.setItem('accessToken', newAccessToken.trim());
-            localStorage.removeItem('accessToken');
-          } else {
-            localStorage.setItem('accessToken', newAccessToken.trim());
-          }
-          refreshRealtimeSocketAuth();
-        }
-        processQueue(null);
-        const fresh = readValidAccessToken();
-        if (fresh) {
+        const freshToken = await singleFlightRefresh();
+        const tokenToUse = freshToken || readValidAccessToken();
+        if (tokenToUse) {
           originalRequest.headers = originalRequest.headers || {};
-          originalRequest.headers.Authorization = `Bearer ${fresh}`;
+          originalRequest.headers.Authorization = `Bearer ${tokenToUse}`;
         }
         return apiClient(originalRequest);
       } catch (refreshError: unknown) {
-        processQueue(refreshError instanceof Error ? refreshError : new Error('Token refresh failed'));
-        if (typeof window !== 'undefined') {
-          sessionStorage.removeItem('cortexcode_session_active');
-          sessionStorage.removeItem('cortexcode_user');
-          sessionStorage.removeItem('accessToken');
-          localStorage.removeItem('cortexcode_user');
-          localStorage.removeItem('accessToken');
-          localStorage.removeItem('refreshToken');
-          disconnectRealtimeSocket();
-        }
         return Promise.reject(refreshError);
-      } finally {
-        isRefreshing = false;
       }
     }
 
