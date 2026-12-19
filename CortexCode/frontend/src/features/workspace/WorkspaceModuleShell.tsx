@@ -53,11 +53,56 @@ export function WorkspaceModuleShell({
       .catch(() => {});
   }, [user?.id]);
 
+  const handleRenameConversation = async (id: string, newTitle: string) => {
+    try {
+      await apiClient.patch(`/api/conversations/${encodeURIComponent(id)}`, { title: newTitle });
+      setConversations((prev) => {
+        const next: Record<string, SidebarConvItem[]> = {};
+        for (const [grp, items] of Object.entries(prev)) {
+          next[grp] = items.map((c) => (c.id === id ? { ...c, title: newTitle } : c));
+        }
+        return next;
+      });
+    } catch {
+      // Handled gracefully
+    }
+  };
+
+  const handleDeleteConversation = async (id: string) => {
+    try {
+      await apiClient.delete(`/api/conversations/${encodeURIComponent(id)}`);
+      setConversations((prev) => {
+        const next: Record<string, SidebarConvItem[]> = {};
+        for (const [grp, items] of Object.entries(prev)) {
+          next[grp] = items.filter((c) => c.id !== id);
+        }
+        return next;
+      });
+    } catch {
+      // Handled gracefully
+    }
+  };
+
+  const handleArchiveConversation = async (id: string) => {
+    try {
+      await apiClient.patch(`/api/conversations/${encodeURIComponent(id)}`, { isArchived: true });
+      setConversations((prev) => {
+        const next: Record<string, SidebarConvItem[]> = {};
+        for (const [grp, items] of Object.entries(prev)) {
+          next[grp] = items.filter((c) => c.id !== id);
+        }
+        return next;
+      });
+    } catch {
+      // Handled gracefully
+    }
+  };
+
   return (
     <ProtectedRoute>
       <div
         ref={rootRef}
-        className="admin-shell-root h-screen w-screen bg-[var(--bg-main)] text-[var(--text-primary)] flex overflow-hidden font-sans relative"
+        className="admin-shell-root h-[100dvh] w-full max-w-full bg-[var(--bg-main)] text-[var(--text-primary)] flex overflow-hidden font-sans relative"
       >
         <BackgroundVideo variant="subtle" />
 
@@ -66,9 +111,9 @@ export function WorkspaceModuleShell({
           activeConvId={null}
           onSelectConversation={(id) => router.push(`/workspace?chat=${encodeURIComponent(id)}`)}
           onNewChat={() => router.push('/workspace')}
-          onRenameConversation={() => {}}
-          onDeleteConversation={() => {}}
-          onArchiveConversation={() => {}}
+          onRenameConversation={handleRenameConversation}
+          onDeleteConversation={handleDeleteConversation}
+          onArchiveConversation={handleArchiveConversation}
           onClearAllChats={() => {}}
           onOpenSettings={() => router.push('/settings')}
           onLogout={() => setShowSignOutModal(true)}

@@ -712,3 +712,17 @@ body {
   overscroll-behavior-x: contain;
   -webkit-overflow-scrolling: touch;
 }
+
+/* Mobile & Tablet Viewport + Safe Area Ergonomics */
+html,
+body {
+  max-width: 100%;
+  overflow-x: hidden;
+  -webkit-tap-highlight-color: transparent;
+}
+
+@supports (padding: max(0px)) {
+  .safe-bottom-pad {
+    padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+  }
+}

@@ -1,3 +1,5 @@
+import { getPublicAppUrl } from '../../../utils/appUrl';
+
 export interface BrandedEmailPayload {
   subject: string;
   title: string;
@@ -21,7 +23,7 @@ function escapeHtml(value: string): string {
 }
 
 function getClientUrl(): string {
-  return (process.env.CLIENT_URL || 'http://localhost:3000').replace(/\/+$/, '');
+  return getPublicAppUrl();
 }
 
 export function renderBrandedEmail(payload: BrandedEmailPayload): {

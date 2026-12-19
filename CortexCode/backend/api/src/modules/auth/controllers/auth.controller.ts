@@ -8,6 +8,7 @@ import { EmailDispatcherService } from '../../notifications/services/emailDispat
 import { setAuthCookies, clearAuthCookies } from '../../../shared/utils/cookies';
 import { isMainSuperAdminEmail } from '../../admin/services/adminHierarchy';
 import { AuthChallengeService, OTP_VALIDITY_SECONDS, validatePasswordStrength } from '../services/authChallenge.service';
+import { getPublicAppUrl } from '../../../utils/appUrl';
 import { verifyAccessToken, verifyRefreshToken } from '../../../shared/utils/jwt';
 import {
   registerSchema,
@@ -459,7 +460,7 @@ export class AuthController {
         });
         expiresAtIso = challenge.expiresAt.toISOString();
 
-        const clientUrl = (process.env.CLIENT_URL || 'https://cortexcode-frontend.vercel.app').replace(/\/$/, '');
+        const clientUrl = getPublicAppUrl();
         const resetUrl = `${clientUrl}/reset-password?token=${encodeURIComponent(challenge.resetToken || '')}`;
 
         const emailRes = await EmailDispatcherService.sendEmail({
@@ -470,11 +471,12 @@ export class AuthController {
           html: `
             <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#09090b;color:#fafafa;padding:32px;border-radius:16px;max-width:520px;margin:0 auto;">
               <h2 style="margin:0 0 12px;color:#fff;">Password Reset Request</h2>
-              <p style="color:#a1a1aa;font-size:14px;line-height:1.6;">Hi ${user.name || 'Developer'}, enter the 6-digit verification code below on the Password Recovery page (code valid for <strong>${OTP_VALIDITY_SECONDS} seconds</strong>), or use the single-use reset link:</p>
+              <p style="color:#a1a1aa;font-size:14px;line-height:1.6;">Hi ${user.name || 'Developer'}, enter the 6-digit verification code below on the Password Recovery page (OTP valid for <strong>${OTP_VALIDITY_SECONDS} seconds</strong>), or click the single-use reset link below (valid for <strong>15 minutes</strong>):</p>
               <div style="margin:24px 0;padding:18px;background:#18181b;border:1px solid #27272a;border-radius:12px;text-align:center;font-size:32px;font-weight:800;letter-spacing:8px;color:#38bdf8;">${challenge.otpCode}</div>
               <div style="text-align:center;margin-top:20px;">
-                <a href="${resetUrl}" style="display:inline-block;padding:12px 24px;background:#2563eb;color:#fff;text-decoration:none;border-radius:9999px;font-weight:600;font-size:13px;">Reset Password via Link</a>
+                <a href="${resetUrl}" style="display:inline-block;padding:12px 24px;background-color:#2563eb;color:#ffffff;text-decoration:none;border-radius:9999px;font-weight:600;font-size:13px;">Reset Password via Link</a>
               </div>
+              <p style="margin-top:16px;font-size:11px;color:#71717a;word-break:break-all;">If the button doesn&rsquo;t open, copy and paste this link: <a href="${resetUrl}" style="color:#38bdf8;">${resetUrl}</a></p>
             </div>
           `,
           text: `Your CortexCode password reset OTP is ${challenge.otpCode} (valid for ${OTP_VALIDITY_SECONDS} seconds). Or reset via link: ${resetUrl}`,

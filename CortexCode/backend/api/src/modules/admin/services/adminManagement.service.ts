@@ -180,7 +180,7 @@ export class AdminManagementService {
       metadata: { targetEmail, permissions: validPermissions },
     });
 
-    const clientUrl = process.env.CLIENT_URL || 'http://localhost:3000';
+    const clientUrl = (process.env.FRONTEND_URL || process.env.CLIENT_URL || 'https://cortexcode-frontend.vercel.app').replace(/\/+$/, '');
     return {
       invitation: {
         id: invitation.id,

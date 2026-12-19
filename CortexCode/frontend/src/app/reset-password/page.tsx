@@ -59,7 +59,9 @@ function ResetPasswordForm() {
       }, 2500);
     } catch (err: unknown) {
       const msg =
-        (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message ||
+        (err as { response?: { data?: { error?: { message?: string } } }; message?: string })?.response?.data?.error
+          ?.message ||
+        (err as { message?: string })?.message ||
         'Failed to reset password. The link may have expired or already been used.';
       setError(msg);
       toast.showError('Password Reset Failed', msg);
@@ -69,7 +71,7 @@ function ResetPasswordForm() {
   };
 
   return (
-    <div className="w-full max-w-md bg-zinc-950/80 backdrop-blur-2xl border border-white/10 rounded-3xl p-8 shadow-[0_0_80px_rgba(0,0,0,0.9)] z-10 animate-fade-in-up">
+    <div className="w-full max-w-md bg-zinc-950/85 backdrop-blur-2xl border border-white/10 rounded-3xl p-5 sm:p-8 shadow-[0_0_80px_rgba(0,0,0,0.9)] z-10 animate-fade-in-up">
       {/* Brand Header */}
       <div className="text-center mb-6">
         <div className="w-12 h-12 rounded-2xl bg-zinc-900 border border-white/15 shadow-md mx-auto mb-3 flex items-center justify-center">
@@ -82,9 +84,30 @@ function ResetPasswordForm() {
         <p className="text-zinc-400 text-xs font-medium">Configure a secure new password for your account</p>
       </div>
 
+      {!token && !success && (
+        <div className="mb-4 p-4 bg-amber-950/60 border border-amber-500/40 text-amber-200 rounded-xl text-xs space-y-2.5">
+          <div className="font-semibold">Invalid or missing password reset link.</div>
+          <p className="text-amber-200/80">
+            This link is missing its security token. Please request a fresh password reset email.
+          </p>
+          <Link
+            href="/forgot-password"
+            className="inline-flex items-center justify-center px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-semibold transition-colors"
+          >
+            Request New Reset Link
+          </Link>
+        </div>
+      )}
+
       {error && (
-        <div className="mb-4 p-3.5 bg-red-950/60 border border-red-500/40 text-red-200 rounded-xl text-xs backdrop-blur-md">
-          {error}
+        <div className="mb-4 p-3.5 bg-red-950/60 border border-red-500/40 text-red-200 rounded-xl text-xs backdrop-blur-md space-y-2">
+          <div>{error}</div>
+          <Link
+            href="/forgot-password"
+            className="inline-block text-blue-400 hover:text-blue-300 font-semibold underline"
+          >
+            Request a new reset code or link
+          </Link>
         </div>
       )}
 
@@ -125,7 +148,7 @@ function ResetPasswordForm() {
 
 export default function ResetPasswordPage() {
   return (
-    <div className="min-h-screen flex flex-col items-center justify-center relative p-6 text-white font-sans">
+    <div className="min-h-[100dvh] flex flex-col items-center justify-center relative p-4 sm:p-6 pt-20 sm:pt-6 text-white font-sans">
       <BackgroundVideo />
 
       {/* Floating Header Back Link */}

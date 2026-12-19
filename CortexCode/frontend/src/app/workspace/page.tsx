@@ -1252,7 +1252,7 @@ function WorkspaceContent() {
   const firstName = (userProfile.name || 'Developer').split(' ')[0];
 
   return (
-    <div className="h-screen w-screen bg-[var(--bg-main)] text-[var(--text-primary)] flex overflow-hidden font-sans relative">
+    <div className="h-[100dvh] w-full max-w-full bg-[var(--bg-main)] text-[var(--text-primary)] flex overflow-hidden font-sans relative">
       <BackgroundVideo variant="subtle" />
 
       {/* LEFT SIDEBAR */}

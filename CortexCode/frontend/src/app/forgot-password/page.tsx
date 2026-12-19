@@ -118,7 +118,7 @@ export default function ForgotPasswordPage() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col items-center justify-center relative p-6 text-[var(--text-primary)] font-sans">
+    <div className="min-h-[100dvh] flex flex-col items-center justify-center relative p-4 sm:p-6 pt-20 sm:pt-6 text-[var(--text-primary)] font-sans">
       <BackgroundVideo variant="home" />
 
       <div className="absolute top-6 left-6 right-6 z-20 flex items-center justify-between animate-nav-enter">
@@ -130,7 +130,7 @@ export default function ForgotPasswordPage() {
         </Link>
       </div>
 
-      <div className="w-full max-w-md bg-[var(--bg-card)]/95 backdrop-blur-2xl border border-[var(--border-default)] rounded-3xl p-8 shadow-[var(--shadow-lg)] z-10 animate-auth-card">
+      <div className="w-full max-w-md bg-[var(--bg-card)]/95 backdrop-blur-2xl border border-[var(--border-default)] rounded-3xl p-5 sm:p-8 shadow-[var(--shadow-lg)] z-10 animate-auth-card">
         <div className="text-center mb-7">
           <div className="relative w-14 h-14 mx-auto mb-4 flex items-center justify-center">
             <div className="w-full h-full rounded-2xl bg-[var(--bg-secondary)] border border-[var(--border-default)] flex items-center justify-center">

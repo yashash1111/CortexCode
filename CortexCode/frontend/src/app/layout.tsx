@@ -1,9 +1,17 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import QueryProvider from "../providers/QueryProvider";
 import { ToastProvider } from "../providers/ToastProvider";
 import { AuthProvider } from "../providers/AuthProvider";
 import { ThemeProvider } from "../providers/ThemeProvider";
 import "./globals.css";
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  maximumScale: 5,
+  viewportFit: "cover",
+  interactiveWidget: "resizes-content",
+};
 
 export const metadata: Metadata = {
   title: "CortexCode | AI Developer Workspace",
@@ -41,7 +49,7 @@ export default function RootLayout({
       <head>
         <script dangerouslySetInnerHTML={{ __html: THEME_INIT_SCRIPT }} />
       </head>
-      <body className="antialiased bg-[var(--bg-main)] text-[var(--text-primary)] font-sans">
+      <body className="antialiased bg-[var(--bg-main)] text-[var(--text-primary)] font-sans overflow-x-hidden">
         <ThemeProvider>
           <QueryProvider>
             <ToastProvider>

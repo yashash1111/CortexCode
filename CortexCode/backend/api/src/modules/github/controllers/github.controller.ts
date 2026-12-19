@@ -20,7 +20,7 @@ export class GitHubController {
 
   static async callback(req: Request, res: Response) {
     const { code, state } = req.query;
-    const appUrl = process.env.CLIENT_URL || process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000';
+    const appUrl = (process.env.FRONTEND_URL || process.env.CLIENT_URL || process.env.NEXT_PUBLIC_APP_URL || 'https://cortexcode-frontend.vercel.app').replace(/\/+$/, '');
 
     try {
       if (typeof code !== 'string' || typeof state !== 'string') {

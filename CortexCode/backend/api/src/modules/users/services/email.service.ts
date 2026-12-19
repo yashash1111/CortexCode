@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { EmailDispatcherService } from '../../notifications/services/emailDispatcher.service';
+import { getPublicAppUrl } from '../../../utils/appUrl';
 
 export class EmailService {
 
@@ -77,15 +78,15 @@ export class EmailService {
       <body>
         <div class="container">
           <div class="header">
-            <a href="https://cortexcode-web.onrender.com" class="logo">CortexCode AI</a>
+            <a href="${getPublicAppUrl()}" class="logo" style="font-size:24px;font-weight:800;color:#38bdf8;text-decoration:none;">CortexCode AI</a>
             <div class="title">${title}</div>
           </div>
           <div class="content">
             ${bodyContent}
           </div>
           ${actionUrl && actionText ? `
-            <div class="action-container">
-              <a href="${actionUrl}" class="action-btn">${actionText}</a>
+            <div class="action-container" style="text-align:center;margin:24px 0;">
+              <a href="${actionUrl}" class="action-btn" style="display:inline-block;background-color:#2563eb;color:#ffffff;font-weight:700;font-size:13px;text-decoration:none;padding:12px 28px;border-radius:9999px;">${actionText}</a>
             </div>
           ` : ''}
           <div class="footer">
@@ -128,7 +129,7 @@ export class EmailService {
       <p>Welcome to <strong>CortexCode AI</strong> — the context-aware codebase analysis engine. We are thrilled to help you analyze, search, and review your codebases at lightning speed.</p>
       <p>To get started, connect your GitHub account or import your first repository. Our AI indexer will begin vector embedding your code modules instantly.</p>
     `;
-    const html = this.getHTMLTemplate(subject, body, 'https://cortexcode-web.onrender.com/workspace', 'Enter Workspace');
+    const html = this.getHTMLTemplate(subject, body, `${getPublicAppUrl()}/workspace`, 'Enter Workspace');
     await this.send(to, subject, html);
   }
 
@@ -146,14 +147,14 @@ export class EmailService {
       </ul>
       <p>If this was you, no action is required. If you do not recognize this activity, please reset your password immediately to secure your account.</p>
     `;
-    const html = this.getHTMLTemplate(subject, body, 'https://cortexcode-web.onrender.com/forgot-password', 'Reset Password');
+    const html = this.getHTMLTemplate(subject, body, `${getPublicAppUrl()}/forgot-password`, 'Reset Password');
     await this.send(to, subject, html);
   }
 
   public static async sendPasswordResetEmail(to: string, name: string, token: string) {
     const subject = 'Reset your CortexCode Password 🔑';
-    const clientUrl = (process.env.CLIENT_URL || 'https://cortexcode-web.onrender.com').replace(/\/+$/, '');
-    const resetUrl = `${clientUrl}/reset-password?token=${token}`;
+    const clientUrl = getPublicAppUrl();
+    const resetUrl = `${clientUrl}/reset-password?token=${encodeURIComponent(token)}`;
     const body = `
       <p>Hello ${name},</p>
       <p>We received a request to reset your password. Click the link below to configure a new password. This link is valid for 1 hour.</p>
@@ -169,7 +170,7 @@ export class EmailService {
       <p>Good news! Your repository <strong>${repoName}</strong> has been completely parsed, index-mapped, and embedded into our semantic vector store.</p>
       <p>CortexCode AI is now fully prepared to answer questions, audit quality issues, and write tests for this codebase.</p>
     `;
-    const html = this.getHTMLTemplate(subject, body, `https://cortexcode-web.onrender.com/workspace`, 'Launch AI Assistant');
+    const html = this.getHTMLTemplate(subject, body, `${getPublicAppUrl()}/workspace`, 'Launch AI Assistant');
     await this.send(to, subject, html);
   }
 
@@ -181,7 +182,7 @@ export class EmailService {
       <p>We detected <strong>${findingsCount} potential vulnerability findings</strong> (including SQL Injection risk points).</p>
       <p>Please review the details in your dashboard and apply the recommended refactor patches immediately.</p>
     `;
-    const html = this.getHTMLTemplate(subject, body, `https://cortexcode-web.onrender.com/workspace`, 'View Audit Report');
+    const html = this.getHTMLTemplate(subject, body, `${getPublicAppUrl()}/workspace`, 'View Audit Report');
     await this.send(to, subject, html);
   }
 }
