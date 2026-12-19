@@ -13,7 +13,7 @@ test.describe('CortexCode Staging E2E Verification', () => {
     });
 
     await page.goto('/login');
-    await expect(page.locator('form')).toBeVisible();
+    await expect(page.locator('form').first()).toBeVisible();
 
     // Verify no horizontal overflow at mobile 375px
     await page.setViewportSize({ width: 375, height: 812 });
@@ -30,7 +30,7 @@ test.describe('CortexCode Staging E2E Verification', () => {
     // Check /register and /forgot-password render cleanly without horizontal overflow
     for (const route of ['/register', '/forgot-password']) {
       await page.goto(route);
-      await expect(page.locator('form')).toBeVisible();
+      await expect(page.locator('form').first()).toBeVisible();
       const routeOverflow = await page.evaluate(
         () => document.documentElement.scrollWidth > window.innerWidth + 1
       );

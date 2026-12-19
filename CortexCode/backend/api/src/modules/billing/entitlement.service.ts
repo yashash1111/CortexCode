@@ -108,6 +108,10 @@ export class EntitlementService {
       paymentId: string;
     }
   ) {
+    // Serialize subscription mutations per user within PostgreSQL so concurrent
+    // verification + webhook calls cannot read a stale snapshot and double-extend expiresAt.
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${params.userId}))`;
+
     const alreadyActivated = await tx.subscription.findUnique({
       where: { lastPaymentId: params.paymentId },
     });
