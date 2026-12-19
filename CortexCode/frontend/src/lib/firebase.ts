@@ -3,7 +3,7 @@
 // private GitHub email resolution, and account-exists-with-different-credential handling.
 
 const firebaseConfig = {
-  apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY || "AIzaSyDmuiEdWy8GHLY4HnTsDtypj4Nhgy8dLSo",
+  apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY || "",
   authDomain: process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN || "cortexcode-e0352.firebaseapp.com",
   projectId: process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || "cortexcode-e0352",
   storageBucket: process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET || "cortexcode-e0352.firebasestorage.app",
@@ -22,6 +22,9 @@ export interface FirebaseOAuthResult {
 }
 
 async function getFirebaseAuthInstance() {
+  if (!firebaseConfig.apiKey) {
+    throw new Error("Firebase OAuth is not configured (missing NEXT_PUBLIC_FIREBASE_API_KEY).");
+  }
   const { initializeApp, getApps, getApp } = await import("firebase/app");
   const {
     initializeAuth,

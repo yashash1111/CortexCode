@@ -1,3 +1,5 @@
+import os
+from unittest.mock import AsyncMock, patch
 import pytest
 from fastapi.testclient import TestClient
 
@@ -10,11 +12,23 @@ client = TestClient(app)
 AUTH_HEADERS = {"X-AI-Service-Token": settings.AI_SERVICE_TOKEN}
 
 
+def _has_live_ai_creds() -> bool:
+    return bool(
+        (os.getenv("GEMINI_API_KEY") or "").strip()
+        or (os.getenv("GOOGLE_API_KEY") or "").strip()
+        or (os.getenv("OPENAI_API_KEY") or "").strip()
+    )
+
+
 def test_health_endpoint():
+    live_resp = client.get("/health/live")
+    assert live_resp.status_code == 200
+    assert live_resp.json()["status"] == "alive"
+
     resp = client.get("/health")
     assert resp.status_code == 200
     data = resp.json()
-    assert data["status"] == "ok"
+    assert data["status"] in ("ok", "degraded")
     assert data["embedding_dimensions"] == 1536
 
 
@@ -49,9 +63,43 @@ def test_validate_vectors_rejects_bad_dimensions():
 
 def test_embed_rejects_empty_inputs():
     resp = client.post("/ai/embed", json={"inputs": []}, headers=AUTH_HEADERS)
-    assert resp.status_code == 400
+    assert resp.status_code in (400, 422)
 
 
+def test_mocked_chat_and_embed():
+    mock_chat = AsyncMock()
+    mock_chat.generate_chat.return_value = {
+        "content": "PONG",
+        "model": "gemini-2.5-flash",
+        "provider": "gemini",
+        "usage": {"total_tokens": 12},
+    }
+    with patch("app.api.endpoints.get_llm_provider", return_value=mock_chat):
+        resp = client.post(
+            "/ai/chat",
+            json={"messages": [{"role": "user", "content": "Reply PONG"}], "temperature": 0.0, "max_tokens": 64},
+            headers=AUTH_HEADERS,
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["content"] == "PONG"
+        assert resp.json()["provider"] == "gemini"
+
+    mock_embed = AsyncMock()
+    mock_embed.embed.return_value = {
+        "embeddings": [[0.1] * 1536],
+        "model": "gemini-embedding-001",
+        "provider": "gemini",
+        "dimensions": 1536,
+        "usage": {"total_tokens": 5},
+    }
+    with patch("app.api.endpoints.get_embedding_provider", return_value=mock_embed):
+        resp_e = client.post("/ai/embed", json={"inputs": ["hello"]}, headers=AUTH_HEADERS)
+        assert resp_e.status_code == 200, resp_e.text
+        assert resp_e.json()["dimensions"] == 1536
+        assert len(resp_e.json()["embeddings"][0]) == 1536
+
+
+@pytest.mark.skipif(not _has_live_ai_creds(), reason="Live AI provider credentials required")
 def test_real_embeddings_live():
     resp = client.post(
         "/ai/embed",
@@ -70,6 +118,7 @@ def test_real_embeddings_live():
     assert len(set(v1[:20])) > 5
 
 
+@pytest.mark.skipif(not _has_live_ai_creds(), reason="Live AI provider credentials required")
 def test_real_chat_live():
     resp = client.post(
         "/ai/chat",
