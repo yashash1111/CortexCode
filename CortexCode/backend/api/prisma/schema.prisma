@@ -74,6 +74,7 @@ model User {
   supportMessages        SupportTicketMessage[]       @relation("SupportMessageSender")
   supportAttachments     SupportTicketAttachment[]    @relation("SupportAttachmentUploader")
   supportStatusChanges   SupportTicketStatusHistory[] @relation("SupportStatusChanger")
+  avatarRecord           UserAvatar?
 
   @@index([accountStatus, createdAt])
 }
@@ -1432,6 +1433,7 @@ model SupportTicketAttachment {
   sizeBytes   Int
   storagePath String
   sha256      String
+  fileData    Bytes?
   createdAt   DateTime @default(now())
 
   ticket   SupportTicket        @relation(fields: [ticketId], references: [id], onDelete: Cascade)
@@ -1440,6 +1442,19 @@ model SupportTicketAttachment {
 
   @@index([ticketId])
   @@index([messageId])
+}
+
+model UserAvatar {
+  id        String   @id @default(uuid())
+  userId    String   @unique
+  fileName  String   @unique
+  mimeType  String
+  sizeBytes Int
+  data      Bytes
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
 
 model SupportTicketStatusHistory {

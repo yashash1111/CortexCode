@@ -261,6 +261,7 @@ export class SupportService {
           sizeBytes: file.size,
           storagePath: saved.storagePath,
           sha256: saved.sha256,
+          fileData: saved.fileData,
         },
       });
       savedAttachments.push(att);
@@ -539,6 +540,7 @@ export class SupportService {
           sizeBytes: file.size,
           storagePath: saved.storagePath,
           sha256: saved.sha256,
+          fileData: saved.fileData,
         },
       });
     }
@@ -816,12 +818,28 @@ export class SupportService {
         }),
       ]);
       ticket.adminUnreadCount = 0;
+
+      emitRealtimeEvent({
+        eventId: `support_admin_read_${ticket.id}_${Date.now()}`,
+        type: 'support_ticket',
+        action: 'admin_read',
+        entityType: 'support_ticket',
+        entityId: ticket.id,
+        data: { ticketId: ticket.id, ticketCode: ticket.ticketCode },
+      });
     }
 
     return {
       ...ticket,
       messages: attachSignedUrlsToMessages(ticket.messages, adminUserId),
     };
+  }
+
+  static async getAdminUnreadCount(): Promise<number> {
+    const agg = await prisma.supportTicket.aggregate({
+      _sum: { adminUnreadCount: true },
+    });
+    return Number(agg._sum?.adminUnreadCount || 0);
   }
 
   static async addAdminReply(
@@ -928,6 +946,7 @@ export class SupportService {
           sizeBytes: file.size,
           storagePath: saved.storagePath,
           sha256: saved.sha256,
+          fileData: saved.fileData,
         },
       });
     }

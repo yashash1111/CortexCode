@@ -79,6 +79,7 @@ interface AdminShellProps {
   realtimeState?: 'disconnected' | 'connecting' | 'connected' | 'reconnecting' | 'error';
   realtimeError?: string | null;
   onReconnectRealtime?: () => void;
+  supportBadgeCount?: number;
   children: React.ReactNode;
 }
 
@@ -103,6 +104,7 @@ export function AdminShell({
   realtimeState = 'disconnected',
   realtimeError,
   onReconnectRealtime,
+  supportBadgeCount = 0,
   children,
 }: AdminShellProps) {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -289,16 +291,24 @@ export function AdminShell({
                 {items.map((item) => {
                   const Icon = item.icon;
                   const active = activeTab === item.id;
+                  const badgeCount = item.id === 'support' ? supportBadgeCount : 0;
+                  const badgeText = badgeCount > 99 ? '99+' : String(badgeCount);
                   return (
                     <button
                       key={item.id}
                       type="button"
-                      title={isCollapsed ? item.label : undefined}
+                      title={
+                        isCollapsed
+                          ? badgeCount > 0
+                            ? `${item.label} (${badgeText} unread)`
+                            : item.label
+                          : undefined
+                      }
                       onClick={() => {
                         onTabChange(item.id);
                         setMobileNavOpen(false);
                       }}
-                      className={`w-full flex items-center ${
+                      className={`relative w-full flex items-center ${
                         isCollapsed ? 'justify-center px-2' : 'gap-2.5 px-3'
                       } py-2.5 rounded-xl text-xs font-medium transition-all cursor-pointer ${
                         active
@@ -307,7 +317,31 @@ export function AdminShell({
                       }`}
                     >
                       <Icon className="w-4 h-4 shrink-0" />
-                      {!isCollapsed && <span className="truncate">{item.label}</span>}
+                      {!isCollapsed && (
+                        <>
+                          <span className="truncate flex-1 text-left">{item.label}</span>
+                          {badgeCount > 0 && (
+                            <span
+                              data-testid="admin-support-badge"
+                              className={`ml-auto inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full text-[10px] font-bold tabular-nums ${
+                                active
+                                  ? 'bg-white text-[#2563EB]'
+                                  : 'bg-rose-500 text-white'
+                              }`}
+                            >
+                              {badgeText}
+                            </span>
+                          )}
+                        </>
+                      )}
+                      {isCollapsed && badgeCount > 0 && (
+                        <span
+                          data-testid="admin-support-badge"
+                          className="absolute top-1.5 right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[9px] font-bold flex items-center justify-center tabular-nums"
+                        >
+                          {badgeText}
+                        </span>
+                      )}
                     </button>
                   );
                 })}

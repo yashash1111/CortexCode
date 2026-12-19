@@ -109,15 +109,22 @@ export function validateSupportFiles(files: Express.Multer.File[]): { valid: tru
 export async function savePrivateSupportFile(
   ticketId: string,
   file: Express.Multer.File
-): Promise<{ storagePath: string; sha256: string; safeFileName: string }> {
-  const dir = path.join(SUPPORT_UPLOADS_ROOT, ticketId);
-  await fs.mkdir(dir, { recursive: true });
+): Promise<{ storagePath: string; sha256: string; safeFileName: string; fileData: Buffer }> {
   const safeFileName = sanitizeFileName(file.originalname);
   const storedName = `${uuidv4()}_${safeFileName}`;
-  const storagePath = path.join(dir, storedName);
-  await fs.writeFile(storagePath, file.buffer);
   const sha256 = crypto.createHash('sha256').update(file.buffer).digest('hex');
-  return { storagePath, sha256, safeFileName };
+  const storagePath = `db://support/${ticketId}/${storedName}`;
+
+  // Best-effort local cache; PostgreSQL SupportTicketAttachment.fileData is the durable source of truth
+  try {
+    const dir = path.join(SUPPORT_UPLOADS_ROOT, ticketId);
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, storedName), file.buffer);
+  } catch {
+    // Non-fatal on ephemeral/read-only container filesystems
+  }
+
+  return { storagePath, sha256, safeFileName, fileData: file.buffer };
 }
 
 export function buildSignedAttachmentUrl(

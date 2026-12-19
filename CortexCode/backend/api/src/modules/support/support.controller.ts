@@ -179,25 +179,54 @@ export class SupportController {
         });
       }
 
-      if (!fs.existsSync(attachment.storagePath)) {
+      const disposition = !download && isInlinePreviewableMime(attachment.mimeType) ? 'inline' : 'attachment';
+      const asciiName = attachment.fileName.replace(/["\\\r\n]/g, '');
+      const utf8Name = encodeURIComponent(attachment.fileName);
+      res.setHeader('Content-Type', attachment.mimeType || 'application/octet-stream');
+      res.setHeader('Content-Disposition', `${disposition}; filename="${asciiName}"; filename*=UTF-8''${utf8Name}`);
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, max-age=300');
+
+      if (attachment.fileData && attachment.fileData.length > 0) {
+        const buf = Buffer.from(attachment.fileData);
+        res.setHeader('Content-Length', String(buf.length));
+        return res.send(buf);
+      }
+
+      if (!attachment.storagePath || !fs.existsSync(attachment.storagePath)) {
         return res.status(404).json({
           success: false,
           error: { code: 'FILE_MISSING', message: 'Attachment file is no longer available on storage.' },
         });
       }
 
-      const disposition = !download && isInlinePreviewableMime(attachment.mimeType) ? 'inline' : 'attachment';
-      res.setHeader('Content-Type', attachment.mimeType || 'application/octet-stream');
-      res.setHeader('Content-Disposition', `${disposition}; filename="${attachment.fileName.replace(/"/g, '')}"`);
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader('Cache-Control', 'private, max-age=300');
-      return fs.createReadStream(attachment.storagePath).pipe(res);
+      const diskBuffer = await fs.promises.readFile(attachment.storagePath);
+      // Backfill durable DB storage if recovered from disk
+      void prisma.supportTicketAttachment
+        .update({
+          where: { id: attachment.id },
+          data: { fileData: diskBuffer },
+        })
+        .catch(() => {});
+
+      res.setHeader('Content-Length', String(diskBuffer.length));
+      return res.send(diskBuffer);
     } catch (err: any) {
       return sendSupportError(req, res, err, 'Failed to serve attachment.');
     }
   }
 
   // === ADMIN ENDPOINTS ===
+  static async getAdminUnreadCount(req: Request, res: Response) {
+    try {
+      const unreadCount = await SupportService.getAdminUnreadCount();
+      return res.json({ success: true, data: { unreadCount } });
+    } catch (err: any) {
+      return sendSupportError(req, res, err, 'Failed to load support unread count.');
+    }
+  }
+
   static async listAdminTickets(req: Request, res: Response) {
     try {
       const data = await SupportService.listAdminTickets({

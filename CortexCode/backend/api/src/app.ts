@@ -38,8 +38,12 @@ import supportRoutes from './modules/support/support.routes';
 
 const app: Application = express();
 
-// Security Middleware
-app.use(helmet());
+// Security Middleware (allow cross-origin <img>/<object> embedding for Vercel -> Render API assets)
+app.use(
+  helmet({
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
+  })
+);
 app.use(cookieParser() as any);
 
 // Structured Request-ID & Safe Failure Telemetry Middleware

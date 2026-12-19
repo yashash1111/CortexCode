@@ -3,6 +3,7 @@ import path from 'path';
 import crypto from 'crypto';
 import { Request, Response } from 'express';
 import { ZodError } from 'zod';
+import prisma from '../../../config/prisma';
 import { clearAuthCookies } from '../../../shared/utils/cookies';
 import {
   AVATAR_UPLOAD_DIR,
@@ -159,15 +160,31 @@ export class ProfileController {
         });
       }
 
-      fs.mkdirSync(AVATAR_UPLOAD_DIR, { recursive: true });
       const safeId = userId.replace(/[^a-zA-Z0-9_-]/g, '');
       const filename = `${safeId}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.${detectedExt}`;
-      const targetPath = path.join(AVATAR_UPLOAD_DIR, filename);
+      const mimeMap: Record<string, string> = {
+        png: 'image/png',
+        jpg: 'image/jpeg',
+        jpeg: 'image/jpeg',
+        webp: 'image/webp',
+        gif: 'image/gif',
+      };
+      const mimeType = mimeMap[detectedExt.toLowerCase()] || 'image/png';
 
-      fs.writeFileSync(targetPath, file.buffer);
+      // Store durably in PostgreSQL (and best-effort local cache) so avatars survive Render restarts
+      try {
+        fs.mkdirSync(AVATAR_UPLOAD_DIR, { recursive: true });
+        fs.writeFileSync(path.join(AVATAR_UPLOAD_DIR, filename), file.buffer);
+      } catch {
+        // Non-fatal: PostgreSQL UserAvatar is the durable source of truth
+      }
 
       const avatarUrl = `/api/profile/avatar/${filename}`;
-      const profile = await ProfileService.updateAvatar(userId, avatarUrl);
+      const profile = await ProfileService.updateAvatar(userId, avatarUrl, {
+        fileName: filename,
+        mimeType,
+        data: file.buffer,
+      });
 
       return res.json({
         success: true,
@@ -209,6 +226,20 @@ export class ProfileController {
       });
     }
 
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+
+    const durable = await prisma.userAvatar.findUnique({
+      where: { fileName: filename },
+      select: { mimeType: true, data: true },
+    });
+    if (durable?.data) {
+      res.setHeader('Content-Type', durable.mimeType || 'image/png');
+      res.setHeader('Content-Length', String(durable.data.length));
+      return res.send(Buffer.from(durable.data));
+    }
+
     const filePath = path.join(AVATAR_UPLOAD_DIR, filename);
     if (!fs.existsSync(filePath)) {
       return res.status(404).json({
@@ -217,8 +248,6 @@ export class ProfileController {
       });
     }
 
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Cache-Control', 'public, max-age=86400');
     return res.sendFile(filePath);
   }
 

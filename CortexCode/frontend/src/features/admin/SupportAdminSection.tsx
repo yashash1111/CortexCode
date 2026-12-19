@@ -18,6 +18,11 @@ import {
   ExternalLink,
 } from 'lucide-react';
 import { apiClient } from '@/lib/apiClient';
+import {
+  getRealtimeSocket,
+  type RealtimeAdminEvent,
+} from '@/lib/socketClient';
+import { UserAvatar } from '@/components/UserAvatar';
 import { useToast } from '@/providers/ToastProvider';
 import { SupportFilePicker } from '@/features/support/SupportFilePicker';
 import { SupportAttachmentViewer } from '@/features/support/SupportAttachmentViewer';
@@ -101,7 +106,12 @@ export function SupportAdminSection({
   const [internalNotesInput, setInternalNotesInput] = useState('');
 
   const [viewerState, setViewerState] = useState<{ attachments: SupportAttachment[]; index: number } | null>(null);
+  const [failedThumbIds, setFailedThumbIds] = useState<Record<string, boolean>>({});
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const onRefreshListRef = useRef(onRefreshList);
+  useEffect(() => {
+    onRefreshListRef.current = onRefreshList;
+  }, [onRefreshList]);
 
   const loadTicketDetail = useCallback(async (ticketId: string) => {
     setLoadingDetail(true);
@@ -111,6 +121,7 @@ export function SupportAdminSection({
         const d: SupportTicketDetail = res.data.data;
         setDetail(d);
         setInternalNotesInput(d.internalNotes || '');
+        onRefreshListRef.current();
         if (d.expectedResolutionAt) {
           const dt = new Date(d.expectedResolutionAt);
           if (!Number.isNaN(dt.getTime())) {
@@ -147,6 +158,30 @@ export function SupportAdminSection({
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [detail?.messages?.length]);
+
+  // Real-time Socket.IO sync for the currently open ticket conversation
+  useEffect(() => {
+    const socket = getRealtimeSocket();
+    if (!socket) return;
+    const onAdminEvent = (evt: RealtimeAdminEvent) => {
+      if (evt?.type !== 'support_ticket') return;
+      const evtTicketId = String(evt?.data?.ticketId || evt?.entityId || '');
+      if (selectedTicketId && evtTicketId === selectedTicketId) {
+        void loadTicketDetail(selectedTicketId);
+      }
+    };
+    const onReconnect = () => {
+      if (selectedTicketId) {
+        void loadTicketDetail(selectedTicketId);
+      }
+    };
+    socket.on('admin:event', onAdminEvent);
+    socket.on('connect', onReconnect);
+    return () => {
+      socket.off('admin:event', onAdminEvent);
+      socket.off('connect', onReconnect);
+    };
+  }, [selectedTicketId, loadTicketDetail]);
 
   const handleAdminReply = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -296,11 +331,15 @@ export function SupportAdminSection({
                   return (
                     <div key={msg.id} className={`flex flex-col ${isAdmin ? 'items-end' : 'items-start'}`}>
                       <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] mb-1 px-1">
-                        {isAdmin ? (
-                          <ShieldCheck className="w-3.5 h-3.5 text-[#2563EB]" />
-                        ) : (
-                          <UserIcon className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-                        )}
+                        <UserAvatar
+                          avatarUrl={msg.sender?.avatarUrl}
+                          name={msg.sender?.name || (isAdmin ? 'Admin' : 'User')}
+                          email={msg.sender?.email}
+                          sizeClass="w-5 h-5"
+                          roundedClass="rounded-full"
+                          textClass="text-[9px]"
+                        />
+                        {isAdmin && <ShieldCheck className="w-3.5 h-3.5 text-[#2563EB]" />}
                         <span className="font-semibold text-[var(--text-secondary)]">
                           {msg.sender?.name || (isAdmin ? 'Admin' : 'User')} ({isAdmin ? 'Admin' : 'User'})
                         </span>
@@ -330,10 +369,13 @@ export function SupportAdminSection({
                                       : 'bg-[var(--bg-card)] border-[var(--border-default)] hover:border-[#2563EB]'
                                   }`}
                                 >
-                                  {isImg ? (
+                                  {isImg && !failedThumbIds[att.id] ? (
                                     <img
                                       src={resolveSupportAssetUrl(att.previewUrl)}
                                       alt={att.fileName}
+                                      onError={() =>
+                                        setFailedThumbIds((prev) => ({ ...prev, [att.id]: true }))
+                                      }
                                       className="w-9 h-9 rounded-lg object-cover shrink-0"
                                     />
                                   ) : (
@@ -419,17 +461,23 @@ export function SupportAdminSection({
                     </Link>
                   )}
                 </div>
-                <div className="space-y-1 text-[11px]">
-                  <div>
-                    <span className="text-[var(--text-muted)]">Name:</span>{' '}
-                    <strong className="text-[var(--text-primary)]">{detail.user?.name || 'Unknown'}</strong>
-                  </div>
-                  <div className="truncate">
-                    <span className="text-[var(--text-muted)]">Email:</span>{' '}
-                    <span className="text-[var(--text-primary)]">{detail.user?.email}</span>
-                  </div>
-                  <div className="font-mono text-[10px] text-[var(--text-muted)] break-all">
-                    ID: {detail.userId}
+                <div className="flex items-center gap-3">
+                  <UserAvatar
+                    avatarUrl={detail.user?.avatarUrl}
+                    name={detail.user?.name}
+                    email={detail.user?.email}
+                    sizeClass="w-10 h-10"
+                    roundedClass="rounded-full"
+                    textClass="text-xs"
+                  />
+                  <div className="min-w-0 space-y-0.5 text-[11px]">
+                    <div className="truncate">
+                      <strong className="text-[var(--text-primary)]">{detail.user?.name || 'Unknown'}</strong>
+                    </div>
+                    <div className="truncate text-[var(--text-secondary)]">{detail.user?.email}</div>
+                    <div className="font-mono text-[10px] text-[var(--text-muted)] break-all">
+                      ID: {detail.userId}
+                    </div>
                   </div>
                 </div>
               </div>

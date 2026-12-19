@@ -2,6 +2,7 @@
 
 import React, { useState } from 'react';
 import Link from 'next/link';
+import { UserAvatar } from '@/components/UserAvatar';
 import {
   Search,
   Ban,
@@ -255,17 +256,14 @@ export function UsersSection({
                     <tr key={u.id} className="hover:bg-[var(--bg-secondary)]/50 transition-colors">
                       <td className="py-3.5 px-4">
                         <div className="flex items-center gap-3 min-w-[220px]">
-                          {u.avatarUrl ? (
-                            <img
-                              src={u.avatarUrl}
-                              alt={u.name}
-                              className="w-9 h-9 rounded-full object-cover border border-[var(--border-default)] shrink-0"
-                            />
-                          ) : (
-                            <div className="w-9 h-9 rounded-full bg-[#2563EB]/10 border border-[#2563EB]/25 text-[#2563EB] flex items-center justify-center text-xs font-bold shrink-0">
-                              {getInitials(u.name, u.email)}
-                            </div>
-                          )}
+                          <UserAvatar
+                            avatarUrl={u.avatarUrl}
+                            name={u.name}
+                            email={u.email}
+                            sizeClass="w-9 h-9"
+                            roundedClass="rounded-full"
+                            textClass="text-xs"
+                          />
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5 flex-wrap">
                               <Link

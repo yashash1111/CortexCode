@@ -22,7 +22,10 @@ import {
 } from 'lucide-react';
 import { ProtectedRoute } from '@/features/auth/ProtectedRoute';
 import { apiClient } from '@/lib/apiClient';
-import { getRealtimeSocket, type RealtimeAdminEvent } from '@/lib/socketClient';
+import {
+  getRealtimeSocket,
+  type RealtimeAdminEvent,
+} from '@/lib/socketClient';
 import { useToast } from '@/providers/ToastProvider';
 import { ThemeSwitcher } from '@/components/ThemeSwitcher';
 import NotificationBell from '@/components/NotificationBell';
@@ -77,6 +80,7 @@ function UserSupportCenterInner() {
 
   // Full-screen attachment viewer
   const [viewerState, setViewerState] = useState<{ attachments: SupportAttachment[]; index: number } | null>(null);
+  const [failedThumbIds, setFailedThumbIds] = useState<Record<string, boolean>>({});
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -153,9 +157,15 @@ function UserSupportCenterInner() {
         toast.showInfo(evt.title || 'Support Update', evt.summary);
       }
     };
+    const onReconnect = () => {
+      void loadTickets();
+      if (selectedId) void loadDetail(selectedId);
+    };
     socket.on('user:event', onUserEvent);
+    socket.on('connect', onReconnect);
     return () => {
       socket.off('user:event', onUserEvent);
+      socket.off('connect', onReconnect);
     };
   }, [selectedId, loadTickets, loadDetail, toast]);
 
@@ -589,10 +599,13 @@ function UserSupportCenterInner() {
                                       : 'bg-white/15 border-white/25 hover:bg-white/25 text-white'
                                   }`}
                                 >
-                                  {isImg ? (
+                                  {isImg && !failedThumbIds[att.id] ? (
                                     <img
                                       src={resolveSupportAssetUrl(att.previewUrl)}
                                       alt={att.fileName}
+                                      onError={() =>
+                                        setFailedThumbIds((prev) => ({ ...prev, [att.id]: true }))
+                                      }
                                       className="w-9 h-9 rounded-lg object-cover shrink-0 border border-black/10"
                                     />
                                   ) : (

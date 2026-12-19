@@ -148,6 +148,7 @@ function AdminControlCenterInner() {
 
   const [monitoring, setMonitoring] = useState<MonitoringData | null>(null);
   const [notificationMetrics, setNotificationMetrics] = useState<AdminNotificationMetrics | null>(null);
+  const [supportUnreadCount, setSupportUnreadCount] = useState<number>(0);
   const [supportData, setSupportData] = useState<AdminSupportListPayload>({
     tickets: [],
     total: 0,
@@ -505,9 +506,24 @@ function AdminControlCenterInner() {
     const unsubscribeStatus = subscribeRealtimeStatus(setRealtimeStatus);
     const socket = getRealtimeSocket();
 
+    const refreshSupportBadge = () => {
+      apiClient
+        .get('/api/support/admin/unread-count')
+        .then((res) => {
+          const count = Number(res.data?.data?.unreadCount ?? 0);
+          if (!Number.isNaN(count)) setSupportUnreadCount(count);
+        })
+        .catch(() => {});
+    };
+
+    refreshSupportBadge();
+
     const handleAdminEvent = (evt: RealtimeAdminEvent) => {
       if (!evt?.eventId || isDuplicateRealtimeEvent(evt.eventId)) return;
       if (evt.createdAt) lastEventAt = evt.createdAt;
+      if (evt.type === 'support_ticket') {
+        refreshSupportBadge();
+      }
       scheduleSelectiveRefresh(evt.type);
       if (evt.title) {
         toastRef.current.showInfo(evt.title, evt.summary);
@@ -519,6 +535,7 @@ function AdminControlCenterInner() {
       if (hasConnectedOnce) {
         // Recover missed events during disconnect and resync authoritative PostgreSQL state
         socket?.emit('admin:sync', { since: lastEventAt });
+        refreshSupportBadge();
         scheduleSelectiveRefresh(undefined, true);
       }
       hasConnectedOnce = true;
@@ -767,6 +784,11 @@ function AdminControlCenterInner() {
           : realtimeStatus.error
       }
       onReconnectRealtime={reconnectRealtimeSocket}
+      supportBadgeCount={
+        tab === 'support' && supportData.summary
+          ? supportData.summary.totalUnreadAdmin
+          : supportUnreadCount
+      }
     >
       {statusMsg && (
         <div

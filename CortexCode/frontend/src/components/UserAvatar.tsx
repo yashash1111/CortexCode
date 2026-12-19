@@ -1,67 +1,68 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { getApiUrl } from '@/lib/apiConfig';
 
-export function resolveAvatarUrl(avatarUrl?: string | null): string | null {
-  if (!avatarUrl || typeof avatarUrl !== 'string') return null;
-  const trimmed = avatarUrl.trim();
+export function resolveAvatarUrl(url?: string | null): string | null {
+  if (!url || typeof url !== 'string') return null;
+  const trimmed = url.trim();
   if (!trimmed) return null;
-  if (
-    trimmed.startsWith('http://') ||
-    trimmed.startsWith('https://') ||
-    trimmed.startsWith('data:image/') ||
-    trimmed.startsWith('blob:')
-  ) {
+  if (/^https?:\/\//i.test(trimmed) || trimmed.startsWith('data:') || trimmed.startsWith('blob:')) {
     return trimmed;
   }
-  if (trimmed.startsWith('/api/profile/avatar/')) {
-    return `${getApiUrl().replace(/\/$/, '')}${trimmed}`;
+  const base = getApiUrl().replace(/\/+$/, '');
+  return trimmed.startsWith('/') ? `${base}${trimmed}` : `${base}/${trimmed}`;
+}
+
+export const resolveUserAvatarUrl = resolveAvatarUrl;
+
+function computeInitials(name?: string | null, email?: string | null): string {
+  const n = (name || '').trim();
+  if (n) {
+    const parts = n.split(/\s+/);
+    if (parts.length >= 2) {
+      return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+    }
+    return n.slice(0, 2).toUpperCase();
   }
-  return trimmed;
-}
-
-export function getFirstLetter(name?: string | null, email?: string | null): string {
-  const source = (name || email || 'U').trim();
-  const match = source.match(/[A-Za-z0-9]/);
-  return (match ? match[0] : source.charAt(0) || 'U').toUpperCase();
-}
-
-interface UserAvatarProps {
-  avatarUrl?: string | null;
-  name?: string | null;
-  email?: string | null;
-  className?: string;
-  textClassName?: string;
-  onClick?: () => void;
+  return (email || 'U').slice(0, 2).toUpperCase();
 }
 
 export function UserAvatar({
   avatarUrl,
   name,
   email,
-  className = 'w-8 h-8 rounded-full',
-  textClassName = 'text-xs',
+  className,
+  textClassName,
+  sizeClass = 'w-9 h-9',
+  roundedClass = 'rounded-full',
+  textClass = 'text-xs',
   onClick,
-}: UserAvatarProps) {
+}: {
+  avatarUrl?: string | null;
+  name?: string | null;
+  email?: string | null;
+  className?: string;
+  textClassName?: string;
+  sizeClass?: string;
+  roundedClass?: string;
+  textClass?: string;
+  onClick?: () => void;
+}) {
   const resolved = resolveAvatarUrl(avatarUrl);
-  const [failed, setFailed] = useState(false);
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const canRenderImg = Boolean(resolved && failedUrl !== resolved);
+  const sizing = className || `${sizeClass} ${roundedClass}`;
+  const typography = textClassName || textClass;
 
-  useEffect(() => {
-    setFailed(false);
-  }, [resolved]);
-
-  const initial = getFirstLetter(name, email);
-
-  if (resolved && !failed) {
+  if (canRenderImg && resolved) {
     return (
       <img
         src={resolved}
-        alt=""
-        aria-label={name || email || 'User avatar'}
+        alt={name || email || 'User avatar'}
         onClick={onClick}
-        onError={() => setFailed(true)}
-        className={`${className} object-cover shrink-0 ${onClick ? 'cursor-pointer' : ''}`}
+        onError={() => setFailedUrl(resolved)}
+        className={`${sizing} object-cover border border-[var(--border-default)] shrink-0`}
       />
     );
   }
@@ -69,10 +70,10 @@ export function UserAvatar({
   return (
     <div
       onClick={onClick}
-      aria-label={name || email || 'User avatar'}
-      className={`${className} bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)] flex items-center justify-center font-bold select-none shrink-0 ${textClassName} ${onClick ? 'cursor-pointer' : ''}`}
+      className={`${sizing} bg-[#2563EB]/10 border border-[#2563EB]/25 text-[#2563EB] flex items-center justify-center ${typography} font-bold shrink-0`}
     >
-      {initial}
+      {computeInitials(name, email)}
     </div>
   );
 }
+export default UserAvatar;

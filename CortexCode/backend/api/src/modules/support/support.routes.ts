@@ -63,6 +63,7 @@ router.post('/tickets/:ticketId/messages', authenticate, handleSupportUpload, Su
 router.patch('/tickets/:ticketId/status', authenticate, SupportController.updateUserStatus);
 
 // Dedicated Admin Support Routes (strictly require AdminContext + Unlocked Session + Granular Permission)
+router.get('/admin/unread-count', authenticate, requireAdminContext, requireUnlockedAdminSession, requireAdminPermission('users.read'), SupportController.getAdminUnreadCount);
 router.get('/admin/tickets', authenticate, requireAdminContext, requireUnlockedAdminSession, requireAdminPermission('users.read'), SupportController.listAdminTickets);
 router.get('/admin/tickets/:ticketId', authenticate, requireAdminContext, requireUnlockedAdminSession, requireAdminPermission('users.read'), SupportController.getAdminTicket);
 router.post('/admin/tickets/:ticketId/replies', authenticate, requireAdminContext, requireUnlockedAdminSession, requireAdminPermission('users.manage'), handleSupportUpload, SupportController.addAdminReply);

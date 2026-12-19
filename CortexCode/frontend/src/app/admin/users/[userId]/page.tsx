@@ -29,6 +29,7 @@ import {
 import { ProtectedRoute } from '@/features/auth/ProtectedRoute';
 import { apiClient } from '@/lib/apiClient';
 import { AdminShell } from '@/features/admin/AdminShell';
+import { UserAvatar } from '@/components/UserAvatar';
 import type { AdminMe, AdminTab, AdminUserDetail } from '@/features/admin/types';
 
 function formatInr(paise: number) {
@@ -279,17 +280,14 @@ function UserProfileInner() {
             {/* Profile Hero */}
             <div className="p-6 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="flex items-center gap-4 min-w-0">
-                {user.avatarUrl ? (
-                  <img
-                    src={user.avatarUrl}
-                    alt={user.name}
-                    className="w-16 h-16 rounded-2xl object-cover border border-[var(--border-default)] shrink-0"
-                  />
-                ) : (
-                  <div className="w-16 h-16 rounded-2xl bg-[#2563EB]/10 border border-[#2563EB]/25 text-[#2563EB] flex items-center justify-center text-lg font-bold shrink-0">
-                    {(user.name || user.email).slice(0, 2).toUpperCase()}
-                  </div>
-                )}
+                <UserAvatar
+                  avatarUrl={user.avatarUrl}
+                  name={user.name}
+                  email={user.email}
+                  sizeClass="w-16 h-16"
+                  roundedClass="rounded-2xl"
+                  textClass="text-lg"
+                />
                 <div className="min-w-0 space-y-1">
                   <div className="flex items-center gap-2 flex-wrap">
                     <h2 className="text-lg font-bold text-[var(--text-primary)] truncate">{user.name}</h2>

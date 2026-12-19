@@ -487,7 +487,11 @@ export class ProfileService {
     return formatSafeUser(updated);
   }
 
-  static async updateAvatar(userId: string, newAvatarUrl: string | null) {
+  static async updateAvatar(
+    userId: string,
+    newAvatarUrl: string | null,
+    avatarBinary?: { fileName: string; mimeType: string; data: Buffer }
+  ) {
     const existing = await prisma.user.findUnique({
       where: { id: userId },
       select: { avatarUrl: true },
@@ -497,9 +501,32 @@ export class ProfileService {
       deleteLocalAvatarFile(existing.avatarUrl);
     }
 
-    const updated = await prisma.user.update({
-      where: { id: userId },
-      data: { avatarUrl: newAvatarUrl },
+    const updated = await prisma.$transaction(async (tx) => {
+      if (newAvatarUrl && avatarBinary) {
+        await tx.userAvatar.upsert({
+          where: { userId },
+          create: {
+            userId,
+            fileName: avatarBinary.fileName,
+            mimeType: avatarBinary.mimeType,
+            sizeBytes: avatarBinary.data.length,
+            data: avatarBinary.data,
+          },
+          update: {
+            fileName: avatarBinary.fileName,
+            mimeType: avatarBinary.mimeType,
+            sizeBytes: avatarBinary.data.length,
+            data: avatarBinary.data,
+          },
+        });
+      } else if (!newAvatarUrl) {
+        await tx.userAvatar.deleteMany({ where: { userId } });
+      }
+
+      return tx.user.update({
+        where: { id: userId },
+        data: { avatarUrl: newAvatarUrl },
+      });
     });
 
     const isRemoval = !newAvatarUrl;
