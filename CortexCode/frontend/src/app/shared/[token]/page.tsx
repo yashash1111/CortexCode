@@ -39,8 +39,10 @@ export default function SharedConversationPage() {
 
   useEffect(() => {
     if (!token) {
-      setError('Invalid share link.');
-      setLoading(false);
+      queueMicrotask(() => {
+        setError('Invalid share link.');
+        setLoading(false);
+      });
       return;
     }
 

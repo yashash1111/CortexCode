@@ -56,10 +56,39 @@ export function LiveSessionsSection({
     offlineCount: number;
     activeSessionsCount: number;
   };
-  onlineUsers: any[];
-  idleUsers?: any[];
-  recentOfflineUsers?: any[];
-  activeSessions: any[];
+  onlineUsers: Array<{
+    id: string;
+    userId?: string;
+    effectiveStatus?: string;
+    activeTabs: number;
+    currentPath?: string | null;
+    deviceInfo?: string | null;
+    lastHeartbeatAt: string;
+    user?: { name?: string | null; email?: string | null };
+  }>;
+  idleUsers?: Array<{
+    id: string;
+    userId?: string;
+    effectiveStatus?: string;
+    activeTabs: number;
+    currentPath?: string | null;
+    deviceInfo?: string | null;
+    lastHeartbeatAt: string;
+    user?: { name?: string | null; email?: string | null };
+  }>;
+  recentOfflineUsers?: Array<{
+    id: string;
+    userId: string;
+    lastHeartbeatAt: string;
+    user?: { email?: string | null };
+  }>;
+  activeSessions: Array<{
+    id: string;
+    userId: string;
+    createdAt: string;
+    expiresAt: string;
+    user?: { email?: string | null };
+  }>;
   loading?: boolean;
   onRevokeUserSessions: (userId: string) => Promise<void>;
 }) {

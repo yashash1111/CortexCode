@@ -44,25 +44,29 @@ export function SixDigitOtpInput({
     if (initialExpiresAt) {
       const ms = new Date(initialExpiresAt).getTime();
       if (!Number.isNaN(ms)) {
-        setExpiresAtMs(ms);
-        setRemainingSec(Math.max(0, Math.floor((ms - Date.now()) / 1000)));
-        setHasSentOnce(true);
+        queueMicrotask(() => {
+          setExpiresAtMs(ms);
+          setRemainingSec(Math.max(0, Math.floor((ms - Date.now()) / 1000)));
+          setHasSentOnce(true);
+        });
       }
     }
   }, [initialExpiresAt]);
 
   useEffect(() => {
     if (initialSent) {
-      setHasSentOnce(true);
+      queueMicrotask(() => setHasSentOnce(true));
       setTimeout(() => inputsRef.current[0]?.focus(), 50);
     }
   }, [initialSent]);
 
   useEffect(() => {
     if (value === '') {
-      setDigits(['', '', '', '', '', '']);
-      lastVerifiedCodeRef.current = null;
-      setVerifyState('idle');
+      queueMicrotask(() => {
+        setDigits(['', '', '', '', '', '']);
+        lastVerifiedCodeRef.current = null;
+        setVerifyState('idle');
+      });
     }
   }, [value]);
 
@@ -74,14 +78,14 @@ export function SixDigitOtpInput({
 
   useEffect(() => {
     if (!expiresAtMs) {
-      setRemainingSec(0);
+      queueMicrotask(() => setRemainingSec(0));
       return;
     }
     const update = () => {
       const diff = Math.max(0, Math.floor((expiresAtMs - Date.now()) / 1000));
       setRemainingSec(diff);
     };
-    update();
+    queueMicrotask(update);
     const t = setInterval(update, 1000);
     return () => clearInterval(t);
   }, [expiresAtMs]);

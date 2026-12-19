@@ -48,6 +48,49 @@ const ROLE_PRESETS: Array<{ label: string; perms: string[] }> = [
   { label: 'Full Operations', perms: PERMISSION_META.map((p) => p.id) },
 ];
 
+interface AdminDirectoryEntry {
+  id: string;
+  userId: string;
+  level: string;
+  status: string;
+  title?: string | null;
+  lastActiveAt?: string | null;
+  sessionLockedAt?: string | null;
+  createdAt: string;
+  permissions?: Array<{ permission: string }>;
+  user?: {
+    id?: string;
+    name?: string | null;
+    email?: string | null;
+    avatarUrl?: string | null;
+    status?: string;
+    lastLoginAt?: string | null;
+  };
+}
+
+interface AdminInvitationEntry {
+  id: string;
+  email: string;
+  name?: string | null;
+  title?: string | null;
+  expiresAt: string;
+  permissions?: string[];
+}
+
+interface AdminAuditLogEntry {
+  id: string;
+  action: string;
+  targetType?: string | null;
+  targetId?: string | null;
+  ipAddress?: string | null;
+  createdAt: string;
+  actorEmail?: string | null;
+  actorLevel?: string | null;
+  outcome?: string | null;
+  actor?: { name?: string | null; email?: string | null } | null;
+  metadata?: Record<string, unknown> | null;
+}
+
 export function AdminsSection({
   adminsList,
   inviteEmail,
@@ -74,7 +117,7 @@ export function AdminsSection({
   onDeleteAdmin,
   onRevokeAllSecondary,
 }: {
-  adminsList: { admins: any[]; pendingInvitations: any[] };
+  adminsList: { admins: AdminDirectoryEntry[]; pendingInvitations: AdminInvitationEntry[] };
   inviteEmail: string;
   inviteName: string;
   inviteTitle: string;
@@ -105,11 +148,11 @@ export function AdminsSection({
   const [confirmRevokeAll, setConfirmRevokeAll] = useState(false);
   const [revokingAll, setRevokingAll] = useState(false);
 
-  const [editingPermsAdmin, setEditingPermsAdmin] = useState<any | null>(null);
+  const [editingPermsAdmin, setEditingPermsAdmin] = useState<AdminDirectoryEntry | null>(null);
   const [editingPerms, setEditingPerms] = useState<string[]>([]);
   const [confirmAdminAction, setConfirmAdminAction] = useState<{
     type: 'suspend' | 'activate' | 'revoke' | 'delete';
-    admin: any;
+    admin: AdminDirectoryEntry;
   } | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
 
@@ -308,38 +351,7 @@ export function AdminsSection({
               <div className="grid grid-cols-2 gap-2">
                 {PERMISSION_META.map((p) => {
                   const checked = invitePerms.includes(p.id);
-                  const [resetPwResult, setResetPwResult] = useState<{ email: string; password: string } | null>(null);
-  const [actionBusyUserId, setActionBusyUserId] = useState<string | null>(null);
-
-  const handleResetSecondaryPassword = async (adminUserId: string, email: string) => {
-    setActionBusyUserId(adminUserId);
-    try {
-      const res = await apiClient.post(`/api/admin/control/admins/${encodeURIComponent(adminUserId)}/reset-password`);
-      const pw = res.data?.data?.generatedPassword as string | undefined;
-      if (pw) {
-        setResetPwResult({ email, password: pw });
-      }
-    } catch {
-      /* handled by global interceptor / toast */
-    } finally {
-      setActionBusyUserId(null);
-    }
-  };
-
-  const handleToggleSecondaryLock = async (adminUserId: string, currentlyLocked: boolean) => {
-    setActionBusyUserId(adminUserId);
-    try {
-      await apiClient.post(
-        `/api/admin/control/admins/${encodeURIComponent(adminUserId)}/${currentlyLocked ? 'unlock' : 'lock'}`
-      );
-    } catch {
-      /* ignore */
-    } finally {
-      setActionBusyUserId(null);
-    }
-  };
-
-  return (
+                  return (
                     <button
                       key={p.id}
                       type="button"
@@ -483,39 +495,8 @@ export function AdminsSection({
             <div className="space-y-3">
               {adminsList.admins.map((a) => {
                 const isMain = a.level === 'MAIN_SUPER_ADMIN';
-                const permsList: string[] = (a.permissions || []).map((p: any) => p.permission);
-                const [resetPwResult, setResetPwResult] = useState<{ email: string; password: string } | null>(null);
-  const [actionBusyUserId, setActionBusyUserId] = useState<string | null>(null);
-
-  const handleResetSecondaryPassword = async (adminUserId: string, email: string) => {
-    setActionBusyUserId(adminUserId);
-    try {
-      const res = await apiClient.post(`/api/admin/control/admins/${encodeURIComponent(adminUserId)}/reset-password`);
-      const pw = res.data?.data?.generatedPassword as string | undefined;
-      if (pw) {
-        setResetPwResult({ email, password: pw });
-      }
-    } catch {
-      /* handled by global interceptor / toast */
-    } finally {
-      setActionBusyUserId(null);
-    }
-  };
-
-  const handleToggleSecondaryLock = async (adminUserId: string, currentlyLocked: boolean) => {
-    setActionBusyUserId(adminUserId);
-    try {
-      await apiClient.post(
-        `/api/admin/control/admins/${encodeURIComponent(adminUserId)}/${currentlyLocked ? 'unlock' : 'lock'}`
-      );
-    } catch {
-      /* ignore */
-    } finally {
-      setActionBusyUserId(null);
-    }
-  };
-
-  return (
+                const permsList: string[] = (a.permissions || []).map((p) => p.permission);
+                return (
                   <div
                     key={a.id}
                     className="p-4 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] space-y-2.5 transition-all hover:border-[#2563EB]/30"
@@ -716,38 +697,7 @@ export function AdminsSection({
             <div className="grid grid-cols-2 gap-2">
               {PERMISSION_META.map((p) => {
                 const checked = editingPerms.includes(p.id);
-                const [resetPwResult, setResetPwResult] = useState<{ email: string; password: string } | null>(null);
-  const [actionBusyUserId, setActionBusyUserId] = useState<string | null>(null);
-
-  const handleResetSecondaryPassword = async (adminUserId: string, email: string) => {
-    setActionBusyUserId(adminUserId);
-    try {
-      const res = await apiClient.post(`/api/admin/control/admins/${encodeURIComponent(adminUserId)}/reset-password`);
-      const pw = res.data?.data?.generatedPassword as string | undefined;
-      if (pw) {
-        setResetPwResult({ email, password: pw });
-      }
-    } catch {
-      /* handled by global interceptor / toast */
-    } finally {
-      setActionBusyUserId(null);
-    }
-  };
-
-  const handleToggleSecondaryLock = async (adminUserId: string, currentlyLocked: boolean) => {
-    setActionBusyUserId(adminUserId);
-    try {
-      await apiClient.post(
-        `/api/admin/control/admins/${encodeURIComponent(adminUserId)}/${currentlyLocked ? 'unlock' : 'lock'}`
-      );
-    } catch {
-      /* ignore */
-    } finally {
-      setActionBusyUserId(null);
-    }
-  };
-
-  return (
+                return (
                   <button
                     key={p.id}
                     type="button"
@@ -912,7 +862,7 @@ export function AuditLogsSection({
   onActionFilterChange,
   onPageChange,
 }: {
-  logs: any[];
+  logs: AdminAuditLogEntry[];
   total: number;
   page: number;
   limit: number;

@@ -12,10 +12,30 @@ import {
   RotateCcw,
 } from 'lucide-react';
 
+interface BillingSubscriptionRecord {
+  id: string;
+  status: string;
+  currentPeriodEnd?: string | null;
+  user?: { name?: string | null; email?: string | null };
+  plan?: { name?: string | null; code?: string | null };
+}
+
+interface BillingPaymentRecord {
+  id: string;
+  razorpayOrderId: string;
+  razorpayPaymentId?: string | null;
+  mode?: string | null;
+  status: string;
+  amount: number;
+  createdAt: string;
+  user?: { name?: string | null; email?: string | null };
+  plan?: { name?: string | null; code?: string | null };
+}
+
 interface BillingSectionProps {
   data: {
-    subscriptions: any[];
-    payments: any[];
+    subscriptions: BillingSubscriptionRecord[];
+    payments: BillingPaymentRecord[];
     totalPayments?: number;
     page?: number;
     limit?: number;

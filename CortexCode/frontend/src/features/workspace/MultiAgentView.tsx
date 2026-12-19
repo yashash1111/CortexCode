@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { createElement, useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import {
   Bot,
   Plus,
@@ -531,17 +531,17 @@ export default function MultiAgentView() {
       // Support dropped folders via FileSystemEntry API when available
       const items = Array.from(dt.items || []);
       const entries = items
-        .map((it) => (it as DataTransferItem & { webkitGetAsEntry?: () => any }).webkitGetAsEntry?.())
-        .filter(Boolean);
+        .map((it) => it.webkitGetAsEntry?.() ?? null)
+        .filter((entry): entry is FileSystemEntry => entry !== null);
 
-      const hasDir = entries.some((entry) => entry?.isDirectory);
+      const hasDir = entries.some((entry) => entry.isDirectory);
       if (hasDir) {
         const collected: File[] = [];
-        const walkEntry = async (entry: any, prefix: string): Promise<void> => {
+        const walkEntry = async (entry: FileSystemEntry, prefix: string): Promise<void> => {
           if (collected.length >= MAX_FOLDER_FILES) return;
           if (entry.isFile) {
             await new Promise<void>((resolve) => {
-              entry.file(
+              (entry as FileSystemFileEntry).file(
                 (f: File) => {
                   const relPath = prefix ? `${prefix}/${f.name}` : f.name;
                   try {
@@ -555,9 +555,9 @@ export default function MultiAgentView() {
             });
           } else if (entry.isDirectory) {
             if (IGNORED_FOLDERS.has(entry.name)) return;
-            const reader = entry.createReader();
-            const readBatch = (): Promise<any[]> =>
-              new Promise((resolve) => reader.readEntries((res: any[]) => resolve(res || []), () => resolve([])));
+            const reader = (entry as FileSystemDirectoryEntry).createReader();
+            const readBatch = (): Promise<FileSystemEntry[]> =>
+              new Promise((resolve) => reader.readEntries((res) => resolve(res || []), () => resolve([])));
             let batch = await readBatch();
             while (batch.length > 0 && collected.length < MAX_FOLDER_FILES) {
               for (const child of batch) {
@@ -790,7 +790,6 @@ export default function MultiAgentView() {
   };
 
   if (!selectedAgent) return null;
-  const SelectedIcon = getAgentIcon(selectedAgent.id);
 
   return (
     <div className="flex-1 flex flex-col h-full bg-transparent text-[var(--text-primary)] font-sans overflow-hidden">
@@ -981,7 +980,7 @@ export default function MultiAgentView() {
           <div className="px-5 py-3.5 border-b border-[var(--border-default)] bg-[var(--bg-card)]/70 flex flex-wrap items-center justify-between gap-3 shrink-0">
             <div className="flex items-center gap-3 min-w-0">
               <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#2563EB] to-[#38BDF8] flex items-center justify-center text-white shrink-0 shadow-sm">
-                <SelectedIcon size={17} />
+                {createElement(getAgentIcon(selectedAgent.id), { size: 17 })}
               </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
@@ -1051,7 +1050,7 @@ export default function MultiAgentView() {
                       <div className="w-full rounded-2xl rounded-tl-sm bg-[var(--bg-card)] border border-[var(--border-default)] p-4 shadow-md space-y-2.5">
                         <div className="flex items-center justify-between text-[11px] border-b border-[var(--border-default)] pb-2">
                           <span className="font-bold text-[var(--text-primary)] flex items-center gap-1.5">
-                            <SelectedIcon size={13} className="text-[#38BDF8]" />
+                            {createElement(getAgentIcon(selectedAgent.id), { size: 13, className: 'text-[#38BDF8]' })}
                             {selectedAgent.name}
                           </span>
                           <span className="text-[var(--text-muted)] font-mono">{msg.timestamp}</span>

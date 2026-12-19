@@ -30,10 +30,11 @@ export function AdminLockScreen({ adminEmail, lockedAt, onUnlocked }: AdminLockS
         expiresAt: res.data?.data?.expiresAt,
         cooldownSeconds: res.data?.data?.cooldownSeconds || 60,
       };
-    } catch (err: any) {
+    } catch (err: unknown) {
+      const apiErr = err as { response?: { data?: { error?: { message?: string } } } };
       return {
         ok: false,
-        error: err?.response?.data?.error?.message || 'Failed to send unlock OTP.',
+        error: apiErr?.response?.data?.error?.message || 'Failed to send unlock OTP.',
       };
     }
   };
@@ -61,8 +62,9 @@ export function AdminLockScreen({ adminEmail, lockedAt, onUnlocked }: AdminLockS
       setOtpCode('');
       onUnlocked();
       return { ok: true, message: 'Admin session unlocked.' };
-    } catch (err: any) {
-      const msg = err?.response?.data?.error?.message || 'Invalid password or OTP.';
+    } catch (err: unknown) {
+      const apiErr = err as { response?: { data?: { error?: { message?: string } } } };
+      const msg = apiErr?.response?.data?.error?.message || 'Invalid password or OTP.';
       setError(msg);
       return { ok: false, message: msg };
     } finally {

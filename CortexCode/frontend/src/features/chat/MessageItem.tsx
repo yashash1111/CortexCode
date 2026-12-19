@@ -64,7 +64,7 @@ export default function MessageItem({ message, userName, onRegenerate, onCreateV
       const raf = requestAnimationFrame(() => setEditConfirmVisible(true));
       return () => cancelAnimationFrame(raf);
     }
-    setEditConfirmVisible(false);
+    queueMicrotask(() => setEditConfirmVisible(false));
   }, [showEditConfirm]);
 
   const handleOpenEditConfirm = () => {

@@ -20,7 +20,11 @@ import {
 import { AdminShell } from '@/features/admin/AdminShell';
 import { AdminErrorBanner } from '@/features/admin/AdminErrorBanner';
 import { OverviewSection } from '@/features/admin/OverviewSection';
-import type { AdminNotificationMetrics } from '@/features/admin/MonitoringAndAiSection';
+import type {
+  AdminNotificationMetrics,
+  LiveSessionsSection as LiveSessionsSectionType,
+} from '@/features/admin/MonitoringAndAiSection';
+import type { AdminsSection as AdminsSectionType } from '@/features/admin/AdminsAuditSettingsSection';
 import type { AdminSupportListPayload } from '@/features/admin/SupportAdminSection';
 
 function AdminSectionSkeleton() {
@@ -120,6 +124,11 @@ function AdminControlCenterInner() {
   const [userSortOrder, setUserSortOrder] = useState<'asc' | 'desc'>('desc');
   const [userPage, setUserPage] = useState(1);
 
+  const getAdminErrMsg = (err: unknown, fallback: string): string => {
+    const apiErr = err as { response?: { data?: { error?: { message?: string } } } };
+    return apiErr?.response?.data?.error?.message || fallback;
+  };
+
   const [liveSessions, setLiveSessions] = useState<{
     summary?: {
       totalRegistered: number;
@@ -128,10 +137,10 @@ function AdminControlCenterInner() {
       offlineCount: number;
       activeSessionsCount: number;
     };
-    onlineUsers: any[];
-    idleUsers?: any[];
-    recentOfflineUsers?: any[];
-    activeSessions: any[];
+    onlineUsers: React.ComponentProps<typeof LiveSessionsSectionType>['onlineUsers'];
+    idleUsers?: React.ComponentProps<typeof LiveSessionsSectionType>['idleUsers'];
+    recentOfflineUsers?: React.ComponentProps<typeof LiveSessionsSectionType>['recentOfflineUsers'];
+    activeSessions: React.ComponentProps<typeof LiveSessionsSectionType>['activeSessions'];
   }>({
     onlineUsers: [],
     idleUsers: [],
@@ -139,7 +148,11 @@ function AdminControlCenterInner() {
     activeSessions: [],
   });
 
-  const [billingData, setBillingData] = useState<any>({ subscriptions: [], payments: [], totalPayments: 0 });
+  const [billingData, setBillingData] = useState<React.ComponentProps<typeof BillingSection>['data']>({
+    subscriptions: [],
+    payments: [],
+    totalPayments: 0,
+  });
   const [billingSearch, setBillingSearch] = useState('');
   const debouncedBillingSearch = useDebouncedValue(billingSearch, 300);
   const [billingStatus, setBillingStatus] = useState('all');
@@ -178,12 +191,12 @@ function AdminControlCenterInner() {
   const tabAbortRef = useRef<AbortController | null>(null);
   const tabReqSeqRef = useRef(0);
 
-  const [auditLogs, setAuditLogs] = useState<any[]>([]);
+  const [auditLogs, setAuditLogs] = useState<React.ComponentProps<typeof AuditLogsSection>['logs']>([]);
   const [auditTotal, setAuditTotal] = useState(0);
   const [auditPage, setAuditPage] = useState(1);
   const [auditAction, setAuditAction] = useState('');
 
-  const [adminsList, setAdminsList] = useState<{ admins: any[]; pendingInvitations: any[] }>({
+  const [adminsList, setAdminsList] = useState<React.ComponentProps<typeof AdminsSectionType>['adminsList']>({
     admins: [],
     pendingInvitations: [],
   });
@@ -226,23 +239,29 @@ function AdminControlCenterInner() {
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
     const initialTab = params.get('tab') as AdminTab | null;
-    if (
-      initialTab &&
-      ['overview', 'users', 'sessions', 'billing', 'monitoring', 'support', 'admins', 'audit', 'settings'].includes(initialTab)
-    ) {
-      setTab(initialTab);
-    }
     const ticketParam = params.get('ticket');
-    if (ticketParam) {
-      setInitialSupportTicketId(ticketParam);
-    }
+    queueMicrotask(() => {
+      if (
+        initialTab &&
+        ['overview', 'users', 'sessions', 'billing', 'monitoring', 'support', 'admins', 'audit', 'settings'].includes(initialTab)
+      ) {
+        setTab(initialTab);
+      }
+      if (ticketParam) {
+        setInitialSupportTicketId(ticketParam);
+      }
+    });
   }, []);
 
   useEffect(() => {
     if (!authLoading) {
-      void loadAdminContext();
+      queueMicrotask(() => {
+        void loadAdminContext();
+      });
     }
   }, [authLoading, loadAdminContext]);
+
+  const isMainSuperAdmin = adminMe?.isMainSuperAdmin;
 
   const loadTabData = useCallback(async () => {
     if (accessState !== 'authorized') return;
@@ -451,18 +470,23 @@ function AdminControlCenterInner() {
     supportSortBy,
     supportSortOrder,
     supportPage,
-    adminMe?.isMainSuperAdmin,
+    isMainSuperAdmin,
   ]);
 
   const tabRef = useRef(tab);
-  tabRef.current = tab;
   const loadTabDataRef = useRef(loadTabData);
-  loadTabDataRef.current = loadTabData;
   const toastRef = useRef(toast);
-  toastRef.current = toast;
 
   useEffect(() => {
-    void loadTabData();
+    tabRef.current = tab;
+    loadTabDataRef.current = loadTabData;
+    toastRef.current = toast;
+  }, [tab, loadTabData, toast]);
+
+  useEffect(() => {
+    queueMicrotask(() => {
+      void loadTabData();
+    });
     return () => {
       tabAbortRef.current?.abort();
     };
@@ -588,8 +612,8 @@ function AdminControlCenterInner() {
       await apiClient.patch(`/api/admin/control/users/${userId}/status`, { status: nextStatus, reason });
       setStatusMsg({ type: 'success', text: `User account marked ${nextStatus}.` });
       void loadTabData();
-    } catch (err: any) {
-      setStatusMsg({ type: 'error', text: err?.response?.data?.error?.message || 'Action failed.' });
+    } catch (err: unknown) {
+      setStatusMsg({ type: 'error', text: getAdminErrMsg(err, 'Action failed.') });
     }
   };
 
@@ -598,8 +622,8 @@ function AdminControlCenterInner() {
       await apiClient.post(`/api/admin/control/users/${userId}/revoke-sessions`);
       setStatusMsg({ type: 'success', text: 'All active sessions revoked for user.' });
       void loadTabData();
-    } catch (err: any) {
-      setStatusMsg({ type: 'error', text: err?.response?.data?.error?.message || 'Revocation failed.' });
+    } catch (err: unknown) {
+      setStatusMsg({ type: 'error', text: getAdminErrMsg(err, 'Revocation failed.') });
     }
   };
 
@@ -616,10 +640,10 @@ function AdminControlCenterInner() {
         expiresAt: res.data?.data?.expiresAt,
         cooldownSeconds: res.data?.data?.cooldownSeconds || 60,
       };
-    } catch (err: any) {
+    } catch (err: unknown) {
       return {
         ok: false,
-        error: err?.response?.data?.error?.message || 'Failed to send OTP.',
+        error: getAdminErrMsg(err, 'Failed to send OTP.'),
       };
     }
   };
@@ -661,8 +685,8 @@ function AdminControlCenterInner() {
         toast.showWarning('Admin Created', msg);
       }
       void loadTabData();
-    } catch (err: any) {
-      setStatusMsg({ type: 'error', text: err?.response?.data?.error?.message || 'Admin creation failed.' });
+    } catch (err: unknown) {
+      setStatusMsg({ type: 'error', text: getAdminErrMsg(err, 'Admin creation failed.') });
     } finally {
       setInviting(false);
     }
@@ -694,8 +718,8 @@ function AdminControlCenterInner() {
       setOtpCode('');
       setStatusMsg({ type: 'success', text: 'Secondary admin invitation created with single-use activation link.' });
       void loadTabData();
-    } catch (err: any) {
-      setStatusMsg({ type: 'error', text: err?.response?.data?.error?.message || 'Invitation failed.' });
+    } catch (err: unknown) {
+      setStatusMsg({ type: 'error', text: getAdminErrMsg(err, 'Invitation failed.') });
     } finally {
       setInviting(false);
     }

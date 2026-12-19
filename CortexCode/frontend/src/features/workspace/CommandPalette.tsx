@@ -71,7 +71,7 @@ export default function CommandPalette({
   // Smooth mount/unmount animation lifecycle
   useEffect(() => {
     if (isOpen) {
-      setRendered(true);
+      queueMicrotask(() => setRendered(true));
       const raf = requestAnimationFrame(() => {
         requestAnimationFrame(() => {
           setVisible(true);
@@ -80,7 +80,7 @@ export default function CommandPalette({
       });
       return () => cancelAnimationFrame(raf);
     } else if (rendered) {
-      setVisible(false);
+      queueMicrotask(() => setVisible(false));
       const timer = setTimeout(() => {
         setRendered(false);
         setQuery('');
@@ -159,7 +159,7 @@ export default function CommandPalette({
   }, [trimmedQuery, conversations]);
 
   useEffect(() => {
-    setActiveIndex(0);
+    queueMicrotask(() => setActiveIndex(0));
   }, [trimmedQuery]);
 
   if (!rendered) return null;

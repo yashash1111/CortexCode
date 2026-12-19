@@ -7,6 +7,11 @@ const TEST_ADMIN_PASSWORD = process.env.E2E_ADMIN_PASSWORD || '';
 
 test.describe('CortexCode Staging E2E Verification', () => {
   test('Public pages, responsive viewport, and keyboard accessibility', async ({ page }) => {
+    const consoleErrors: string[] = [];
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') consoleErrors.push(msg.text());
+    });
+
     await page.goto('/login');
     await expect(page.locator('form')).toBeVisible();
 
@@ -21,6 +26,25 @@ test.describe('CortexCode Staging E2E Verification', () => {
     await page.keyboard.press('Tab');
     const activeTag = await page.evaluate(() => document.activeElement?.tagName || '');
     expect(activeTag.length).toBeGreaterThan(0);
+
+    // Check /register and /forgot-password render cleanly without horizontal overflow
+    for (const route of ['/register', '/forgot-password']) {
+      await page.goto(route);
+      await expect(page.locator('form')).toBeVisible();
+      const routeOverflow = await page.evaluate(
+        () => document.documentElement.scrollWidth > window.innerWidth + 1
+      );
+      expect(routeOverflow).toBe(false);
+    }
+
+    // In standalone web-only mode (no backend on :3001), Next.js proxy returns 500 for /api/auth/me.
+    // Against live staging (PLAYWRIGHT_BASE_URL set), zero 500 errors are permitted.
+    const isStandaloneWeb = !process.env.PLAYWRIGHT_BASE_URL;
+    const fatalConsole = consoleErrors.filter((e) => {
+      if (isStandaloneWeb && e.includes('status of 500')) return false;
+      return !e.includes('Failed to fetch') && !e.includes('NetworkError') && !e.includes('ERR_CONNECTION_REFUSED');
+    });
+    expect(fatalConsole).toEqual([]);
   });
 
   test('OAuth callback rejects missing/fake state without redirecting to workspace', async ({ page }) => {

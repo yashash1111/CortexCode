@@ -15,6 +15,16 @@ export default defineConfig({
     screenshot: 'only-on-failure',
     video: 'retain-on-failure',
   },
+  ...(process.env.PLAYWRIGHT_BASE_URL
+    ? {}
+    : {
+        webServer: {
+          command: 'npm --prefix ../frontend run start -- -p 3000',
+          url: 'http://localhost:3000/login',
+          reuseExistingServer: true,
+          timeout: 60_000,
+        },
+      }),
   projects: [
     { name: 'chromium', use: { ...devices['Desktop Chrome'] } },
     { name: 'firefox', use: { ...devices['Desktop Firefox'] } },

@@ -106,6 +106,17 @@ export default function FileAttachments({ files, onRemove, onClearAll }: FileAtt
     return () => window.removeEventListener('keydown', onKey);
   }, [previewFile, selectedFolderItem]);
 
+  const filteredFolderItems = useMemo(() => {
+    if (!previewFile?.folderContents) return [];
+    const q = folderQuery.trim().toLowerCase();
+    if (!q) return previewFile.folderContents;
+    return previewFile.folderContents.filter(
+      (item) =>
+        item.path.toLowerCase().includes(q) ||
+        item.name.toLowerCase().includes(q)
+    );
+  }, [previewFile, folderQuery]);
+
   if (files.length === 0) return null;
 
   const openPreview = (f: AttachedFile) => {
@@ -120,17 +131,6 @@ export default function FileAttachments({ files, onRemove, onClearAll }: FileAtt
     setCopied(true);
     setTimeout(() => setCopied(false), 1800);
   };
-
-  const filteredFolderItems = useMemo(() => {
-    if (!previewFile?.folderContents) return [];
-    const q = folderQuery.trim().toLowerCase();
-    if (!q) return previewFile.folderContents;
-    return previewFile.folderContents.filter(
-      (item) =>
-        item.path.toLowerCase().includes(q) ||
-        item.name.toLowerCase().includes(q)
-    );
-  }, [previewFile, folderQuery]);
 
   return (
     <>

@@ -2,4 +2,7 @@
 node_modules/
 .env.local
 uploads/
+**/test-results/
+**/playwright-report/
+
 

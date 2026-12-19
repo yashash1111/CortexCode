@@ -466,12 +466,13 @@ export default function DemoChat({ onClose }: DemoChatProps) {
           if (localRes.ok) {
             const localJson = await localRes.json().catch(() => ({}));
             if (localJson?.success && localJson?.data?.content) {
-              accumulatedContent = localJson.data.content;
+              const fallbackText = String(localJson.data.content);
+              accumulatedContent = fallbackText;
               const duration = Math.max(0.4, Number(((getNowMs() - startTime) / 1000).toFixed(1)));
               setMessages(prev =>
                 prev.map(m =>
                   m.id === assistantMsgId
-                    ? { ...m, content: accumulatedContent, isThinking: false, thinkingDuration: duration }
+                    ? { ...m, content: fallbackText, isThinking: false, thinkingDuration: duration }
                     : m
                 )
               );

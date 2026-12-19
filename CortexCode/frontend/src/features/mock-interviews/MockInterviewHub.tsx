@@ -95,7 +95,9 @@ export default function MockInterviewHub() {
   };
 
   useEffect(() => {
-    loadSessions();
+    queueMicrotask(() => {
+      void loadSessions();
+    });
   }, []);
 
   const stats = useMemo(() => {

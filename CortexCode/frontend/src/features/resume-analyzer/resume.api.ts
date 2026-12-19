@@ -4,8 +4,9 @@ import type {
   ResumeJobMatchItem,
 } from './resume.types';
 
-function extractErr(err: any, fallback: string): Error {
-  const msg = err?.response?.data?.error?.message || err?.message || fallback;
+function extractErr(err: unknown, fallback: string): Error {
+  const apiErr = err as { response?: { data?: { error?: { message?: string } } }; message?: string };
+  const msg = apiErr?.response?.data?.error?.message || apiErr?.message || fallback;
   return new Error(msg);
 }
 
@@ -93,10 +94,13 @@ export async function uploadAndAnalyzeResume(
       throw new Error('Analysis cancelled.');
     }
 
-    const latest = await getResumeAnalysisById(analysisId);
+    const latest = (await getResumeAnalysisById(analysisId)) as ResumeAnalysisRecord & {
+      stageDetail?: string;
+      errorMessage?: string;
+    };
     onStage?.({
       progress: latest.progress ?? Math.min(95, 15 + i * 3),
-      label: (latest as any).stageDetail || `Processing (${latest.status})...`,
+      label: latest.stageDetail || `Processing (${latest.status})...`,
       status: latest.status,
     });
 
@@ -104,7 +108,7 @@ export async function uploadAndAnalyzeResume(
       return latest;
     }
     if (latest.status === 'failed') {
-      throw new Error((latest as any).errorMessage || 'Resume analysis failed during processing.');
+      throw new Error(latest.errorMessage || 'Resume analysis failed during processing.');
     }
   }
 

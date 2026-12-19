@@ -376,7 +376,7 @@ export function InterviewWorkbench({
                   <Sparkles className="w-3.5 h-3.5" />
                   <span>{activityText}</span>
                 </span>
-                {isEvaluating && streamAbortRef.current && (
+                {isEvaluating && (
                   <button
                     type="button"
                     onClick={() => streamAbortRef.current?.abort()}

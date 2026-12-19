@@ -128,7 +128,8 @@ export default function GoalTracker() {
 
   useEffect(() => {
     if (activeGoal) {
-      setNewTaskDay(activeGoal.currentDay);
+      const day = activeGoal.currentDay;
+      queueMicrotask(() => setNewTaskDay(day));
     }
   }, [activeGoal?.id, activeGoal?.currentDay]);
 

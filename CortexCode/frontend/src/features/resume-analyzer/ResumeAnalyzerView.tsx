@@ -77,7 +77,9 @@ export default function ResumeAnalyzerView() {
   };
 
   useEffect(() => {
-    void loadHistory();
+    queueMicrotask(() => {
+      void loadHistory();
+    });
   }, []);
 
   const handleSelectAnalysis = async (id: string) => {

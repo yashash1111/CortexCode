@@ -47,7 +47,27 @@ export async function POST(req: NextRequest) {
       }),
     });
 
-    const json = (await backendRes.json().catch(() => ({}))) as any;
+    const json = (await backendRes.json().catch(() => ({}))) as {
+      success?: boolean;
+      error?: { message?: string };
+      data?: {
+        dataUrl?: string;
+        url?: string;
+        model?: string;
+        width?: number;
+        height?: number;
+        prompt?: string;
+        mimeType?: string;
+        caption?: string;
+        provider?: string;
+        isGenerated?: boolean;
+        needsClarification?: boolean;
+        clarificationQuestion?: string;
+        spec?: unknown;
+        references?: Array<{ sourceUrl?: string; [key: string]: unknown }>;
+        verification?: unknown;
+      };
+    };
     if (!backendRes.ok || !json?.success) {
       return NextResponse.json(
         {

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { LogOut, Loader2, X, ShieldCheck } from 'lucide-react';
 
@@ -10,20 +10,20 @@ interface SignOutModalProps {
   onConfirm: () => Promise<void> | void;
 }
 
+const emptySubscribe = () => () => {};
+
 export default function SignOutModal({ open, onCancel, onConfirm }: SignOutModalProps) {
   const [signingOut, setSigningOut] = useState(false);
-  const [mounted, setMounted] = useState(false);
+  const mounted = useSyncExternalStore(emptySubscribe, () => true, () => false);
   const [visible, setVisible] = useState(false);
   const cancelBtnRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    setMounted(true);
-  }, []);
-
-  useEffect(() => {
     if (!open) {
-      setSigningOut(false);
-      setVisible(false);
+      queueMicrotask(() => {
+        setSigningOut(false);
+        setVisible(false);
+      });
       return;
     }
 

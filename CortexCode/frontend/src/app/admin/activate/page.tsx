@@ -38,8 +38,9 @@ function ActivateForm() {
       await apiClient.post('/api/admin/control/activate', { token, password });
       setDone(true);
       setTimeout(() => router.replace('/login'), 1800);
-    } catch (err: any) {
-      setError(err?.response?.data?.error?.message || 'Activation failed or link expired.');
+    } catch (err: unknown) {
+      const apiErr = err as { response?: { data?: { error?: { message?: string } } } };
+      setError(apiErr?.response?.data?.error?.message || 'Activation failed or link expired.');
     } finally {
       setLoading(false);
     }

@@ -92,10 +92,48 @@ export function SettingsCenter() {
   const [user, setUser] = useState<ProfileUser | null>(null);
   const [prefs, setPrefs] = useState<ProfilePreferences | null>(null);
   const [sessions, setSessions] = useState<ProfileSessionItem[]>([]);
-  const [secEvents, setSecEvents] = useState<any[]>([]);
+interface SettingsSecurityEvent {
+  id: string;
+  type: string;
+  ipAddress?: string | null;
+  device?: string | null;
+  browser?: string | null;
+  operatingSystem?: string | null;
+  location?: string | null;
+  success: boolean;
+  timestamp: string;
+}
+
+interface SettingsBillingData {
+  entitlement?: {
+    planName?: string;
+    planCode?: string | null;
+    tier?: string;
+    status?: string;
+    isPro?: boolean;
+    activeUntil?: string | null;
+  };
+  subscription?: {
+    status?: string | null;
+    currentPeriodEnd?: string | null;
+  } | null;
+  payments?: Array<{
+    id: string;
+    amount: number;
+    status: string;
+    createdAt: string;
+  }>;
+}
+
+function getSettingsErr(err: unknown, fallback: string): string {
+  const apiErr = err as { response?: { data?: { error?: { message?: string } } }; message?: string };
+  return apiErr?.response?.data?.error?.message || apiErr?.message || fallback;
+}
+
+  const [secEvents, setSecEvents] = useState<SettingsSecurityEvent[]>([]);
   const [connected, setConnected] = useState<ConnectedAccountsData | null>(null);
   const [storage, setStorage] = useState<StorageSummaryData | null>(null);
-  const [billing, setBilling] = useState<any | null>(null);
+  const [billing, setBilling] = useState<SettingsBillingData | null>(null);
   const [notifPrefs, setNotifPrefs] = useState<Record<string, boolean> | null>(null);
 
   // Account form state
@@ -146,8 +184,8 @@ export function SettingsCenter() {
         density: loadedUser.preferences.density,
         reducedMotion: loadedUser.preferences.reducedMotion,
       });
-    } catch (err: any) {
-      setStatusMsg({ type: 'error', text: err?.message || 'Failed to load settings.' });
+    } catch (err: unknown) {
+      setStatusMsg({ type: 'error', text: getSettingsErr(err, 'Failed to load settings.') });
     } finally {
       setLoading(false);
     }
@@ -155,17 +193,21 @@ export function SettingsCenter() {
 
   // Keep Appearance radio state in sync if the user switches theme from the top navbar
   useEffect(() => {
-    setPrefs((prev) => (prev ? { ...prev, theme: activeTheme } : prev));
+    queueMicrotask(() => {
+      setPrefs((prev) => (prev ? { ...prev, theme: activeTheme } : prev));
+    });
   }, [activeTheme]);
 
   useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const hash = window.location.hash.replace('#', '') as SettingsSectionId;
-      if (NAV_SECTIONS.some((s) => s.id === hash)) {
-        setSection(hash);
+    queueMicrotask(() => {
+      if (typeof window !== 'undefined') {
+        const hash = window.location.hash.replace('#', '') as SettingsSectionId;
+        if (NAV_SECTIONS.some((s) => s.id === hash)) {
+          setSection(hash);
+        }
       }
-    }
-    void loadAll();
+      void loadAll();
+    });
   }, [loadAll]);
 
   const savePreferencePatch = async (patch: Partial<ProfilePreferences>, successText = 'Preferences saved.') => {
@@ -183,8 +225,8 @@ export function SettingsCenter() {
         document.documentElement.setAttribute('data-font-size', patch.fontSize);
       }
       setStatusMsg({ type: 'success', text: successText });
-    } catch (err: any) {
-      setStatusMsg({ type: 'error', text: err?.response?.data?.error?.message || 'Failed to save preferences.' });
+    } catch (err: unknown) {
+      setStatusMsg({ type: 'error', text: getSettingsErr(err, 'Failed to save preferences.') });
     } finally {
       setSaving(false);
     }
@@ -203,8 +245,8 @@ export function SettingsCenter() {
       });
       setUser(updated);
       setStatusMsg({ type: 'success', text: 'Account details updated.' });
-    } catch (err: any) {
-      setStatusMsg({ type: 'error', text: err?.response?.data?.error?.message || err?.message || 'Update failed.' });
+    } catch (err: unknown) {
+      setStatusMsg({ type: 'error', text: getSettingsErr(err, 'Update failed.') });
     } finally {
       setSaving(false);
     }
@@ -219,10 +261,10 @@ export function SettingsCenter() {
       setCurrentPassword('');
       setNewPassword('');
       setStatusMsg({ type: 'success', text: 'Password updated. Active sessions have been refreshed.' });
-    } catch (err: any) {
+    } catch (err: unknown) {
       setStatusMsg({
         type: 'error',
-        text: err?.response?.data?.error?.message || 'Failed to update password.',
+        text: getSettingsErr(err, 'Failed to update password.'),
       });
     } finally {
       setSaving(false);
@@ -251,8 +293,8 @@ export function SettingsCenter() {
         }
       }
       setStatusMsg({ type: 'success', text: 'Notification preference updated.' });
-    } catch (err: any) {
-      setStatusMsg({ type: 'error', text: err?.response?.data?.error?.message || 'Failed to update preference.' });
+    } catch (err: unknown) {
+      setStatusMsg({ type: 'error', text: getSettingsErr(err, 'Failed to update preference.') });
     } finally {
       setSaving(false);
     }
@@ -855,7 +897,7 @@ export function SettingsCenter() {
               {!billing?.payments || billing.payments.length === 0 ? (
                 <p className="text-[var(--text-muted)]">No payments recorded.</p>
               ) : (
-                billing.payments.map((p: any) => (
+                billing.payments.map((p) => (
                   <div key={p.id} className="p-3 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] flex items-center justify-between gap-2">
                     <div>
                       <div className="font-semibold text-[var(--text-primary)]">
@@ -1006,8 +1048,8 @@ export function SettingsCenter() {
                   try {
                     await deleteUserAccount(deletePassword || undefined);
                     window.location.href = '/login';
-                  } catch (err: any) {
-                    setStatusMsg({ type: 'error', text: err?.response?.data?.error?.message || 'Account deletion failed.' });
+                  } catch (err: unknown) {
+                    setStatusMsg({ type: 'error', text: getSettingsErr(err, 'Account deletion failed.') });
                     setConfirmDeleteOpen(false);
                   }
                 }}

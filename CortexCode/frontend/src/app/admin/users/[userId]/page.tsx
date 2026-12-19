@@ -96,12 +96,13 @@ function UserProfileInner() {
       } else {
         setError('User profile not found.');
       }
-    } catch (err: any) {
-      const code = err?.response?.status;
+    } catch (err: unknown) {
+      const apiErr = err as { response?: { status?: number; data?: { error?: { message?: string } } } };
+      const code = apiErr?.response?.status;
       if (code === 401 || code === 403) {
         setForbidden(true);
       } else {
-        setError(err?.response?.data?.error?.message || 'Failed to load user profile.');
+        setError(apiErr?.response?.data?.error?.message || 'Failed to load user profile.');
       }
     } finally {
       setLoading(false);
@@ -110,7 +111,9 @@ function UserProfileInner() {
   }, [userId]);
 
   useEffect(() => {
-    void loadData();
+    queueMicrotask(() => {
+      void loadData();
+    });
   }, [loadData]);
 
   const handleTabChange = (nextTab: AdminTab) => {
@@ -137,8 +140,9 @@ function UserProfileInner() {
       setConfirmAction(null);
       setSuspendReason('');
       await loadData();
-    } catch (err: any) {
-      setStatusMsg({ type: 'error', text: err?.response?.data?.error?.message || 'Action failed.' });
+    } catch (err: unknown) {
+      const apiErr = err as { response?: { data?: { error?: { message?: string } } } };
+      setStatusMsg({ type: 'error', text: apiErr?.response?.data?.error?.message || 'Action failed.' });
     } finally {
       setActionBusy(false);
     }
