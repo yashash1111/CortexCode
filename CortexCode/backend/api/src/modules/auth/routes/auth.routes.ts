@@ -1,14 +1,14 @@
 import { Router } from 'express';
 import { AuthController } from '../controllers/auth.controller';
 import { authenticate } from '../../../middleware/auth.middleware';
-import { authRateLimiter, passwordResetRateLimiter } from '../../../middleware/rateLimit.middleware';
+import { authRateLimiter, passwordResetRateLimiter, adminOtpRateLimiter } from '../../../middleware/rateLimit.middleware';
 
 const router = Router();
 
 router.post('/register', authRateLimiter, AuthController.register);
 router.post('/login', authRateLimiter, AuthController.login);
-router.post('/admin-login/verify-otp', authRateLimiter, AuthController.verifyAdminLoginOtp);
-router.post('/admin-login/resend-otp', authRateLimiter, AuthController.resendAdminLoginOtp);
+router.post('/admin-login/verify-otp', adminOtpRateLimiter, AuthController.verifyAdminLoginOtp);
+router.post('/admin-login/resend-otp', adminOtpRateLimiter, AuthController.resendAdminLoginOtp);
 router.post('/demo-login', authRateLimiter, AuthController.demoLogin);
 router.post('/firebase', authRateLimiter, AuthController.firebaseLogin);
 router.post('/logout', AuthController.logout);

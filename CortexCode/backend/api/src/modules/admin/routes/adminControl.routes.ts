@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { authenticate } from '../../../middleware/auth.middleware';
-import { passwordResetRateLimiter } from '../../../middleware/rateLimit.middleware';
+import { passwordResetRateLimiter, adminOtpRateLimiter } from '../../../middleware/rateLimit.middleware';
 import {
   requireAdminContext,
   requireAdminPermission,
@@ -23,8 +23,8 @@ router.use(authenticate, requireAdminContext);
 // Session status, lock/unlock, and OTP request (must remain reachable while locked)
 router.get('/me', AdminControlController.getMe);
 router.post('/session/lock', AdminControlController.lockSession);
-router.post('/session/unlock', passwordResetRateLimiter, AdminControlController.unlockSession);
-router.post('/otp/request', passwordResetRateLimiter, requireMainSuperAdmin, AdminControlController.requestOtp);
+router.post('/session/unlock', adminOtpRateLimiter, AdminControlController.unlockSession);
+router.post('/otp/request', adminOtpRateLimiter, requireMainSuperAdmin, AdminControlController.requestOtp);
 
 // All operational & governance routes below strictly require an UNLOCKED admin session
 router.use(requireUnlockedAdminSession);

@@ -4,7 +4,7 @@ import { EmailDispatcherService } from '../../notifications/services/emailDispat
 import { renderBrandedEmail } from '../../notifications/services/emailTemplates';
 
 const OTP_EXPIRY_MINUTES = 10;
-const OTP_COOLDOWN_SECONDS = 60;
+const OTP_COOLDOWN_SECONDS = 15;
 
 export function hashOtpCode(code: string): string {
   return crypto.createHash('sha256').update(code.trim()).digest('hex');

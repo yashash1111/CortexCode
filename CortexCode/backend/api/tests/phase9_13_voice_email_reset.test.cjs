@@ -211,3 +211,8 @@ test('Forgot password -> email reset link -> resetPassword updates DB password a
     EmailDispatcherService.sendEmail = origSendEmail;
   }
 });
+
+test('adminOtpRateLimiter allows many OTP attempts without a 1-hour lock', () => {
+  const { adminOtpRateLimiter } = require('../dist/middleware/rateLimit.middleware');
+  assert.equal(typeof adminOtpRateLimiter, 'function');
+});

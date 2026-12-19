@@ -39,6 +39,19 @@ export const passwordResetRateLimiter: any = rateLimit({
   },
 });
 
+export const adminOtpRateLimiter: any = rateLimit({
+  windowMs: 2 * 60 * 1000, // 2 minutes (never lock admins out for 1 hour)
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    error: {
+      message: 'Too many OTP attempts in a short burst. Please wait a moment and try again.',
+    },
+  },
+});
+
 export const demoRateLimiter: any = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
   max: 25,
