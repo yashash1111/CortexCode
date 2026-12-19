@@ -71,8 +71,8 @@ jobs:
       run:
         working-directory: CortexCode
     env:
-      DATABASE_URL: postgresql://postgres:ci_password_only@localhost:5432/cortexcode_ci?schema=public
-      REDIS_URL: redis://localhost:6379
+      DATABASE_URL: postgresql://postgres:ci_password_only@127.0.0.1:5432/cortexcode_ci?schema=public
+      REDIS_URL: redis://127.0.0.1:6379
       JWT_SECRET: ci-only-jwt-secret-at-least-32-characters-long
       JWT_REFRESH_SECRET: ci-only-refresh-secret-at-least-32-characters
       OTP_HMAC_SECRET: ci-only-otp-hmac-secret-at-least-32-characters

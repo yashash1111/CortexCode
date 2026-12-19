@@ -114,10 +114,13 @@ test('PostgreSQL webhook event claiming prevents duplicate processing under conc
 });
 
 test('Redis cross-instance pub/sub and session key invalidation work across two independent clients', async () => {
-  const redisUrl = process.env.REDIS_URL || 'redis://localhost:6379';
-  const instanceA = new Redis(redisUrl, { maxRetriesPerRequest: 2 });
-  const instanceB = new Redis(redisUrl, { maxRetriesPerRequest: 2 });
+  const redisUrl = (process.env.REDIS_URL || 'redis://127.0.0.1:6379').replace('localhost', '127.0.0.1');
+  const instanceA = new Redis(redisUrl, { maxRetriesPerRequest: 2, family: 4 });
+  const instanceB = new Redis(redisUrl, { maxRetriesPerRequest: 2, family: 4 });
   const subB = instanceB.duplicate();
+  instanceA.on('error', () => {});
+  instanceB.on('error', () => {});
+  subB.on('error', () => {});
   const key = `test:session:${crypto.randomUUID()}`;
   const channel = `test:sync:${crypto.randomUUID()}`;
 

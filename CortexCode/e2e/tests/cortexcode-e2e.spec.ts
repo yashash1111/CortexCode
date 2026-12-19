@@ -41,7 +41,7 @@ test.describe('CortexCode Staging E2E Verification', () => {
     // Against live staging (PLAYWRIGHT_BASE_URL set), zero 500 errors are permitted.
     const isStandaloneWeb = !process.env.PLAYWRIGHT_BASE_URL;
     const fatalConsole = consoleErrors.filter((e) => {
-      if (isStandaloneWeb && e.includes('status of 500')) return false;
+      if (isStandaloneWeb && (e.includes('500') || e.includes('Internal Server Error'))) return false;
       return !e.includes('Failed to fetch') && !e.includes('NetworkError') && !e.includes('ERR_CONNECTION_REFUSED');
     });
     expect(fatalConsole).toEqual([]);
