@@ -92,6 +92,18 @@ jobs:
         run: CONFIRM_EMPTY_DATABASE_BOOTSTRAP=YES bash backend/api/scripts/bootstrap-db.sh
       - run: npm run build:api
       - run: npm run test:security
+      - name: Run live PostgreSQL & Redis concurrency integration tests
+        run: node --test backend/api/tests/staging_concurrency_and_recovery.test.cjs
+      - name: Run isolated pg_dump and pg_restore disaster recovery drill
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client
+          pg_dump "$DATABASE_URL" --format=custom --file=/tmp/cortexcode_ci.dump
+          PGPASSWORD=ci_password_only psql -h localhost -U postgres -d postgres -c "CREATE DATABASE cortexcode_restore_verify;"
+          pg_restore --no-owner --no-acl -d "postgresql://postgres:ci_password_only@localhost:5432/cortexcode_restore_verify" /tmp/cortexcode_ci.dump
+          RESTORE_TABLES=$(PGPASSWORD=ci_password_only psql -h localhost -U postgres -d cortexcode_restore_verify -tAc "SELECT count(*) FROM information_schema.tables WHERE table_schema='public';")
+          echo "Restored public tables: $RESTORE_TABLES"
+          test "$RESTORE_TABLES" -ge 10
+          rm -f /tmp/cortexcode_ci.dump
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
@@ -116,6 +128,39 @@ jobs:
       - run: npm run lint --workspace=frontend -- --quiet
       - run: npm run build:web
       - run: node --test frontend/src/features/admin/trackpadGuard.test.mjs
+
+  playwright-linux-ci:
+    name: Playwright E2E (Linux Chromium, Firefox, WebKit)
+    runs-on: ubuntu-latest
+    needs: [frontend]
+    defaults:
+      run:
+        working-directory: CortexCode
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: CortexCode/package-lock.json
+      - run: npm ci
+      - run: npm run build:web
+      - name: Install Playwright browsers & system deps
+        working-directory: CortexCode/e2e
+        run: |
+          npm ci --ignore-scripts
+          npx playwright install --with-deps chromium firefox webkit
+      - name: Run Playwright across Chromium, Linux Firefox, WebKit, Mobile Chrome, Mobile Safari
+        working-directory: CortexCode/e2e
+        run: npx playwright test
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-linux-report
+          path: |
+            CortexCode/e2e/playwright-report/
+            CortexCode/e2e/test-results/
+          if-no-files-found: ignore
 
   ai-service:
     name: Python AI Service Syntax & Tests
