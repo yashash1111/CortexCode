@@ -106,13 +106,13 @@ export default function Sidebar({
       {isMobileOpen && (
         <div
           onClick={onMobileClose}
-          className="fixed inset-0 bg-black/80 backdrop-blur-md z-40 md:hidden animate-fade-in-up"
+          className="fixed inset-0 bg-black/80 backdrop-blur-md z-50 md:hidden animate-fade-in-up"
         />
       )}
 
       {/* Main Collapsible Sidebar */}
       <aside
-        className={`fixed md:relative inset-y-0 left-0 z-50 bg-[var(--sidebar-bg)] border-r border-[var(--sidebar-border)] flex flex-col justify-between transition-all duration-300 backdrop-blur-2xl ${
+        className={`fixed md:relative inset-y-0 left-0 z-[60] md:z-30 bg-[var(--sidebar-bg)] border-r border-[var(--sidebar-border)] flex flex-col justify-between transition-all duration-300 backdrop-blur-2xl ${
           isCollapsed ? 'w-20' : 'w-64 lg:w-68'
         } ${
           isMobileOpen ? 'translate-x-0 w-72' : '-translate-x-full md:translate-x-0'

@@ -129,7 +129,7 @@ export function WorkspaceModuleShell({
         />
 
         <main className="flex-1 flex flex-col h-full min-w-0 cortex-ambient-bg relative overflow-hidden">
-          <header className="h-14 border-b border-[var(--border-default)] bg-[var(--header-bg)] backdrop-blur-xl px-3 sm:px-6 flex items-center justify-between gap-3 z-40 shrink-0">
+          <header className="h-14 border-b border-[var(--border-default)] bg-[var(--header-bg)] backdrop-blur-xl px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-3 z-30 shrink-0">
             <div className="flex items-center gap-2.5 min-w-0">
               <button
                 type="button"
