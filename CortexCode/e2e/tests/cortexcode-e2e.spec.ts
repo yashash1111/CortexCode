@@ -7,7 +7,9 @@ const TEST_ADMIN_PASSWORD = process.env.E2E_ADMIN_PASSWORD || '';
 
 test.describe('CortexCode Staging E2E Verification', () => {
   test('Public pages, responsive viewport, and keyboard accessibility', async ({ page }) => {
+    const pageErrors: string[] = [];
     const consoleErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
     page.on('console', (msg) => {
       if (msg.type() === 'error') consoleErrors.push(msg.text());
     });
@@ -37,11 +39,22 @@ test.describe('CortexCode Staging E2E Verification', () => {
       expect(routeOverflow).toBe(false);
     }
 
-    // In standalone web-only mode (no backend on :3001), Next.js proxy returns 500 for /api/auth/me.
-    // Against live staging (PLAYWRIGHT_BASE_URL set), zero 500 errors are permitted.
+    expect(pageErrors).toEqual([]);
+
+    // In standalone web-only mode (no backend on :3001), Next.js proxy returns 500 for /api/auth/me
+    // which Firefox logs as "XML Parsing Error" and WebKit/Chromium log as "Failed to load resource".
+    // Against live staging (PLAYWRIGHT_BASE_URL set), zero console errors are permitted.
     const isStandaloneWeb = !process.env.PLAYWRIGHT_BASE_URL;
     const fatalConsole = consoleErrors.filter((e) => {
-      if (isStandaloneWeb && (e.includes('500') || e.includes('Internal Server Error'))) return false;
+      if (
+        isStandaloneWeb &&
+        (e.includes('500') ||
+          e.includes('Internal Server Error') ||
+          e.includes('XML Parsing Error') ||
+          e.includes('Failed to load resource'))
+      ) {
+        return false;
+      }
       return !e.includes('Failed to fetch') && !e.includes('NetworkError') && !e.includes('ERR_CONNECTION_REFUSED');
     });
     expect(fatalConsole).toEqual([]);
