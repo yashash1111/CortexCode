@@ -151,6 +151,7 @@ export async function signOutFirebase(): Promise<void> {
 // Check if returning from a signInWithRedirect OAuth flow
 export async function checkFirebaseRedirectResult(): Promise<FirebaseOAuthResult | null> {
   if (typeof window === "undefined") return null;
+  if (!firebaseConfig.apiKey) return null;
   try {
     const { getRedirectResult } = await import("firebase/auth");
     const auth = await getFirebaseAuthInstance();
