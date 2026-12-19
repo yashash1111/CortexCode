@@ -10,9 +10,71 @@ import {
 } from './supportAttachment.service';
 import type { AdminAuthContext } from '../admin/services/adminHierarchy';
 
-export const SUPPORT_CATEGORIES = ['bug', 'error', 'feature_request', 'account', 'billing', 'other'] as const;
+export const SUPPORT_CATEGORIES = [
+  'account_login',
+  'technical_error',
+  'billing',
+  'ai_features',
+  'coding_assessment',
+  'bug',
+  'feature_request',
+  'other',
+  // Legacy aliases kept for backward compatibility
+  'error',
+  'account',
+] as const;
+
+export const SUPPORT_CATEGORY_LABELS: Record<string, string> = {
+  account_login: 'Account / Login Issues',
+  technical_error: 'Technical Errors',
+  billing: 'Billing & Payments',
+  ai_features: 'AI Features',
+  coding_assessment: 'Coding / Assessment Issues',
+  bug: 'Bug Reports',
+  feature_request: 'Feature Requests',
+  other: 'Other',
+  error: 'Technical Errors',
+  account: 'Account / Login Issues',
+};
+
 export const SUPPORT_PRIORITIES = ['low', 'medium', 'high', 'urgent'] as const;
 export const SUPPORT_STATUSES = ['open', 'in_progress', 'waiting_for_user', 'resolved', 'reopened'] as const;
+
+export const DEFAULT_RESOLUTION_DAYS = 3;
+export const ETA_DISCLAIMER =
+  'Estimated resolution target: 3 calendar days from submission (not a guaranteed deadline). We will notify you if this target changes.';
+
+export function computeDefaultResolutionEta(createdAt: Date = new Date()): Date {
+  return new Date(createdAt.getTime() + DEFAULT_RESOLUTION_DAYS * 24 * 60 * 60 * 1000);
+}
+
+export function normalizeTimezone(rawTz?: string | null): string {
+  const candidate = (rawTz || '').trim();
+  if (!candidate) return 'UTC';
+  try {
+    Intl.DateTimeFormat('en-US', { timeZone: candidate });
+    return candidate;
+  } catch {
+    return 'UTC';
+  }
+}
+
+export function formatDateTimeInTimezone(date: Date, rawTz?: string | null): string {
+  const timeZone = normalizeTimezone(rawTz);
+  try {
+    return new Intl.DateTimeFormat('en-US', {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      timeZoneName: 'short',
+      timeZone,
+    }).format(date);
+  } catch {
+    return date.toISOString();
+  }
+}
 
 export type SupportCategory = (typeof SUPPORT_CATEGORIES)[number];
 export type SupportPriority = (typeof SUPPORT_PRIORITIES)[number];
@@ -77,6 +139,8 @@ export class SupportService {
     input: {
       subject: string;
       category?: string;
+      customReason?: string;
+      timezone?: string;
       priority?: string;
       message: string;
     },
@@ -84,6 +148,7 @@ export class SupportService {
   ) {
     const subject = sanitizeText(input.subject || '', 180);
     const body = sanitizeText(input.message || '', 5000);
+    const customReason = input.customReason ? sanitizeText(input.customReason, 180) : null;
     if (subject.length < 3) {
       const err = new Error('Subject must be at least 3 characters.');
       (err as any).status = 400;
@@ -105,9 +170,18 @@ export class SupportService {
     const category: SupportCategory = SUPPORT_CATEGORIES.includes(input.category as SupportCategory)
       ? (input.category as SupportCategory)
       : 'bug';
+    if (category === 'other' && (!customReason || customReason.length < 3)) {
+      const err = new Error('Please specify your custom support reason (at least 3 characters).');
+      (err as any).status = 400;
+      throw err;
+    }
+
     const priority: SupportPriority = SUPPORT_PRIORITIES.includes(input.priority as SupportPriority)
       ? (input.priority as SupportPriority)
       : 'medium';
+    const timezone = normalizeTimezone(input.timezone);
+    const submittedAt = new Date();
+    const expectedResolutionAt = computeDefaultResolutionEta(submittedAt);
 
     const user = await prisma.user.findUnique({
       where: { id: userId },
@@ -135,11 +209,16 @@ export class SupportService {
           userId,
           subject,
           category,
+          customReason,
           priority,
           status: 'open',
+          timezone,
+          expectedResolutionAt,
+          emailDeliveryStatus: 'pending',
           userUnreadCount: 0,
           adminUnreadCount: 1,
-          lastMessageAt: new Date(),
+          lastMessageAt: submittedAt,
+          createdAt: submittedAt,
         },
       });
 
@@ -207,28 +286,62 @@ export class SupportService {
       },
     });
 
+    const categoryLabel = SUPPORT_CATEGORY_LABELS[category] || category.replace(/_/g, ' ');
+    const submittedAtText = formatDateTimeInTimezone(created.ticket.createdAt, timezone);
+    const expectedResolutionText = formatDateTimeInTimezone(expectedResolutionAt, timezone);
+
     // Post-commit in-app + Resend email notifications (User confirmation + Admin alert)
     void NotificationService.notify({
       userId: user.id,
       eventId: `support_user_created_${created.ticket.id}`,
       type: 'system',
       category: 'system',
+      critical: true,
       title: `Support Ticket Received (${created.ticket.ticketCode})`,
-      content: `We received your request "${subject}". Our support team will reply shortly.`,
+      content: `We received your request "${subject}". Estimated resolution target: ${expectedResolutionText}.`,
       link: `/support?ticket=${created.ticket.id}`,
       email: buildSupportTicketEmail({
         recipientName: user.name,
         subject: `[${created.ticket.ticketCode}] Support Request Received — ${subject}`,
         title: 'Support Request Received',
-        message: `Thank you for contacting CortexCode Support. Your ticket has been logged and our team has been notified.`,
+        message: `Thank you for contacting CortexCode Support. Our support team has received your request and logged it under ticket ${created.ticket.ticketCode}.`,
         ticketCode: created.ticket.ticketCode,
         ticketSubject: subject,
+        categoryLabel,
+        customReason,
+        issueDescription: body,
         status: 'open',
         priority,
+        submittedAtText,
+        expectedResolutionText,
+        etaDisclaimer: ETA_DISCLAIMER,
         ctaLabel: 'View Support Ticket',
         ctaPath: `/support?ticket=${created.ticket.id}`,
       }),
-    }).catch(() => {});
+    })
+      .then((res) => {
+        const status = res?.notification?.emailStatus;
+        const deliveryStatus =
+          status === 'sent' ? 'sent' : status === 'queued' ? 'queued' : 'failed';
+        return prisma.supportTicket.update({
+          where: { id: created.ticket.id },
+          data:
+            deliveryStatus === 'failed'
+              ? { emailDeliveryStatus: 'failed', lastEmailError: 'Email provider unavailable or delivery failed' }
+              : { emailDeliveryStatus: deliveryStatus, lastEmailSentAt: new Date(), lastEmailError: null },
+        });
+      })
+      .catch((err) =>
+        prisma.supportTicket
+          .update({
+            where: { id: created.ticket.id },
+            data: {
+              emailDeliveryStatus: 'failed',
+              lastEmailError: String(err?.message || 'Email dispatch error').slice(0, 240),
+            },
+          })
+          .catch(() => {})
+      );
 
     void getNotifiableAdminUsers()
       .then((admins) =>
@@ -290,7 +403,8 @@ export class SupportService {
     });
 
     const totalUnread = tickets.reduce((acc, t) => acc + (t.userUnreadCount || 0), 0);
-    return { tickets, totalUnread };
+    const sanitizedTickets = tickets.map(({ internalNotes: _internalNotes, ...rest }) => rest);
+    return { tickets: sanitizedTickets, totalUnread };
   }
 
   static async getUserTicketDetail(userId: string, ticketId: string) {
@@ -339,8 +453,9 @@ export class SupportService {
       ticket.userUnreadCount = 0;
     }
 
+    const { internalNotes: _internalNotes, ...safeTicket } = ticket;
     return {
-      ...ticket,
+      ...safeTicket,
       messages: attachSignedUrlsToMessages(ticket.messages, userId),
     };
   }
@@ -867,6 +982,8 @@ export class SupportService {
       status?: string;
       priority?: string;
       assignedAdminId?: string | null;
+      expectedResolutionAt?: string | null;
+      internalNotes?: string | null;
       note?: string;
     },
     ipAddress?: string
@@ -883,7 +1000,9 @@ export class SupportService {
 
     const data: Record<string, any> = {};
     let statusChanged = false;
+    let etaChanged = false;
     let nextStatus = ticket.status;
+    let nextEta: Date | null = ticket.expectedResolutionAt || null;
 
     if (updates.status !== undefined) {
       if (!SUPPORT_STATUSES.includes(updates.status as SupportStatus)) {
@@ -913,12 +1032,46 @@ export class SupportService {
       data.assignedAdminId = updates.assignedAdminId || null;
     }
 
+    if (updates.internalNotes !== undefined) {
+      data.internalNotes = updates.internalNotes
+        ? sanitizeText(updates.internalNotes, 4000)
+        : null;
+    }
+
+    if (updates.expectedResolutionAt !== undefined) {
+      if (updates.expectedResolutionAt === null || updates.expectedResolutionAt === '') {
+        if (ticket.expectedResolutionAt !== null) {
+          etaChanged = true;
+          nextEta = null;
+          data.expectedResolutionAt = null;
+        }
+      } else {
+        const parsedEta = new Date(updates.expectedResolutionAt);
+        if (Number.isNaN(parsedEta.getTime())) {
+          const err = new Error('Invalid expected resolution date.');
+          (err as any).status = 400;
+          throw err;
+        }
+        if (!ticket.expectedResolutionAt || Math.abs(parsedEta.getTime() - ticket.expectedResolutionAt.getTime()) >= 60_000) {
+          etaChanged = true;
+          nextEta = parsedEta;
+          data.expectedResolutionAt = parsedEta;
+          data.userUnreadCount = { increment: 1 };
+        }
+      }
+    }
+
     if (Object.keys(data).length === 0) {
       return this.getAdminTicketDetail(adminCtx.userId, ticket.id);
     }
 
     data.lastMessageAt = new Date();
     const cleanNote = updates.note ? sanitizeText(updates.note, 300) : undefined;
+    const tz = normalizeTimezone(ticket.timezone);
+    const previousEtaText = ticket.expectedResolutionAt
+      ? formatDateTimeInTimezone(ticket.expectedResolutionAt, tz)
+      : undefined;
+    const nextEtaText = nextEta ? formatDateTimeInTimezone(nextEta, tz) : 'To be confirmed';
 
     await prisma.$transaction(async (tx) => {
       await tx.supportTicket.update({
@@ -926,7 +1079,10 @@ export class SupportService {
         data,
       });
 
-      if (statusChanged) {
+      if (statusChanged || etaChanged) {
+        const historyNote = statusChanged
+          ? cleanNote || `Status changed to ${nextStatus.replace(/_/g, ' ')} by admin`
+          : cleanNote || `Estimated resolution target updated to ${nextEtaText}`;
         await tx.supportTicketStatusHistory.create({
           data: {
             ticketId: ticket.id,
@@ -934,7 +1090,7 @@ export class SupportService {
             changedByRole: 'admin',
             fromStatus: ticket.status,
             toStatus: nextStatus,
-            note: cleanNote || `Status changed to ${nextStatus.replace(/_/g, ' ')} by admin`,
+            note: historyNote,
           },
         });
       }
@@ -955,6 +1111,8 @@ export class SupportService {
             toStatus: nextStatus,
             priority: updates.priority || ticket.priority,
             assignedAdminId: updates.assignedAdminId !== undefined ? updates.assignedAdminId : ticket.assignedAdminId,
+            etaChanged,
+            expectedResolutionAt: nextEta ? nextEta.toISOString() : null,
           },
         },
       });
@@ -963,40 +1121,71 @@ export class SupportService {
     emitRealtimeEvent({
       eventId: `support_update_${ticket.id}_${Date.now()}`,
       type: 'support_ticket',
-      action: statusChanged ? 'status_changed' : 'ticket_updated',
+      action: statusChanged ? 'status_changed' : etaChanged ? 'eta_updated' : 'ticket_updated',
       entityType: 'support_ticket',
       entityId: ticket.id,
       userId: ticket.userId,
       title: `Ticket ${ticket.ticketCode} Updated`,
       summary: statusChanged
         ? `Status changed from ${ticket.status} to ${nextStatus}`
+        : etaChanged
+        ? `Estimated resolution updated to ${nextEtaText}`
         : `Ticket details updated`,
       data: {
         ticketId: ticket.id,
         ticketCode: ticket.ticketCode,
         status: nextStatus,
         priority: updates.priority || ticket.priority,
+        expectedResolutionAt: nextEta ? nextEta.toISOString() : null,
       },
     });
 
-    if (statusChanged) {
+    const categoryLabel = SUPPORT_CATEGORY_LABELS[ticket.category] || ticket.category.replace(/_/g, ' ');
+
+    if (statusChanged || etaChanged) {
+      const eventSuffix = etaChanged
+        ? `eta_${nextEta ? nextEta.toISOString() : 'cleared'}_${nextStatus}`
+        : `status_${nextStatus}`;
+      const isResolved = statusChanged && nextStatus === 'resolved';
+      const emailTitle = isResolved
+        ? 'Support Ticket Resolved'
+        : etaChanged && !statusChanged
+        ? 'Support Ticket Resolution Target Updated'
+        : 'Support Ticket Status Updated';
+      const emailSubject = isResolved
+        ? `[${ticket.ticketCode}] Ticket Resolved — ${ticket.subject}`
+        : etaChanged && !statusChanged
+        ? `[${ticket.ticketCode}] Estimated Resolution Updated — ${ticket.subject}`
+        : `[${ticket.ticketCode}] Status Updated to ${nextStatus.replace(/_/g, ' ').toUpperCase()}`;
+      const emailMsg = isResolved
+        ? `Your support ticket "${ticket.subject}" has been marked as resolved.${cleanNote ? ` Note: ${cleanNote}` : ''}`
+        : etaChanged && !statusChanged
+        ? `Our support team has updated the estimated resolution target for your ticket "${ticket.subject}" to ${nextEtaText}.${cleanNote ? ` Note: ${cleanNote}` : ''}`
+        : `The status of your support ticket "${ticket.subject}" has been updated from ${ticket.status.replace(/_/g, ' ')} to ${nextStatus.replace(/_/g, ' ')}.${cleanNote ? ` Note: ${cleanNote}` : ''}`;
+
       void NotificationService.notify({
         userId: ticket.user.id,
-        eventId: `support_user_status_${ticket.id}_${nextStatus}_${Date.now()}`,
+        eventId: `support_user_${eventSuffix}_${ticket.id}_${Math.floor(Date.now() / 60_000)}`,
         type: 'system',
         category: 'system',
-        title: `Ticket ${ticket.ticketCode} Status Updated`,
-        content: `Your ticket "${ticket.subject}" is now ${nextStatus.replace(/_/g, ' ')}.`,
+        critical: true,
+        title: `Ticket ${ticket.ticketCode} ${isResolved ? 'Resolved' : etaChanged && !statusChanged ? 'ETA Updated' : 'Status Updated'}`,
+        content: emailMsg,
         link: `/support?ticket=${ticket.id}`,
         email: buildSupportTicketEmail({
           recipientName: ticket.user.name,
-          subject: `[${ticket.ticketCode}] Status Updated to ${nextStatus.replace(/_/g, ' ').toUpperCase()}`,
-          title: 'Support Ticket Status Updated',
-          message: `The status of your support ticket "${ticket.subject}" has been updated from ${ticket.status.replace(/_/g, ' ')} to ${nextStatus.replace(/_/g, ' ')}.${cleanNote ? ` Note: ${cleanNote}` : ''}`,
+          subject: emailSubject,
+          title: emailTitle,
+          message: emailMsg,
           ticketCode: ticket.ticketCode,
           ticketSubject: ticket.subject,
+          categoryLabel,
+          customReason: ticket.customReason,
           status: nextStatus,
           priority: updates.priority || ticket.priority,
+          previousEtaText: etaChanged ? previousEtaText : undefined,
+          expectedResolutionText: nextEta ? nextEtaText : undefined,
+          etaDisclaimer: !isResolved && nextEta ? 'Note: This is an estimated resolution target, not a guaranteed deadline.' : undefined,
           ctaLabel: 'Open Support Ticket',
           ctaPath: `/support?ticket=${ticket.id}`,
         }),

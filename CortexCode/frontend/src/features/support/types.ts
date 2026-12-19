@@ -2,7 +2,17 @@ import { getApiUrl } from '@/lib/apiConfig';
 
 export type SupportStatus = 'open' | 'in_progress' | 'waiting_for_user' | 'resolved' | 'reopened';
 export type SupportPriority = 'low' | 'medium' | 'high' | 'urgent';
-export type SupportCategory = 'bug' | 'error' | 'feature_request' | 'account' | 'billing' | 'other';
+export type SupportCategory =
+  | 'account_login'
+  | 'technical_error'
+  | 'billing'
+  | 'ai_features'
+  | 'coding_assessment'
+  | 'bug'
+  | 'feature_request'
+  | 'other'
+  | 'error'
+  | 'account';
 
 export interface SupportAttachment {
   id: string;
@@ -50,8 +60,15 @@ export interface SupportTicketSummary {
   assignedAdminId?: string | null;
   subject: string;
   category: SupportCategory | string;
+  customReason?: string | null;
   priority: SupportPriority | string;
   status: SupportStatus | string;
+  timezone?: string | null;
+  expectedResolutionAt?: string | null;
+  internalNotes?: string | null;
+  emailDeliveryStatus?: string | null;
+  lastEmailError?: string | null;
+  lastEmailSentAt?: string | null;
   userUnreadCount: number;
   adminUnreadCount: number;
   lastMessageAt: string;
@@ -82,13 +99,37 @@ export interface SupportTicketDetail extends SupportTicketSummary {
 }
 
 export const SUPPORT_CATEGORY_LABELS: Record<string, string> = {
-  bug: 'Bug / Defect',
-  error: 'Application Error',
-  feature_request: 'Feature Request',
-  account: 'Account & Login',
-  billing: 'Billing & Subscription',
-  other: 'Other Issue',
+  account_login: 'Account / Login Issues',
+  technical_error: 'Technical Errors',
+  billing: 'Billing & Payments',
+  ai_features: 'AI Features',
+  coding_assessment: 'Coding / Assessment Issues',
+  bug: 'Bug Reports',
+  feature_request: 'Feature Requests',
+  other: 'Other',
 };
+
+export function formatSupportDateTime(iso?: string | null, preferredTz?: string | null): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  const fallbackTz =
+    typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone : 'UTC';
+  const timeZone = preferredTz || fallbackTz || 'UTC';
+  try {
+    return new Intl.DateTimeFormat('en-US', {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      timeZoneName: 'short',
+      timeZone,
+    }).format(d);
+  } catch {
+    return d.toLocaleString();
+  }
+}
 
 export const SUPPORT_STATUS_META: Record<
   string,

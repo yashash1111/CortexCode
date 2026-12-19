@@ -1375,11 +1375,18 @@ model SupportTicket {
   ticketCode       String    @unique
   userId           String
   assignedAdminId  String?
-  subject          String
-  category         String    @default("bug") // bug, error, feature_request, account, billing, other
-  priority         String    @default("medium") // low, medium, high, urgent
-  status           String    @default("open") // open, in_progress, waiting_for_user, resolved, reopened
-  userUnreadCount  Int       @default(0)
+  subject              String
+  category             String    @default("bug") // account_login, technical_error, billing, ai_features, coding_assessment, bug, feature_request, other
+  customReason         String?
+  priority             String    @default("medium") // low, medium, high, urgent
+  status               String    @default("open") // open, in_progress, waiting_for_user, resolved, reopened
+  timezone             String?
+  expectedResolutionAt DateTime?
+  internalNotes        String?   @db.Text
+  emailDeliveryStatus  String    @default("pending") // pending, sent, failed
+  lastEmailError       String?
+  lastEmailSentAt      DateTime?
+  userUnreadCount      Int       @default(0)
   adminUnreadCount Int       @default(1)
   lastMessageAt    DateTime  @default(now())
   resolvedAt       DateTime?

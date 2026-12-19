@@ -26,6 +26,7 @@ import {
   SUPPORT_PRIORITY_META,
   SUPPORT_STATUS_META,
   formatFileSize,
+  formatSupportDateTime,
   resolveSupportAssetUrl,
   type SupportAttachment,
   type SupportTicketDetail,
@@ -96,6 +97,8 @@ export function SupportAdminSection({
   const [sendingReply, setSendingReply] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [updatingMeta, setUpdatingMeta] = useState(false);
+  const [etaInput, setEtaInput] = useState('');
+  const [internalNotesInput, setInternalNotesInput] = useState('');
 
   const [viewerState, setViewerState] = useState<{ attachments: SupportAttachment[]; index: number } | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
@@ -105,7 +108,22 @@ export function SupportAdminSection({
     try {
       const res = await apiClient.get(`/api/support/admin/tickets/${ticketId}`);
       if (res.data?.success) {
-        setDetail(res.data.data);
+        const d: SupportTicketDetail = res.data.data;
+        setDetail(d);
+        setInternalNotesInput(d.internalNotes || '');
+        if (d.expectedResolutionAt) {
+          const dt = new Date(d.expectedResolutionAt);
+          if (!Number.isNaN(dt.getTime())) {
+            const pad = (n: number) => String(n).padStart(2, '0');
+            setEtaInput(
+              `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:${pad(dt.getMinutes())}`
+            );
+          } else {
+            setEtaInput('');
+          }
+        } else {
+          setEtaInput('');
+        }
       }
     } catch (err: any) {
       toast.showError('Failed to Load Ticket', err?.response?.data?.error?.message || 'Could not load ticket details.');
@@ -170,6 +188,8 @@ export function SupportAdminSection({
     status?: string;
     priority?: string;
     assignedAdminId?: string | null;
+    expectedResolutionAt?: string | null;
+    internalNotes?: string | null;
   }) => {
     if (!detail || updatingMeta) return;
     setUpdatingMeta(true);
@@ -242,9 +262,31 @@ export function SupportAdminSection({
                   </span>
                 </div>
                 <h2 className="text-sm font-bold text-[var(--text-primary)]">{detail.subject}</h2>
-                <div className="text-[11px] text-[var(--text-muted)]">
-                  {SUPPORT_CATEGORY_LABELS[detail.category] || detail.category} · Opened{' '}
-                  {new Date(detail.createdAt).toLocaleString()}
+                <div className="text-[11px] text-[var(--text-muted)] space-y-0.5">
+                  <div>
+                    {SUPPORT_CATEGORY_LABELS[detail.category] || detail.category}
+                    {detail.customReason ? ` — ${detail.customReason}` : ''} · Opened{' '}
+                    {formatSupportDateTime(detail.createdAt, detail.timezone)}
+                    {detail.timezone ? ` (${detail.timezone})` : ''}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3">
+                    {detail.expectedResolutionAt && (
+                      <span>
+                        Est. resolution:{' '}
+                        <strong className="text-[var(--text-primary)]">
+                          {formatSupportDateTime(detail.expectedResolutionAt, detail.timezone)}
+                        </strong>
+                      </span>
+                    )}
+                    {detail.emailDeliveryStatus && (
+                      <span>
+                        Email:{' '}
+                        <strong className={detail.emailDeliveryStatus === 'sent' ? 'text-emerald-500' : detail.emailDeliveryStatus === 'failed' ? 'text-rose-500' : ''}>
+                          {detail.emailDeliveryStatus.toUpperCase()}
+                        </strong>
+                      </span>
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -442,6 +484,52 @@ export function SupportAdminSection({
                       </option>
                     ))}
                   </select>
+                </div>
+
+                <div className="space-y-1.5 pt-2 border-t border-[var(--border-default)]">
+                  <label className="text-[11px] text-[var(--text-muted)] font-medium">
+                    Estimated Resolution Target (notifies user by email)
+                  </label>
+                  <input
+                    type="datetime-local"
+                    disabled={updatingMeta}
+                    value={etaInput}
+                    onChange={(e) => setEtaInput(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] text-xs text-[var(--text-primary)]"
+                  />
+                  <button
+                    type="button"
+                    disabled={updatingMeta || !etaInput}
+                    onClick={() => {
+                      const iso = new Date(etaInput).toISOString();
+                      void handleMetaUpdate({ expectedResolutionAt: iso });
+                    }}
+                    className="w-full py-1.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                  >
+                    Update Resolution ETA
+                  </button>
+                </div>
+
+                <div className="space-y-1.5 pt-2 border-t border-[var(--border-default)]">
+                  <label className="text-[11px] text-[var(--text-muted)] font-medium">
+                    Internal Notes (Admin Only)
+                  </label>
+                  <textarea
+                    rows={3}
+                    disabled={updatingMeta}
+                    value={internalNotesInput}
+                    onChange={(e) => setInternalNotesInput(e.target.value)}
+                    placeholder="Add internal investigation notes..."
+                    className="w-full px-3 py-2 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] text-xs text-[var(--text-primary)] resize-y"
+                  />
+                  <button
+                    type="button"
+                    disabled={updatingMeta}
+                    onClick={() => void handleMetaUpdate({ internalNotes: internalNotesInput })}
+                    className="w-full py-1.5 rounded-xl bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-xs font-semibold disabled:opacity-50 cursor-pointer"
+                  >
+                    Save Internal Notes
+                  </button>
                 </div>
               </div>
 

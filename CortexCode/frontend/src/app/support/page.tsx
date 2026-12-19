@@ -34,6 +34,7 @@ import {
   SUPPORT_PRIORITY_META,
   SUPPORT_STATUS_META,
   formatFileSize,
+  formatSupportDateTime,
   resolveSupportAssetUrl,
   type SupportAttachment,
   type SupportTicketDetail,
@@ -62,7 +63,8 @@ function UserSupportCenterInner() {
   // New Ticket modal state
   const [showNewModal, setShowNewModal] = useState(false);
   const [newSubject, setNewSubject] = useState('');
-  const [newCategory, setNewCategory] = useState('bug');
+  const [newCategory, setNewCategory] = useState('account_login');
+  const [newCustomReason, setNewCustomReason] = useState('');
   const [newPriority, setNewPriority] = useState('medium');
   const [newMessage, setNewMessage] = useState('');
   const [newFiles, setNewFiles] = useState<File[]>([]);
@@ -166,6 +168,12 @@ function UserSupportCenterInner() {
       const form = new FormData();
       form.append('subject', newSubject.trim());
       form.append('category', newCategory);
+      if (newCustomReason.trim()) {
+        form.append('customReason', newCustomReason.trim());
+      }
+      const browserTz =
+        typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone : 'UTC';
+      form.append('timezone', browserTz || 'UTC');
       form.append('priority', newPriority);
       form.append('message', newMessage.trim());
       for (const f of newFiles) {
@@ -179,10 +187,14 @@ function UserSupportCenterInner() {
       });
       if (res.data?.success && res.data?.data) {
         const created: SupportTicketDetail = res.data.data;
-        toast.showSuccess('Ticket Submitted', `Ticket ${created.ticketCode} created and sent to CortexCode Support.`);
+        toast.showSuccess(
+          'Ticket Submitted',
+          `Ticket ${created.ticketCode} created. Confirmation email sent with estimated 3-day resolution target.`
+        );
         setShowNewModal(false);
         setNewSubject('');
-        setNewCategory('bug');
+        setNewCategory('account_login');
+        setNewCustomReason('');
         setNewPriority('medium');
         setNewMessage('');
         setNewFiles([]);
@@ -409,17 +421,25 @@ function UserSupportCenterInner() {
                     </div>
                     <div className="text-xs font-semibold text-[var(--text-primary)] line-clamp-1">{t.subject}</div>
                     <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
-                      <span className="flex items-center gap-1.5">
+                      <span className="flex items-center gap-1.5 truncate">
                         <span className={`px-1.5 py-0.5 rounded border text-[10px] font-medium ${prioMeta.badgeClass}`}>
                           {prioMeta.label}
                         </span>
-                        <span>{SUPPORT_CATEGORY_LABELS[t.category] || t.category}</span>
+                        <span className="truncate">
+                          {SUPPORT_CATEGORY_LABELS[t.category] || t.category}
+                          {t.customReason ? ` — ${t.customReason}` : ''}
+                        </span>
                       </span>
-                      <span className="flex items-center gap-1">
+                      <span className="flex items-center gap-1 shrink-0">
                         <Clock className="w-3 h-3" />
                         {new Date(t.lastMessageAt).toLocaleDateString()}
                       </span>
                     </div>
+                    {t.expectedResolutionAt && t.status !== 'resolved' && (
+                      <div className="text-[10px] text-[var(--text-muted)] truncate">
+                        Est. resolution: {formatSupportDateTime(t.expectedResolutionAt, t.timezone)}
+                      </div>
+                    )}
                   </button>
                 );
               })
@@ -484,9 +504,24 @@ function UserSupportCenterInner() {
                     </span>
                   </div>
                   <h2 className="text-sm font-bold text-[var(--text-primary)]">{detail.subject}</h2>
-                  <div className="text-[11px] text-[var(--text-muted)]">
-                    {SUPPORT_CATEGORY_LABELS[detail.category] || detail.category} · Created{' '}
-                    {new Date(detail.createdAt).toLocaleString()}
+                  <div className="text-[11px] text-[var(--text-muted)] space-y-0.5">
+                    <div>
+                      {SUPPORT_CATEGORY_LABELS[detail.category] || detail.category}
+                      {detail.customReason ? ` — ${detail.customReason}` : ''} · Submitted{' '}
+                      {formatSupportDateTime(detail.createdAt, detail.timezone)}
+                    </div>
+                    {detail.expectedResolutionAt && (
+                      <div className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
+                        <Clock className="w-3 h-3 text-[#2563EB] shrink-0" />
+                        <span>
+                          Est. resolution target:{' '}
+                          <strong className="text-[var(--text-primary)]">
+                            {formatSupportDateTime(detail.expectedResolutionAt, detail.timezone)}
+                          </strong>{' '}
+                          <span className="text-[var(--text-muted)]">(estimated target, not a guaranteed deadline)</span>
+                        </span>
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -695,6 +730,24 @@ function UserSupportCenterInner() {
                   </select>
                 </div>
               </div>
+
+              {newCategory === 'other' && (
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-[var(--text-secondary)]">
+                    Custom Support Reason *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    minLength={3}
+                    maxLength={180}
+                    value={newCustomReason}
+                    onChange={(e) => setNewCustomReason(e.target.value)}
+                    placeholder="Specify your support reason..."
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[#2563EB]"
+                  />
+                </div>
+              )}
 
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-[var(--text-secondary)]">Description *</label>

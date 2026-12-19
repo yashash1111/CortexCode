@@ -37,6 +37,8 @@ export class SupportController {
         {
           subject: String(req.body?.subject || ''),
           category: req.body?.category ? String(req.body.category) : undefined,
+          customReason: req.body?.customReason ? String(req.body.customReason) : undefined,
+          timezone: req.body?.timezone ? String(req.body.timezone) : undefined,
           priority: req.body?.priority ? String(req.body.priority) : undefined,
           message: String(req.body?.message || ''),
         },
@@ -255,6 +257,18 @@ export class SupportController {
             req.body?.assignedAdminId !== undefined
               ? req.body.assignedAdminId
                 ? String(req.body.assignedAdminId)
+                : null
+              : undefined,
+          expectedResolutionAt:
+            req.body?.expectedResolutionAt !== undefined
+              ? req.body.expectedResolutionAt
+                ? String(req.body.expectedResolutionAt)
+                : null
+              : undefined,
+          internalNotes:
+            req.body?.internalNotes !== undefined
+              ? req.body.internalNotes !== null
+                ? String(req.body.internalNotes)
                 : null
               : undefined,
           note: req.body?.note ? String(req.body.note) : undefined,

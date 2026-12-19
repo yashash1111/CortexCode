@@ -200,6 +200,13 @@ export function buildSupportTicketEmail(params: {
   ticketSubject: string;
   status: string;
   priority?: string;
+  categoryLabel?: string;
+  customReason?: string | null;
+  issueDescription?: string;
+  submittedAtText?: string;
+  expectedResolutionText?: string;
+  previousEtaText?: string;
+  etaDisclaimer?: string;
   ctaLabel: string;
   ctaPath: string;
 }) {
@@ -207,16 +214,38 @@ export function buildSupportTicketEmail(params: {
   const details: Array<{ label: string; value: string }> = [
     { label: 'Ticket ID', value: params.ticketCode },
     { label: 'Subject', value: params.ticketSubject },
-    { label: 'Status', value: params.status.replace(/_/g, ' ').toUpperCase() },
   ];
+  if (params.categoryLabel) {
+    details.push({
+      label: 'Category',
+      value: params.customReason ? `${params.categoryLabel} — ${params.customReason}` : params.categoryLabel,
+    });
+  }
+  details.push({ label: 'Status', value: params.status.replace(/_/g, ' ').toUpperCase() });
   if (params.priority) {
     details.push({ label: 'Priority', value: params.priority.toUpperCase() });
+  }
+  if (params.submittedAtText) {
+    details.push({ label: 'Submitted', value: params.submittedAtText });
+  }
+  if (params.previousEtaText) {
+    details.push({ label: 'Previous Target', value: params.previousEtaText });
+  }
+  if (params.expectedResolutionText) {
+    details.push({ label: 'Estimated Resolution', value: params.expectedResolutionText });
+  }
+  const paragraphs = [params.message];
+  if (params.issueDescription) {
+    paragraphs.push(`Submitted Issue Details:\n"${params.issueDescription.slice(0, 600)}${params.issueDescription.length > 600 ? '...' : ''}"`);
+  }
+  if (params.etaDisclaimer) {
+    paragraphs.push(params.etaDisclaimer);
   }
   return renderBrandedEmail({
     subject: params.subject,
     title: params.title,
     greeting: `Hi ${params.recipientName || 'there'},`,
-    paragraphs: [params.message],
+    paragraphs,
     details,
     ctaLabel: params.ctaLabel,
     ctaUrl: `${clientUrl}${params.ctaPath}`,
