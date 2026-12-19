@@ -7,7 +7,7 @@ const Redis = require('ioredis');
 
 const prisma = new PrismaClient();
 const { EntitlementService } = require('../dist/modules/billing/entitlement.service');
-const { isMainSuperAdminEmail } = require('../dist/modules/admin/utils/adminHierarchy');
+const { isMainSuperAdminEmail } = require('../dist/modules/admin/services/adminHierarchy');
 
 test('PostgreSQL concurrent subscription activation is strictly idempotent for the same paymentId', async () => {
   const uid = crypto.randomUUID();
@@ -26,13 +26,15 @@ test('PostgreSQL concurrent subscription activation is strictly idempotent for t
     });
     userId = user.id;
 
-    const plan = await prisma.plan.create({
+    const plan = await prisma.subscriptionPlan.create({
       data: {
         code: `test_plan_${uid.slice(0, 8)}`,
         name: 'Test Pro Monthly',
+        description: 'Test Pro Monthly Plan',
         priceInrPaise: 49900,
         currency: 'INR',
         billingPeriodDays: 30,
+        features: {},
       },
     });
     planId = plan.id;
@@ -46,7 +48,6 @@ test('PostgreSQL concurrent subscription activation is strictly idempotent for t
         amount: 49900,
         currency: 'INR',
         status: 'captured',
-        mode: 'test',
       },
     });
 
@@ -73,16 +74,17 @@ test('PostgreSQL concurrent subscription activation is strictly idempotent for t
     assert.equal(subs[0].lastPaymentId, payment.id);
 
     // Ensure period was extended by ~30 days, NOT 150 days
-    const daysRemaining = (subs[0].currentPeriodEnd.getTime() - Date.now()) / (1000 * 60 * 60 * 24);
+    const daysRemaining = (subs[0].expiresAt.getTime() - Date.now()) / (1000 * 60 * 60 * 24);
     assert.ok(daysRemaining > 28 && daysRemaining < 32, `Expected ~30 days remaining, got ${daysRemaining}`);
   } finally {
     if (userId) {
+      await prisma.userEntitlement.deleteMany({ where: { userId } }).catch(() => {});
       await prisma.subscription.deleteMany({ where: { userId } }).catch(() => {});
       await prisma.payment.deleteMany({ where: { userId } }).catch(() => {});
       await prisma.user.deleteMany({ where: { id: userId } }).catch(() => {});
     }
     if (planId) {
-      await prisma.plan.deleteMany({ where: { id: planId } }).catch(() => {});
+      await prisma.subscriptionPlan.deleteMany({ where: { id: planId } }).catch(() => {});
     }
   }
 });
@@ -92,12 +94,11 @@ test('PostgreSQL webhook event claiming prevents duplicate processing under conc
   try {
     const attempts = await Promise.allSettled(
       Array.from({ length: 5 }).map(() =>
-        prisma.webhookEvent.create({
+        prisma.paymentWebhookEvent.create({
           data: {
-            provider: 'razorpay',
             eventId,
             eventType: 'payment.captured',
-            status: 'processing',
+            payload: { test: true },
           },
         })
       )
@@ -108,7 +109,7 @@ test('PostgreSQL webhook event claiming prevents duplicate processing under conc
     assert.equal(wins.length, 1, 'Exactly one concurrent worker may claim the webhook event');
     assert.equal(conflicts.length, 4, 'All other 4 concurrent workers must hit P2002');
   } finally {
-    await prisma.webhookEvent.deleteMany({ where: { eventId } }).catch(() => {});
+    await prisma.paymentWebhookEvent.deleteMany({ where: { eventId } }).catch(() => {});
   }
 });
 
