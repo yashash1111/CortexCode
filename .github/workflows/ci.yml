@@ -97,12 +97,16 @@ jobs:
       - name: Run isolated pg_dump and pg_restore disaster recovery drill
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client
-          pg_dump "$DATABASE_URL" --format=custom --file=/tmp/cortexcode_ci.dump
-          PGPASSWORD=ci_password_only psql -h localhost -U postgres -d postgres -c "CREATE DATABASE cortexcode_restore_verify;"
-          pg_restore --no-owner --no-acl -d "postgresql://postgres:ci_password_only@localhost:5432/cortexcode_restore_verify" /tmp/cortexcode_ci.dump
-          RESTORE_TABLES=$(PGPASSWORD=ci_password_only psql -h localhost -U postgres -d cortexcode_restore_verify -tAc "SELECT count(*) FROM information_schema.tables WHERE table_schema='public';")
-          echo "Restored public tables: $RESTORE_TABLES"
+          PGPASSWORD=ci_password_only pg_dump -h 127.0.0.1 -U postgres -d cortexcode_ci --format=custom --file=/tmp/cortexcode_ci.dump
+          PGPASSWORD=ci_password_only psql -h 127.0.0.1 -U postgres -d postgres -c "DROP DATABASE IF EXISTS cortexcode_restore_verify;"
+          PGPASSWORD=ci_password_only psql -h 127.0.0.1 -U postgres -d postgres -c "CREATE DATABASE cortexcode_restore_verify;"
+          PGPASSWORD=ci_password_only pg_restore --no-owner --no-acl -h 127.0.0.1 -U postgres -d cortexcode_restore_verify /tmp/cortexcode_ci.dump
+          RESTORE_TABLES=$(PGPASSWORD=ci_password_only psql -h 127.0.0.1 -U postgres -d cortexcode_restore_verify -tAc "SELECT count(*) FROM information_schema.tables WHERE table_schema='public';")
+          RESTORE_MIGRATIONS=$(PGPASSWORD=ci_password_only psql -h 127.0.0.1 -U postgres -d cortexcode_restore_verify -tAc "SELECT count(*) FROM \"_prisma_migrations\";")
+          echo "Restored public tables: $RESTORE_TABLES | Restored migrations: $RESTORE_MIGRATIONS"
           test "$RESTORE_TABLES" -ge 10
+          test "$RESTORE_MIGRATIONS" -ge 10
+          PGPASSWORD=ci_password_only psql -h 127.0.0.1 -U postgres -d postgres -c "DROP DATABASE IF EXISTS cortexcode_restore_verify;"
           rm -f /tmp/cortexcode_ci.dump
       - uses: actions/upload-artifact@v4
         if: failure()
