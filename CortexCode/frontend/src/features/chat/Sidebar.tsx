@@ -237,42 +237,43 @@ export default function Sidebar({
                 {!isCollapsed && <span>Home</span>}
               </Link>
 
-              {onSelectWorkspaceTab && (
-                <>
-                  {[
-                    { id: 'chat' as WorkspaceTab, label: 'AI Chat', icon: MessageSquare },
-                    { id: 'goals' as WorkspaceTab, label: 'Goal Roadmap', icon: Target },
-                    { id: 'agents' as WorkspaceTab, label: 'Multi-Agent', icon: Bot },
-                    { id: 'security' as WorkspaceTab, label: 'Security', icon: ShieldCheck },
-                    { id: 'mock-interview' as WorkspaceTab, label: 'AI Mock Interview', icon: Briefcase },
-                    { id: 'resume-analyzer' as WorkspaceTab, label: 'AI Resume Analyzer', icon: FileText },
-                  ].map((item) => {
-                    const Icon = item.icon;
-                    const active = activeWorkspaceTab === item.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => {
-                          onSelectWorkspaceTab(item.id);
-                          if (isMobileOpen) onMobileClose();
-                        }}
-                        title={item.label}
-                        className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs transition-all cursor-pointer ${
-                          isCollapsed ? 'justify-center' : ''
-                        } ${
-                          active
-                            ? 'bg-gradient-to-r from-violet-600/25 to-indigo-600/15 border border-[var(--accent-border)] text-[var(--text-primary)] font-semibold shadow-sm'
-                            : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--sidebar-item-hover)] border border-transparent'
-                        }`}
-                      >
-                        <Icon size={15} className={active ? 'text-[var(--accent-primary)] shrink-0' : 'text-[var(--text-muted)] shrink-0'} />
-                        {!isCollapsed && <span className="truncate">{item.label}</span>}
-                      </button>
-                    );
-                  })}
-                </>
-              )}
+              {[
+                { id: 'chat' as WorkspaceTab, href: '/workspace', label: 'AI Chat', icon: MessageSquare },
+                { id: 'goals' as WorkspaceTab, href: '/goals', label: 'Goal Roadmap', icon: Target },
+                { id: 'agents' as WorkspaceTab, href: '/multi-agent', label: 'Multi-Agent', icon: Bot },
+                { id: 'security' as WorkspaceTab, href: '/security', label: 'Security', icon: ShieldCheck },
+                { id: 'mock-interview' as WorkspaceTab, href: '/mock-interview', label: 'AI Mock Interview', icon: Briefcase },
+                { id: 'resume-analyzer' as WorkspaceTab, href: '/resume-analyzer', label: 'AI Resume Analyzer', icon: FileText },
+              ].map((item) => {
+                const Icon = item.icon;
+                const active =
+                  item.href === '/workspace'
+                    ? pathname === '/workspace' && activeWorkspaceTab === 'chat'
+                    : Boolean(pathname?.startsWith(item.href));
+                return (
+                  <Link
+                    key={item.id}
+                    href={item.href}
+                    onClick={() => {
+                      if (item.id === 'chat' && onSelectWorkspaceTab) {
+                        onSelectWorkspaceTab('chat');
+                      }
+                      if (isMobileOpen) onMobileClose();
+                    }}
+                    title={item.label}
+                    className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs transition-all cursor-pointer ${
+                      isCollapsed ? 'justify-center' : ''
+                    } ${
+                      active
+                        ? 'bg-gradient-to-r from-violet-600/25 to-indigo-600/15 border border-[var(--accent-border)] text-[var(--text-primary)] font-semibold shadow-sm'
+                        : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--sidebar-item-hover)] border border-transparent'
+                    }`}
+                  >
+                    <Icon size={15} className={active ? 'text-[var(--accent-primary)] shrink-0' : 'text-[var(--text-muted)] shrink-0'} />
+                    {!isCollapsed && <span className="truncate">{item.label}</span>}
+                  </Link>
+                );
+              })}
             </div>
 
             {/* Account & Settings Section */}

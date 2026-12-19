@@ -39,6 +39,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiClient } from '@/lib/apiClient';
+import { IndiaLocationSelector } from '@/components/IndiaLocationSelector';
 import { useToast } from '@/providers/ToastProvider';
 import { UserAvatar, resolveAvatarUrl } from '@/components/UserAvatar';
 import { ActivityHeatmap } from './ActivityHeatmap';
@@ -935,7 +936,7 @@ export function ProfilePageContent() {
                   <FieldInput label="Full Name" value={name} onChange={setName} required />
                   <FieldInput label="Username" value={username} onChange={setUsername} placeholder="e.g. yashash_dev" />
                   <FieldInput label="Phone" value={phone} onChange={setPhone} placeholder="+1 555 000 0000" />
-                  <FieldInput label="Location" value={location} onChange={setLocation} placeholder="Bengaluru, India" />
+                  <IndiaLocationSelector value={location} onChange={(val) => setLocation(val)} />
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">Bio</label>

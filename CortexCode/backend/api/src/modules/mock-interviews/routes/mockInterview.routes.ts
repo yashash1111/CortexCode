@@ -10,6 +10,8 @@ router.post('/sessions', MockInterviewController.createSession);
 router.get('/sessions', MockInterviewController.listSessions);
 router.get('/sessions/:id', MockInterviewController.getSession);
 router.post('/sessions/:id/start', MockInterviewController.startSession);
+router.post('/sessions/:id/pause', MockInterviewController.pauseSession);
+router.post('/sessions/:id/restart', MockInterviewController.restartSession);
 router.post('/sessions/:id/resume', MockInterviewController.resumeSession);
 router.post('/sessions/:id/answer', MockInterviewController.submitAnswer);
 router.post('/sessions/:id/answer/stream', MockInterviewController.streamAnswer);

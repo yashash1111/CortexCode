@@ -16,6 +16,14 @@ function writeSseEvent(res: Response, event: string, data: unknown) {
   res.write(`data: ${JSON.stringify(data)}\n\n`);
 }
 
+function sendMockError(res: Response, err: any, fallback: string) {
+  const status = typeof err?.status === 'number' ? err.status : 500;
+  return res.status(status).json({
+    success: false,
+    error: { message: redactSecrets(err?.message || fallback) },
+  });
+}
+
 export class MockInterviewController {
   static async createSession(req: Request, res: Response) {
     try {
@@ -97,6 +105,24 @@ export class MockInterviewController {
     }
   }
 
+  static async pauseSession(req: Request, res: Response) {
+    try {
+      const session = await MockInterviewService.pauseSession(req.user!.userId, req.params.id);
+      return res.json({ success: true, data: session });
+    } catch (err: any) {
+      return sendMockError(res, err, 'Failed to pause interview session');
+    }
+  }
+
+  static async restartSession(req: Request, res: Response) {
+    try {
+      const session = await MockInterviewService.restartSession(req.user!.userId, req.params.id);
+      return res.json({ success: true, data: session });
+    } catch (err: any) {
+      return sendMockError(res, err, 'Failed to restart interview session');
+    }
+  }
+
   static async resumeSession(req: Request, res: Response) {
     try {
       const userId = req.user!.userId;
@@ -169,6 +195,8 @@ export class MockInterviewController {
           : 'Interviewer is formulating next question...',
       });
 
+      const evalPromise = prep.runBackgroundEvaluation();
+
       const gen = MockInterviewAIService.streamNextTurn({
         ctx: prep.ctx,
         history: prep.history,
@@ -220,22 +248,26 @@ export class MockInterviewController {
         ? prep.session.questionsAsked
         : prep.session.questionsAsked + 1;
 
-      const committed = await MockInterviewService.commitInterviewerTurn({
-        sessionId: prep.session.id,
-        content: fullText,
-        questionNumber: nextQNum,
-        topic: prep.session.currentTopic,
-        provider: meta.provider,
-        model: meta.model,
-        incrementQuestionCount: !prep.isClarification && !prep.isFinalQuestionReached,
-        markCompleted: prep.isFinalQuestionReached,
-      });
+      const [committed, evaluation] = await Promise.all([
+        MockInterviewService.commitInterviewerTurn({
+          sessionId: prep.session.id,
+          content: fullText,
+          questionNumber: nextQNum,
+          topic: prep.session.currentTopic,
+          provider: meta.provider,
+          model: meta.model,
+          incrementQuestionCount: !prep.isClarification && !prep.isFinalQuestionReached,
+          markCompleted: prep.isFinalQuestionReached,
+        }),
+        Promise.race([evalPromise, new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500))]),
+      ]);
 
       writeSseEvent(res, 'message_complete', {
         requestId,
         session: committed.session,
         message: committed.message,
         candidateMessage: prep.candidateMsg,
+        evaluation,
         codeExecutionSummary: prep.codeExecutionSummary,
       });
       res.end();

@@ -78,14 +78,18 @@ function WorkspaceContent() {
   useEffect(() => {
     if (typeof window !== 'undefined') {
       const tab = new URLSearchParams(window.location.search).get('tab') as WorkspaceTab | null;
-      if (
-        tab &&
-        ['chat', 'goals', 'agents', 'security', 'mock-interview', 'resume-analyzer'].includes(tab)
-      ) {
-        setActiveWorkspaceTab(tab);
+      const routeMap: Record<string, string> = {
+        goals: '/goals',
+        agents: '/multi-agent',
+        security: '/security',
+        'mock-interview': '/mock-interview',
+        'resume-analyzer': '/resume-analyzer',
+      };
+      if (tab && routeMap[tab]) {
+        router.replace(routeMap[tab]);
       }
     }
-  }, []);
+  }, [router]);
   const [showCmdPalette, setShowCmdPalette] = useState(false);
 
   // Mode State

@@ -8,6 +8,7 @@ import { revokeUserSessions } from '../../users/services/securityService';
 import { ActivityService } from './activity.service';
 import { EntitlementService } from '../../billing/entitlement.service';
 import { emitRealtimeEvent } from '../../realtime/socket.service';
+import { validateIndianLocation } from '../data/indiaLocations';
 
 async function recordProfileActivity(params: {
   userId: string;
@@ -83,6 +84,8 @@ export const updateProfileSchema = z.object({
   bio: z.string().trim().max(500, 'Bio must be under 500 characters').optional().nullable(),
   phone: z.string().trim().max(30, 'Phone number must be under 30 characters').optional().nullable(),
   location: z.string().trim().max(100, 'Location must be under 100 characters').optional().nullable(),
+  state: z.string().trim().max(80).optional().nullable(),
+  city: z.string().trim().max(80).optional().nullable(),
   yearsOfExperience: z.string().trim().max(40).optional().nullable(),
   websiteUrl: optionalUrlSchema,
   portfolioUrl: optionalUrlSchema,
@@ -438,6 +441,17 @@ export class ProfileService {
       }
     }
 
+    let resolvedLocation = sanitizeNullableString(data.location);
+    if (data.state && data.city) {
+      const checked = validateIndianLocation(data.state, data.city);
+      if (!checked.valid) {
+        const err = new Error(checked.message);
+        (err as any).status = 400;
+        throw err;
+      }
+      resolvedLocation = checked.formatted;
+    }
+
     const updated = await prisma.user.update({
       where: { id: userId },
       data: {
@@ -446,7 +460,7 @@ export class ProfileService {
         developerRole: sanitizeNullableString(data.developerRole),
         bio: sanitizeNullableString(data.bio),
         phone: sanitizeNullableString(data.phone),
-        location: sanitizeNullableString(data.location),
+        location: resolvedLocation,
         yearsOfExperience: sanitizeNullableString(data.yearsOfExperience),
         websiteUrl: sanitizeNullableString(data.websiteUrl),
         portfolioUrl: sanitizeNullableString(data.portfolioUrl),

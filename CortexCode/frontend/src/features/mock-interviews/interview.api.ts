@@ -57,6 +57,24 @@ export async function startInterviewSession(id: string): Promise<MockInterviewSe
   }
 }
 
+export async function pauseInterviewSession(id: string): Promise<MockInterviewSession> {
+  try {
+    const res = await apiClient.post(`/api/mock-interviews/sessions/${id}/pause`);
+    return res.data?.data;
+  } catch (err) {
+    throw extractErr(err, 'Failed to pause interview session.');
+  }
+}
+
+export async function restartInterviewSession(id: string): Promise<MockInterviewSession> {
+  try {
+    const res = await apiClient.post(`/api/mock-interviews/sessions/${id}/restart`, {}, { timeout: 60000 });
+    return res.data?.data;
+  } catch (err) {
+    throw extractErr(err, 'Failed to restart interview session.');
+  }
+}
+
 export async function resumeInterviewSession(id: string): Promise<MockInterviewSession> {
   try {
     const res = await apiClient.post(`/api/mock-interviews/sessions/${id}/resume`);

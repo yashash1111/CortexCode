@@ -91,6 +91,13 @@ export interface ResumeJobMatchItem {
   sourceName: string;
   postedAt: string | null;
   verifiedAt: string;
+  isOfficialCareerPortal?: boolean;
+  availabilityStatus?: 'live_verified' | 'official_portal_unverified';
+  countryPriority?: 'india' | 'global_remote' | 'international';
+  workMode?: 'onsite' | 'hybrid' | 'remote';
+  experienceTrack?: 'fresher' | 'internship' | 'experienced';
+  state?: string | null;
+  city?: string | null;
 }
 
 export interface ResumeAnalysisRecord {

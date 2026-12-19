@@ -1,5 +1,6 @@
 import axios from 'axios';
 import type { LiveJobOpportunity, ResumeParsedProfile } from '../types/resume.types';
+import { INDIA_EMPLOYER_PORTALS } from '../data/indiaCompanies';
 
 interface RawExternalJob {
   title: string;
@@ -207,6 +208,27 @@ export function scoreJobAgainstResume(
         ? 'Job title aligns with your target role; review missing domain keywords before applying.'
         : 'Partial transferable alignment based on software engineering fundamentals.';
 
+  const isIndiaLocation =
+    /\b(india|bengaluru|bangalore|mumbai|pune|hyderabad|chennai|delhi|noida|gurugram|gurgaon|kolkata|kochi|jaipur|ahmedabad|mysuru)\b/i.test(
+      `${job.location || ''} ${job.description}`
+    );
+  const countryPriority: 'india' | 'global_remote' | 'international' = isIndiaLocation
+    ? 'india'
+    : job.remote
+      ? 'global_remote'
+      : 'international';
+  const expText = `${job.title} ${job.employmentType || ''}`.toLowerCase();
+  const experienceTrack: 'fresher' | 'internship' | 'experienced' = expText.includes('intern')
+    ? 'internship'
+    : expText.includes('junior') || expText.includes('fresher') || expText.includes('entry')
+      ? 'fresher'
+      : 'experienced';
+  const workMode: 'onsite' | 'hybrid' | 'remote' = job.remote
+    ? 'remote'
+    : /hybrid/i.test(job.description)
+      ? 'hybrid'
+      : 'onsite';
+
   return {
     title: job.title,
     company: job.company,
@@ -226,12 +248,93 @@ export function scoreJobAgainstResume(
     sourceName: job.sourceName,
     postedAt: job.postedAt,
     verifiedAt: job.verifiedAt,
+    isOfficialCareerPortal: false,
+    availabilityStatus: 'live_verified',
+    countryPriority,
+    workMode,
+    experienceTrack,
+    state: null,
+    city: null,
   };
+}
+
+function buildIndiaPortalMatches(profile: ResumeParsedProfile): LiveJobOpportunity[] {
+  const verifiedAt = new Date().toISOString();
+  const candidateSkills = [
+    ...(profile.skills || []),
+    ...(profile.toolsAndFrameworks || []),
+  ].map((s) => s.trim());
+
+  const desiredTrack: 'fresher' | 'internship' | 'experienced' =
+    profile.experienceLevel === 'internship'
+      ? 'internship'
+      : profile.experienceLevel === 'entry_level'
+        ? 'fresher'
+        : 'experienced';
+
+  const matches: LiveJobOpportunity[] = [];
+
+  for (const portal of INDIA_EMPLOYER_PORTALS) {
+    const portalSkillsLower = portal.skills.map((s) => s.toLowerCase());
+    const matchedSkills = candidateSkills.filter((skill) =>
+      portalSkillsLower.some((ps) => ps === skill.toLowerCase() || ps.includes(skill.toLowerCase()))
+    );
+    const missingSkills = portal.skills
+      .filter((ps) => !candidateSkills.some((cs) => cs.toLowerCase() === ps.toLowerCase()))
+      .slice(0, 5);
+
+    const bestRole =
+      portal.roles.find((r) =>
+        (profile.targetRoles || []).some((tr) =>
+          tr.toLowerCase().split(/\s+/).some((w) => w.length > 2 && r.toLowerCase().includes(w))
+        )
+      ) || portal.roles[0];
+
+    const skillRatio = candidateSkills.length > 0 ? matchedSkills.length / Math.min(candidateSkills.length, 7) : 0.3;
+    const matchPercentage = Math.max(42, Math.min(96, 46 + Math.round(skillRatio * 46)));
+
+    const hubCities = portal.hubs.map((h) => h.city).slice(0, 4).join(', ');
+    const experienceTrack = portal.experienceTracks.includes(desiredTrack)
+      ? desiredTrack
+      : portal.experienceTracks[0];
+
+    matches.push({
+      title: `${bestRole} (India Careers)`,
+      company: portal.company,
+      companyWebsite: portal.companyWebsite,
+      location: `${portal.headquartersCity}, ${portal.headquartersState}, India`,
+      employmentType: experienceTrack === 'internship' ? 'Internship' : 'Full-time',
+      remote: portal.workModes.includes('remote'),
+      salaryRange: null,
+      matchPercentage,
+      matchedSkills: matchedSkills.slice(0, 8),
+      missingSkills,
+      matchReasoning:
+        matchedSkills.length > 0
+          ? `Official India career portal match: ${matchedSkills.length} overlapping skills (${matchedSkills.slice(0, 4).join(', ')}).`
+          : `Top India employer hiring for ${bestRole} across ${hubCities}.`,
+      descriptionSnippet: `Official company career portal for ${portal.company}. Primary India hubs: ${hubCities}. Verify current openings and apply directly on the official careers site.`,
+      applyUrl: portal.careerUrl,
+      sourceUrl: portal.careerUrl,
+      sourceName: 'Official Company Career Portal',
+      postedAt: null,
+      verifiedAt,
+      isOfficialCareerPortal: true,
+      availabilityStatus: 'official_portal_unverified',
+      countryPriority: 'india',
+      workMode: portal.workModes[0] || 'hybrid',
+      experienceTrack,
+      state: portal.headquartersState,
+      city: portal.headquartersCity,
+    });
+  }
+
+  return matches;
 }
 
 export async function findLiveMatchingJobs(
   profile: ResumeParsedProfile,
-  limit = 12
+  limit = 45
 ): Promise<{
   jobs: LiveJobOpportunity[];
   sourcesQueried: string[];
@@ -256,13 +359,24 @@ export async function findLiveMatchingJobs(
     }
   }
 
-  const scored = uniqueJobs
-    .map((job) => scoreJobAgainstResume(job, profile))
-    .sort((a, b) => b.matchPercentage - a.matchPercentage)
+  const liveScored = uniqueJobs.map((job) => scoreJobAgainstResume(job, profile));
+  const indiaPortals = buildIndiaPortalMatches(profile);
+
+  const merged = [...indiaPortals, ...liveScored]
+    .sort((a, b) => {
+      const aBoost = a.countryPriority === 'india' ? 15 : a.countryPriority === 'global_remote' ? 5 : 0;
+      const bBoost = b.countryPriority === 'india' ? 15 : b.countryPriority === 'global_remote' ? 5 : 0;
+      return b.matchPercentage + bBoost - (a.matchPercentage + aBoost);
+    })
     .slice(0, limit);
 
   return {
-    jobs: scored,
-    sourcesQueried: ['Remotive Live API', 'The Muse Live API', 'Arbeitnow Live API'],
+    jobs: merged,
+    sourcesQueried: [
+      'Official Indian Employer Career Portals (30+ Companies)',
+      'Remotive Live API',
+      'The Muse Live API',
+      'Arbeitnow Live API',
+    ],
   };
 }

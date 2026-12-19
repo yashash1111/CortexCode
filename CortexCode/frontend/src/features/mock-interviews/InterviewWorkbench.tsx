@@ -11,6 +11,9 @@ import {
   AlertCircle,
   Sparkles,
   ArrowRight,
+  Pause,
+  Play,
+  RotateCcw,
 } from 'lucide-react';
 import { InterviewTimer } from './InterviewTimer';
 import { InterviewProgress } from './InterviewProgress';
@@ -19,6 +22,9 @@ import { InterviewComposer } from './InterviewComposer';
 import {
   advanceToNextQuestion,
   finishInterviewSession,
+  pauseInterviewSession,
+  restartInterviewSession,
+  resumeInterviewSession,
   skipInterviewQuestion,
   streamInterviewAnswer,
 } from './interview.api';
@@ -172,6 +178,51 @@ export function InterviewWorkbench({
     }
   };
 
+  const [isTogglingPause, setIsTogglingPause] = useState(false);
+  const [isRestarting, setIsRestarting] = useState(false);
+  const isPaused = session.status === 'paused';
+
+  const handleTogglePause = async () => {
+    if (isTogglingPause || isCompleted) return;
+    setIsTogglingPause(true);
+    setErrorBanner(null);
+    try {
+      const updated = isPaused
+        ? await resumeInterviewSession(session.id)
+        : await pauseInterviewSession(session.id);
+      setSession(updated);
+      toast.showInfo(
+        updated.status === 'paused' ? 'Interview Paused' : 'Interview Resumed',
+        updated.status === 'paused'
+          ? 'Progress saved. Resume anytime.'
+          : 'Welcome back—continue your response.'
+      );
+    } catch (err: unknown) {
+      setErrorBanner(err instanceof Error ? err.message : 'Failed to update interview state.');
+    } finally {
+      setIsTogglingPause(false);
+    }
+  };
+
+  const handleRestart = async () => {
+    if (isRestarting) return;
+    if (!window.confirm('Restart this mock interview from Question 1? Current answers will be cleared.')) {
+      return;
+    }
+    setIsRestarting(true);
+    setErrorBanner(null);
+    try {
+      const restarted = await restartInterviewSession(session.id);
+      setSession(restarted);
+      setMessages(restarted.messages || []);
+      toast.showSuccess('Interview Restarted', 'Fresh Question 1 generated.');
+    } catch (err: unknown) {
+      setErrorBanner(err instanceof Error ? err.message : 'Failed to restart interview.');
+    } finally {
+      setIsRestarting(false);
+    }
+  };
+
   return (
     <div className="flex-1 flex flex-col min-h-0 overflow-hidden animate-auth-card">
       {/* Top Bar */}
@@ -230,6 +281,32 @@ export function InterviewWorkbench({
           >
             <PanelRight className="w-4 h-4" />
           </button>
+
+          {!isCompleted && (
+            <>
+              <button
+                type="button"
+                onClick={() => void handleTogglePause()}
+                disabled={isTogglingPause || isFinishing}
+                className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-xs font-semibold text-[var(--text-secondary)] cursor-pointer disabled:opacity-50"
+                title={isPaused ? 'Resume interview' : 'Pause interview'}
+              >
+                {isPaused ? <Play className="w-3.5 h-3.5 text-emerald-500" /> : <Pause className="w-3.5 h-3.5" />}
+                <span className="hidden sm:inline">{isPaused ? 'Resume' : 'Pause'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleRestart()}
+                disabled={isRestarting || isFinishing}
+                className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-xs font-semibold text-[var(--text-secondary)] cursor-pointer disabled:opacity-50"
+                title="Restart interview"
+              >
+                {isRestarting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RotateCcw className="w-3.5 h-3.5" />}
+                <span className="hidden sm:inline">Restart</span>
+              </button>
+            </>
+          )}
 
           {!isCompleted &&
             (confirmFinish ? (

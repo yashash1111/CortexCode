@@ -2,6 +2,7 @@ import { Router, Request, Response, NextFunction } from 'express';
 import multer from 'multer';
 import { authenticate } from '../../../middleware/auth.middleware';
 import { ProfileController } from '../controllers/profile.controller';
+import { INDIA_LOCATIONS } from '../data/indiaLocations';
 
 const router = Router();
 
@@ -26,6 +27,11 @@ const avatarUpload = multer({
       cb(new Error('Only PNG, JPG, WEBP, and GIF images are allowed.'));
     }
   },
+});
+
+// Public India state/UT & city directory
+router.get('/locations/india', (_req: Request, res: Response) => {
+  return res.json({ success: true, data: INDIA_LOCATIONS });
 });
 
 // Avatar file serving

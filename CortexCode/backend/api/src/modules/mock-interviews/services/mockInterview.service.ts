@@ -155,6 +155,50 @@ export class MockInterviewService {
     });
   }
 
+  static async pauseSession(userId: string, sessionId: string) {
+    const existing = await prisma.mockInterviewSession.findFirst({
+      where: { id: sessionId, userId },
+      select: { id: true, status: true },
+    });
+    if (!existing) {
+      throw Object.assign(new Error('Mock interview session not found'), { status: 404 });
+    }
+    if (existing.status === 'completed') {
+      throw Object.assign(new Error('Cannot pause a completed interview session'), { status: 400 });
+    }
+    await prisma.mockInterviewSession.update({
+      where: { id: existing.id },
+      data: { status: 'paused' },
+    });
+    return this.getSession(userId, existing.id);
+  }
+
+  static async restartSession(userId: string, sessionId: string) {
+    const session = await prisma.mockInterviewSession.findFirst({
+      where: { id: sessionId, userId },
+    });
+    if (!session) {
+      throw Object.assign(new Error('Mock interview session not found'), { status: 404 });
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await tx.mockInterviewEvaluation.deleteMany({ where: { sessionId: session.id } });
+      await tx.mockInterviewMessage.deleteMany({ where: { sessionId: session.id } });
+      await tx.mockInterviewReport.deleteMany({ where: { sessionId: session.id } });
+      await tx.mockInterviewSession.update({
+        where: { id: session.id },
+        data: {
+          status: 'created',
+          questionsAsked: 0,
+          currentDifficulty: session.difficulty,
+          currentTopic: null,
+        },
+      });
+    });
+
+    return this.startSession(userId, session.id);
+  }
+
   static async resumeSession(userId: string, sessionId: string) {
     const session = await this.getSession(userId, sessionId);
     if (!session) {
@@ -227,10 +271,13 @@ export class MockInterviewService {
       content: m.content,
     }));
 
-    let nextDiff = session.currentDifficulty || session.difficulty;
-    let evaluationRecord: unknown = null;
+    const nextDiff = session.currentDifficulty || session.difficulty;
+    const isClarification = input.action === 'clarification';
+    const isFinalQuestionReached = !isClarification && session.questionsAsked >= session.questionLimit;
 
-    if (input.action !== 'clarification' && lastInterviewerMsg) {
+    // Run answer evaluation in parallel with streaming the next question to eliminate 2x sequential LLM latency
+    const runBackgroundEvaluation = async (): Promise<unknown> => {
+      if (isClarification || !lastInterviewerMsg) return null;
       try {
         const evalRes = await MockInterviewEvaluationService.evaluateAnswer({
           userId,
@@ -243,9 +290,9 @@ export class MockInterviewService {
           codeExecutionSummary,
         });
 
-        nextDiff = nextAdaptiveDifficulty(nextDiff, evalRes.difficultyAdjustment);
+        const adaptedDiff = nextAdaptiveDifficulty(nextDiff, evalRes.difficultyAdjustment);
 
-        evaluationRecord = await prisma.mockInterviewEvaluation.create({
+        const evaluationRecord = await prisma.mockInterviewEvaluation.create({
           data: {
             sessionId: session.id,
             messageId: candidateMsg.id,
@@ -263,18 +310,17 @@ export class MockInterviewService {
         await prisma.mockInterviewSession.update({
           where: { id: session.id },
           data: {
-            currentDifficulty: nextDiff,
+            currentDifficulty: adaptedDiff,
             currentTopic: evalRes.topic || session.currentTopic,
           },
         });
-      } catch (err) {
-        // Non-fatal if per-turn evaluation JSON fails; interview continues cleanly
-        console.warn('[MockInterview] Per-turn evaluation skipped:', (err as Error).message);
-      }
-    }
 
-    const isClarification = input.action === 'clarification';
-    const isFinalQuestionReached = !isClarification && session.questionsAsked >= session.questionLimit;
+        return evaluationRecord;
+      } catch (err) {
+        console.warn('[MockInterview] Per-turn evaluation skipped:', (err as Error).message);
+        return null;
+      }
+    };
 
     const updatedCtx = toContext({
       ...session,
@@ -284,7 +330,7 @@ export class MockInterviewService {
     return {
       session,
       candidateMsg,
-      evaluationRecord,
+      runBackgroundEvaluation,
       codeExecutionSummary,
       isClarification,
       isFinalQuestionReached,
@@ -329,6 +375,7 @@ export class MockInterviewService {
 
   static async submitAnswerSync(userId: string, sessionId: string, input: SubmitAnswerInput) {
     const prep = await this.prepareAnswerTurn(userId, sessionId, input);
+    const evalPromise = prep.runBackgroundEvaluation();
     const gen = MockInterviewAIService.streamNextTurn({
       ctx: prep.ctx,
       history: prep.history,
@@ -353,22 +400,25 @@ export class MockInterviewService {
       ? prep.session.questionsAsked
       : prep.session.questionsAsked + 1;
 
-    const committed = await this.commitInterviewerTurn({
-      sessionId: prep.session.id,
-      content: fullText,
-      questionNumber: nextQNum,
-      topic: prep.session.currentTopic,
-      provider: meta.provider,
-      model: meta.model,
-      incrementQuestionCount: !prep.isClarification && !prep.isFinalQuestionReached,
-      markCompleted: prep.isFinalQuestionReached,
-    });
+    const [committed, evaluation] = await Promise.all([
+      this.commitInterviewerTurn({
+        sessionId: prep.session.id,
+        content: fullText,
+        questionNumber: nextQNum,
+        topic: prep.session.currentTopic,
+        provider: meta.provider,
+        model: meta.model,
+        incrementQuestionCount: !prep.isClarification && !prep.isFinalQuestionReached,
+        markCompleted: prep.isFinalQuestionReached,
+      }),
+      evalPromise,
+    ]);
 
     return {
       candidateMessage: prep.candidateMsg,
       interviewerMessage: committed.message,
       session: committed.session,
-      evaluation: prep.evaluationRecord,
+      evaluation,
     };
   }
 
