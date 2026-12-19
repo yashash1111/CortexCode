@@ -24,7 +24,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'
           cache: 'npm'
           cache-dependency-path: CortexCode/package-lock.json
       - name: Check for committed .env or leaked secret patterns
@@ -82,7 +82,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'
           cache: 'npm'
           cache-dependency-path: CortexCode/package-lock.json
       - run: npm ci
@@ -109,7 +109,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'
           cache: 'npm'
           cache-dependency-path: CortexCode/package-lock.json
       - run: npm ci
@@ -134,4 +134,4 @@ jobs:
           cache-dependency-path: CortexCode/backend/ai-service/requirements.txt
       - run: pip install -r requirements.txt pytest
       - run: python -m compileall -q app tests
-      - run: pytest -q
+      - run: python -m pytest -q
