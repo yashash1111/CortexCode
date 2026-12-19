@@ -96,7 +96,9 @@ jobs:
         run: node --test backend/api/tests/staging_concurrency_and_recovery.test.cjs
       - name: Run isolated pg_dump and pg_restore disaster recovery drill
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-client
+          sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y >/dev/null
+          sudo apt-get install -y -qq postgresql-client-15
           PGPASSWORD=ci_password_only pg_dump -h 127.0.0.1 -U postgres -d cortexcode_ci --format=custom --file=/tmp/cortexcode_ci.dump
           PGPASSWORD=ci_password_only psql -h 127.0.0.1 -U postgres -d postgres -c "DROP DATABASE IF EXISTS cortexcode_restore_verify;"
           PGPASSWORD=ci_password_only psql -h 127.0.0.1 -U postgres -d postgres -c "CREATE DATABASE cortexcode_restore_verify;"
