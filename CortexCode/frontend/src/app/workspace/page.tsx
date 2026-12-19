@@ -6,7 +6,7 @@ import { useRouter } from 'next/navigation';
 import {
   Menu, Sparkles, ChevronDown, Activity, LogOut, X,
   BarChart3, TrendingUp, Zap, MessageSquare, Code2, FileText,
-  Search, Target, Bot, ShieldCheck, Briefcase, Share2
+  Search, Target, Bot, ShieldCheck, Briefcase, Share2, Copy, Check, RefreshCw, Link2
 } from 'lucide-react';
 import NotificationBell, { type AppNotification, type AppNotificationType } from '@/components/NotificationBell';
 import UserAvatarDropdown from '@/components/UserAvatarDropdown';
@@ -199,35 +199,18 @@ function WorkspaceContent() {
         const shouldStartNewChat = localStorage.getItem('cortexcode_start_new_chat') === '1';
         if (shouldStartNewChat) {
           localStorage.removeItem('cortexcode_start_new_chat');
-          const newId = createId('conv');
-          const freshConv: WorkspaceConversation = {
-            id: newId,
-            title: 'New Conversation',
-            group: 'Today',
-            model: selectedModel,
-            updatedAt: new Date().toISOString(),
-          };
-          const nextConvs: Record<string, WorkspaceConversation[]> = {
-            ...parsedConvs,
-            'Today': [freshConv, ...(parsedConvs['Today'] || [])],
-          };
-          saveConversations(nextConvs);
-          localStorage.setItem(STORAGE_ACTIVE_KEY, newId);
-          saveMessages(newId, []);
-          setConversations(nextConvs);
-          setActiveConvId(newId);
+          setConversations(parsedConvs);
+          setActiveConvId(null);
           setMessages([]);
         } else {
-          const savedActiveId = localStorage.getItem(STORAGE_ACTIVE_KEY) || DEFAULT_CONV_ID;
+          const savedActiveId = localStorage.getItem(STORAGE_ACTIVE_KEY);
           if (savedConvs) setConversations(parsedConvs);
-          setActiveConvId(savedActiveId);
-
-          const savedMsgs = localStorage.getItem(msgKey(savedActiveId));
-          if (savedMsgs) {
-            setMessages(JSON.parse(savedMsgs));
-          } else if (savedActiveId === DEFAULT_CONV_ID) {
-            setMessages(DEFAULT_WELCOME_MSG);
+          if (savedActiveId && savedActiveId !== DEFAULT_CONV_ID && !savedActiveId.startsWith('conv-')) {
+            setActiveConvId(savedActiveId);
+            const savedMsgs = localStorage.getItem(msgKey(savedActiveId));
+            setMessages(savedMsgs ? JSON.parse(savedMsgs) : []);
           } else {
+            setActiveConvId(null);
             setMessages([]);
           }
         }
@@ -440,8 +423,11 @@ function WorkspaceContent() {
         if (total > 0) {
           setConversations(grouped);
           const firstConv = Object.values(grouped).flat()[0];
-          if (!requestedChatId && firstConv && (!activeConvId || activeConvId === DEFAULT_CONV_ID)) {
+          if (!requestedChatId && firstConv && (!activeConvId || activeConvId === DEFAULT_CONV_ID || activeConvId.startsWith('conv-'))) {
             setActiveConvId(firstConv.id);
+            if (typeof window !== 'undefined') {
+              window.history.replaceState(null, '', `/workspace?chat=${encodeURIComponent(firstConv.id)}`);
+            }
             const convMsgs = (firstConv as unknown as { messages?: WorkspaceMessage[] }).messages;
             if (Array.isArray(convMsgs) && convMsgs.length > 0) {
               setMessages(convMsgs);
@@ -453,9 +439,9 @@ function WorkspaceContent() {
         // Keep local state if backend fetch fails
       });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user]);
+  }, [user?.id, user?.email]);
 
-  // Handle New Chat Creation
+  // Handle New Chat Creation (always backed by a real DB UUID URL)
   const handleNewChat = async () => {
     try {
       const res = await apiClient.post('/api/conversations', {
@@ -470,30 +456,17 @@ function WorkspaceContent() {
         }));
         setActiveConvId(created.id);
         setMessages([]);
+        if (typeof window !== 'undefined') {
+          window.history.replaceState(null, '', `/workspace?chat=${encodeURIComponent(created.id)}`);
+        }
         toast.showSuccess('New Conversation Started', 'Ask CortexCode AI anything!');
         return;
       }
     } catch {
-      // Fallback to local id if offline
+      toast.showError('Could Not Create Chat', 'Please check your connection and try again.');
+      return;
     }
-
-    const newId = 'conv-' + Date.now();
-    const newConv = {
-      id: newId,
-      title: 'New Conversation',
-      group: 'Today',
-      model: selectedModel,
-      updatedAt: new Date().toISOString()
-    };
-
-    setConversations(prev => ({
-      ...prev,
-      'Today': [newConv, ...(prev['Today'] || [])]
-    }));
-
-    setActiveConvId(newId);
-    setMessages([]);
-    toast.showSuccess('New Conversation Started', 'Ask CortexCode AI anything!');
+    toast.showError('Could Not Create Chat', 'Unexpected response while creating conversation.');
   };
 
   // Handle Select Conversation
@@ -547,21 +520,76 @@ function WorkspaceContent() {
     }
   };
 
-  // Share Conversation (creates cryptographically secure read-only token)
-  const handleShareConversation = async () => {
-    if (!activeConvId || activeConvId === DEFAULT_CONV_ID) return;
+  // Per-Conversation Share Modal State
+  const [shareModalConv, setShareModalConv] = useState<{ id: string; title: string } | null>(null);
+  const [shareUrl, setShareUrl] = useState<string>('');
+  const [shareExpiresHours, setShareExpiresHours] = useState<number>(168);
+  const [shareExpiresAt, setShareExpiresAt] = useState<string | null>(null);
+  const [shareBusy, setShareBusy] = useState(false);
+  const [shareCopied, setShareCopied] = useState(false);
+  const shareInputRef = useRef<HTMLInputElement>(null);
+
+  const generateShareLinkForConv = async (convId: string, hours: number) => {
+    setShareBusy(true);
+    setShareCopied(false);
     try {
-      const res = await apiClient.post(`/api/conversations/${encodeURIComponent(activeConvId)}/share`, {
-        expiresInHours: 168, // 7 days
+      const res = await apiClient.post(`/api/conversations/${encodeURIComponent(convId)}/share`, {
+        expiresInHours: hours > 0 ? hours : undefined,
       });
       const token = res.data?.data?.token as string | undefined;
+      const expiresAt = (res.data?.data?.expiresAt as string | null) || null;
       if (token && typeof window !== 'undefined') {
-        const shareUrl = `${window.location.origin}/shared/${encodeURIComponent(token)}`;
-        await navigator.clipboard?.writeText(shareUrl).catch(() => {});
-        toast.showSuccess('Share Link Copied', 'Read-only public share link copied to clipboard (expires in 7 days).');
+        const url = `${window.location.origin}/shared/${encodeURIComponent(token)}`;
+        setShareUrl(url);
+        setShareExpiresAt(expiresAt);
+        try {
+          await navigator.clipboard?.writeText(url);
+          setShareCopied(true);
+          toast.showSuccess('Share Link Created', 'Read-only live share link copied to clipboard.');
+        } catch {
+          toast.showInfo('Share Link Created', 'Copy the link below to share this conversation.');
+        }
       }
     } catch {
       toast.showError('Share Failed', 'Could not generate a share link for this conversation.');
+    } finally {
+      setShareBusy(false);
+    }
+  };
+
+  const openShareModal = (conv: { id: string; title: string }) => {
+    setShareModalConv(conv);
+    setShareUrl('');
+    setShareExpiresAt(null);
+    setShareCopied(false);
+    void generateShareLinkForConv(conv.id, shareExpiresHours);
+  };
+
+  const handleRevokeShare = async () => {
+    if (!shareModalConv) return;
+    setShareBusy(true);
+    try {
+      await apiClient.delete(`/api/conversations/${encodeURIComponent(shareModalConv.id)}/share`);
+      setShareUrl('');
+      setShareExpiresAt(null);
+      setShareCopied(false);
+      toast.showSuccess('Share Link Revoked', 'Existing share links for this chat are now invalid.');
+    } catch {
+      toast.showError('Revoke Failed', 'Could not revoke the share link.');
+    } finally {
+      setShareBusy(false);
+    }
+  };
+
+  const handleCopyShareUrl = async () => {
+    if (!shareUrl) return;
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setShareCopied(true);
+      toast.showSuccess('Copied', 'Share link copied to clipboard.');
+    } catch {
+      shareInputRef.current?.select();
+      toast.showInfo('Manual Copy', 'Press Ctrl/Cmd+C to copy the selected share link.');
     }
   };
 
@@ -1232,6 +1260,7 @@ function WorkspaceContent() {
         onRenameConversation={handleRenameConversation}
         onDeleteConversation={handleDeleteConversation}
         onArchiveConversation={handleArchiveConversation}
+        onShareConversation={openShareModal}
         onClearAllChats={handleClearAllChats}
         onOpenSettings={() => setShowSettingsModal(true)}
         onLogout={() => setShowSignOutModal(true)}
@@ -1262,7 +1291,7 @@ function WorkspaceContent() {
       <main className="flex-1 flex flex-col h-full cortex-ambient-bg relative overflow-hidden">
 
         {/* TOP NAVIGATION BAR */}
-        <header className="h-14 border-b border-[var(--border-default)] bg-[var(--header-bg)] backdrop-blur-xl px-2.5 sm:px-6 flex items-center justify-between gap-2 sm:gap-3 z-50 shrink-0 overflow-hidden">
+        <header className="h-14 border-b border-[var(--border-default)] bg-[var(--header-bg)] backdrop-blur-xl px-2.5 sm:px-6 flex items-center justify-between gap-2 sm:gap-3 z-50 shrink-0">
           <div className="flex items-center gap-2 flex-1 min-w-0">
             {/* Mobile Menu Button */}
             <button
@@ -1290,17 +1319,6 @@ function WorkspaceContent() {
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
-            {activeWorkspaceTab === 'chat' && activeConvId && activeConvId !== DEFAULT_CONV_ID && (
-              <button
-                type="button"
-                onClick={handleShareConversation}
-                title="Create read-only public share link"
-                className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-[var(--border-default)] bg-[var(--bg-secondary)] text-[var(--text-primary)] hover:border-[var(--accent-border)] transition-colors"
-              >
-                <Share2 size={13} />
-                <span>Share</span>
-              </button>
-            )}
             <ThemeSwitcher />
 
             <NotificationBell
@@ -1609,6 +1627,107 @@ function WorkspaceContent() {
           await logout();
         }}
       />
+
+      {shareModalConv && (
+        <div
+          className="fixed inset-0 z-[9999] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setShareModalConv(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] shadow-2xl p-5 space-y-4 text-[var(--text-primary)]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-[var(--accent-soft)] border border-[var(--accent-border)] flex items-center justify-center shrink-0">
+                  <Share2 size={15} className="text-[var(--accent-primary)]" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold truncate">Share Chat</h3>
+                  <p className="text-xs text-[var(--text-muted)] truncate">{shareModalConv.title}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShareModalConv(null)}
+                className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                aria-label="Close share dialog"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              <label className="block text-xs font-semibold text-[var(--text-secondary)]">
+                Link Expiration
+              </label>
+              <select
+                value={shareExpiresHours}
+                onChange={(e) => setShareExpiresHours(Number(e.target.value))}
+                className="w-full px-3 py-2 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] text-xs text-[var(--text-primary)] outline-none focus:border-[var(--accent-primary)]"
+              >
+                <option value={24}>24 hours</option>
+                <option value={168}>7 days (Recommended)</option>
+                <option value={720}>30 days</option>
+                <option value={0}>No expiration</option>
+              </select>
+            </div>
+
+            {shareUrl ? (
+              <div className="space-y-2">
+                <div className="flex items-center gap-2">
+                  <div className="relative flex-1">
+                    <Link2 size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
+                    <input
+                      ref={shareInputRef}
+                      type="text"
+                      readOnly
+                      value={shareUrl}
+                      onFocus={(e) => e.currentTarget.select()}
+                      className="w-full pl-8 pr-3 py-2 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] text-xs font-mono text-[var(--text-primary)] outline-none"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleCopyShareUrl}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold shrink-0 cursor-pointer"
+                  >
+                    {shareCopied ? <Check size={13} /> : <Copy size={13} />}
+                    <span>{shareCopied ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </div>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  Read-only live link · Updates in real time{shareExpiresAt ? ` · Expires ${new Date(shareExpiresAt).toLocaleString()}` : ''}.
+                </p>
+              </div>
+            ) : (
+              <div className="p-3 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] text-xs text-[var(--text-muted)]">
+                {shareBusy ? 'Generating secure share link...' : 'No active share link. Generate one below.'}
+              </div>
+            )}
+
+            <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--border-default)]">
+              <button
+                type="button"
+                disabled={shareBusy}
+                onClick={handleRevokeShare}
+                className="px-3 py-2 rounded-xl text-xs font-semibold text-rose-500 hover:bg-rose-500/10 disabled:opacity-50 cursor-pointer"
+              >
+                Revoke Link
+              </button>
+              <button
+                type="button"
+                disabled={shareBusy}
+                onClick={() => generateShareLinkForConv(shareModalConv.id, shareExpiresHours)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] disabled:opacity-50 cursor-pointer"
+              >
+                <RefreshCw size={12} className={shareBusy ? 'animate-spin' : ''} />
+                <span>{shareUrl ? 'Regenerate' : 'Create Link'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

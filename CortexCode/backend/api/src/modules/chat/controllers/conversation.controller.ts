@@ -7,6 +7,7 @@ import { redactSecrets } from '../../ai/services/secretRedactor';
 import { classifyImageIntent } from '../../ai/services/imageIntent';
 import { ImageGenerationService } from '../../ai/services/imageGeneration.service';
 import { MemoryService } from '../../ai/services/memory.service';
+import { emitSharedConversationStream } from '../../realtime/socket.service';
 
 function writeSseEvent(res: Response, event: string, data: unknown) {
   if (res.writableEnded) return;
@@ -362,6 +363,13 @@ export class ConversationController {
         if (next.value) {
           fullText += next.value;
           writeSseEvent(res, 'token', { content: next.value });
+          emitSharedConversationStream(ctx.conversation.id, {
+            type: 'chunk',
+            messageId: resolvedRequestId,
+            chunk: next.value,
+            mode: activeMode,
+            model: finalMeta.model || model || ctx.conversation.model,
+          });
         }
       }
 
@@ -388,6 +396,13 @@ export class ConversationController {
         provider: finalMeta.provider,
         model: finalMeta.model,
         ...(generatedAttachments ? { attachments: generatedAttachments } : {}),
+      });
+
+      emitSharedConversationStream(ctx.conversation.id, {
+        type: 'done',
+        messageId: resolvedRequestId,
+        mode: activeMode,
+        model: finalMeta.model,
       });
 
       writeSseEvent(res, 'message_complete', {

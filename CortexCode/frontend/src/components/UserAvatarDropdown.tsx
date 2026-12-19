@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useRouter } from 'next/navigation';
 import {
   User,
@@ -36,14 +37,39 @@ export default function UserAvatarDropdown({
   const { user, logout, loading } = useAuth();
   const { theme, setTheme } = useTheme();
   const [open, setOpen] = useState(false);
+  const [mounted, setMounted] = useState(false);
   const [showSignOutModal, setShowSignOutModal] = useState(false);
-  const containerRef = useRef<HTMLDivElement>(null);
+  const [menuPos, setMenuPos] = useState<{ top: number; right: number }>({ top: 64, right: 16 });
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+
+  const updateMenuPosition = useCallback(() => {
+    const trigger = triggerRef.current;
+    if (!trigger) return;
+    const rect = trigger.getBoundingClientRect();
+    setMenuPos({
+      top: Math.round(rect.bottom + 10),
+      right: Math.max(16, Math.round(window.innerWidth - rect.right)),
+    });
+  }, []);
 
   useEffect(() => {
     if (!open) return;
 
+    updateMenuPosition();
+
     const handleClickOutside = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (
+        triggerRef.current &&
+        !triggerRef.current.contains(target) &&
+        menuRef.current &&
+        !menuRef.current.contains(target)
+      ) {
         setOpen(false);
       }
     };
@@ -51,8 +77,9 @@ export default function UserAvatarDropdown({
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setOpen(false);
+        triggerRef.current?.focus();
       } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        const items = containerRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]');
+        const items = menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]');
         if (!items || items.length === 0) return;
         e.preventDefault();
         const activeIdx = Array.from(items).indexOf(document.activeElement as HTMLButtonElement);
@@ -64,13 +91,17 @@ export default function UserAvatarDropdown({
       }
     };
 
+    window.addEventListener('resize', updateMenuPosition);
+    window.addEventListener('scroll', updateMenuPosition, true);
     document.addEventListener('mousedown', handleClickOutside);
     document.addEventListener('keydown', handleKeyDown);
     return () => {
+      window.removeEventListener('resize', updateMenuPosition);
+      window.removeEventListener('scroll', updateMenuPosition, true);
       document.removeEventListener('mousedown', handleClickOutside);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [open]);
+  }, [open, updateMenuPosition]);
 
   if (loading || !user) return null;
 
@@ -88,16 +119,19 @@ export default function UserAvatarDropdown({
     await logout();
   };
 
-  const isAdmin =
-    user.role === 'SUPER_ADMIN' &&
-    user.email?.trim().toLowerCase() === 'yashashyashash1@gmail.com' ||
-    user.role === 'ADMIN' ||
-    user.role === 'SUPER_ADMIN';
+  const normalizedEmail = user.email?.trim().toLowerCase() ?? '';
+  const isMainSuperAdmin =
+    user.role === 'SUPER_ADMIN' && normalizedEmail === 'yashashyashash1@gmail.com';
+  const isSecondaryAdmin = !isMainSuperAdmin && user.role === 'ADMIN';
 
   const menuItems: MenuItem[] = [
     { label: 'Profile', icon: User, href: '/profile' },
     { label: 'CortexCode Pro & Billing', icon: Crown, href: '/billing' },
-    ...(isAdmin ? [{ label: 'Super Admin Control', icon: ShieldCheck, href: '/admin' }] : []),
+    ...(isMainSuperAdmin
+      ? [{ label: 'Super Admin Control', icon: ShieldCheck, href: '/admin' }]
+      : isSecondaryAdmin
+      ? [{ label: 'Admin Console', icon: ShieldCheck, href: '/admin' }]
+      : []),
     { label: 'Settings', icon: Settings, href: '/settings' },
   ];
 
@@ -107,11 +141,117 @@ export default function UserAvatarDropdown({
     { id: 'system', label: 'Auto', icon: Monitor },
   ];
 
-  const initial = (user.name || user.email || 'U').charAt(0).toUpperCase();
+  const menuContent = (
+    <div
+      ref={menuRef}
+      role="menu"
+      aria-label="User Account Menu"
+      aria-hidden={!open}
+      style={{
+        top: `${menuPos.top}px`,
+        right: `${menuPos.right}px`,
+      }}
+      className={`fixed w-[calc(100vw-2rem)] max-w-72 sm:w-72 rounded-2xl bg-[var(--bg-card)]/95 border border-[var(--border-default)] shadow-2xl backdrop-blur-xl text-[var(--text-primary)] z-[9999] origin-top-right transition-all duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+        open
+          ? 'opacity-100 scale-100 translate-y-0 pointer-events-auto'
+          : 'opacity-0 scale-95 -translate-y-2 pointer-events-none'
+      }`}
+    >
+      {/* User Identity Header */}
+      <div className="p-3.5 border-b border-[var(--border-default)] flex items-center gap-3">
+        <UserAvatar
+          avatarUrl={user.avatarUrl}
+          name={user.name}
+          email={user.email}
+          className="w-10 h-10 rounded-xl border border-[var(--border-default)]"
+          textClassName="text-sm"
+        />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <span className="text-sm font-bold text-[var(--text-primary)] truncate">{user.name}</span>
+            <SubscriptionBadge
+              isPro={user.entitlement?.isPro}
+              planCode={user.entitlement?.planCode}
+              size="xs"
+            />
+          </div>
+          <p className="text-xs text-[var(--text-muted)] truncate">{user.email}</p>
+        </div>
+      </div>
+
+      {/* Essential Navigation Links */}
+      <div className="p-2 space-y-0.5">
+        {menuItems.map((item) => {
+          const Icon = item.icon;
+          return (
+            <button
+              key={item.label}
+              type="button"
+              role="menuitem"
+              tabIndex={open ? 0 : -1}
+              onClick={() => {
+                if (item.action) item.action();
+                else if (item.href) navigateTo(item.href);
+              }}
+              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-all duration-150 cursor-pointer text-left outline-none focus:bg-[var(--bg-hover)]"
+            >
+              <Icon className="w-4 h-4 shrink-0 text-[#2563EB] dark:text-[#38BDF8]" />
+              <span className="truncate">{item.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Theme Selector */}
+      <div className="px-3 py-2.5 border-t border-[var(--border-default)]">
+        <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)] mb-1.5">
+          Theme
+        </div>
+        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)]">
+          {themeOptions.map((opt) => {
+            const Icon = opt.icon;
+            const active = theme === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                role="menuitem"
+                tabIndex={open ? 0 : -1}
+                onClick={() => setTheme(opt.id)}
+                className={`flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-[11px] font-semibold transition-all duration-150 cursor-pointer ${
+                  active
+                    ? 'bg-[var(--bg-card)] text-[var(--text-primary)] shadow-sm border border-[var(--border-default)]'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                <span>{opt.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Sign Out */}
+      <div className="p-2 border-t border-[var(--border-default)]">
+        <button
+          type="button"
+          role="menuitem"
+          tabIndex={open ? 0 : -1}
+          onClick={handleSignOutClick}
+          className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold text-rose-500 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400 transition-all duration-150 cursor-pointer text-left outline-none focus:bg-rose-500/10"
+        >
+          <LogOut className="w-4 h-4 shrink-0" />
+          <span>Sign Out</span>
+        </button>
+      </div>
+    </div>
+  );
 
   return (
-    <div ref={containerRef} className="relative z-50">
+    <div className="relative z-50">
       <button
+        ref={triggerRef}
         type="button"
         onClick={(e) => {
           e.stopPropagation();
@@ -143,105 +283,7 @@ export default function UserAvatarDropdown({
         />
       </button>
 
-      <div
-        role="menu"
-        aria-label="User Account Menu"
-        aria-hidden={!open}
-        className={`fixed sm:absolute right-4 sm:right-0 top-16 sm:top-auto sm:mt-2.5 w-[calc(100vw-2rem)] max-w-72 sm:w-72 rounded-2xl bg-[var(--bg-card)]/95 border border-[var(--border-default)] shadow-2xl backdrop-blur-xl text-[var(--text-primary)] z-50 origin-top-right transition-all duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] ${
-          open
-            ? 'opacity-100 scale-100 translate-y-0 pointer-events-auto'
-            : 'opacity-0 scale-95 -translate-y-2 pointer-events-none'
-        }`}
-      >
-        {/* User Identity Header */}
-        <div className="p-3.5 border-b border-[var(--border-default)] flex items-center gap-3">
-          <UserAvatar
-            avatarUrl={user.avatarUrl}
-            name={user.name}
-            email={user.email}
-            className="w-10 h-10 rounded-xl border border-[var(--border-default)]"
-            textClassName="text-sm"
-          />
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-2">
-              <span className="text-sm font-bold text-[var(--text-primary)] truncate">{user.name}</span>
-              <SubscriptionBadge
-                isPro={user.entitlement?.isPro}
-                planCode={user.entitlement?.planCode}
-                size="xs"
-              />
-            </div>
-            <p className="text-xs text-[var(--text-muted)] truncate">{user.email}</p>
-          </div>
-        </div>
-
-        {/* Essential Navigation Links */}
-        <div className="p-2 space-y-0.5">
-          {menuItems.map((item) => {
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.label}
-                type="button"
-                role="menuitem"
-                tabIndex={open ? 0 : -1}
-                onClick={() => {
-                  if (item.action) item.action();
-                  else if (item.href) navigateTo(item.href);
-                }}
-                className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-all duration-150 cursor-pointer text-left outline-none focus:bg-[var(--bg-hover)]"
-              >
-                <Icon className="w-4 h-4 shrink-0 text-[#2563EB] dark:text-[#38BDF8]" />
-                <span className="truncate">{item.label}</span>
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Theme Selector */}
-        <div className="px-3 py-2.5 border-t border-[var(--border-default)]">
-          <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)] mb-1.5">
-            Theme
-          </div>
-          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)]">
-            {themeOptions.map((opt) => {
-              const Icon = opt.icon;
-              const active = theme === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  role="menuitem"
-                  tabIndex={open ? 0 : -1}
-                  onClick={() => setTheme(opt.id)}
-                  className={`flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-[11px] font-semibold transition-all duration-150 cursor-pointer ${
-                    active
-                      ? 'bg-[var(--bg-card)] text-[var(--text-primary)] shadow-sm border border-[var(--border-default)]'
-                      : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                  <span>{opt.label}</span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* Sign Out */}
-        <div className="p-2 border-t border-[var(--border-default)]">
-          <button
-            type="button"
-            role="menuitem"
-            tabIndex={open ? 0 : -1}
-            onClick={handleSignOutClick}
-            className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold text-rose-500 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400 transition-all duration-150 cursor-pointer text-left outline-none focus:bg-rose-500/10"
-          >
-            <LogOut className="w-4 h-4 shrink-0" />
-            <span>Sign Out</span>
-          </button>
-        </div>
-      </div>
+      {mounted ? createPortal(menuContent, document.body) : null}
       <SignOutModal
         open={showSignOutModal}
         onCancel={() => setShowSignOutModal(false)}

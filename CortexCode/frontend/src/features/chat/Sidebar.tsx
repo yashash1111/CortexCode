@@ -4,7 +4,7 @@ import React, { useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
-  Plus, Search, MessageSquare, MoreVertical, Edit2, Trash2, Archive,
+  Plus, Search, MessageSquare, MoreVertical, Edit2, Trash2, Archive, Share2,
   Settings, LogOut, PanelLeftClose, PanelLeftOpen, X, Home,
   Target, Bot, ShieldCheck, Briefcase, Shield, User, FileText, LifeBuoy
 } from 'lucide-react';
@@ -34,6 +34,7 @@ interface SidebarProps {
   onRenameConversation: (id: string, newTitle: string) => void;
   onDeleteConversation: (id: string) => void;
   onArchiveConversation: (id: string) => void;
+  onShareConversation?: (conv: { id: string; title: string }) => void;
   onClearAllChats: () => void;
   onOpenSettings: () => void;
   onLogout: () => void;
@@ -58,6 +59,7 @@ export default function Sidebar({
   onRenameConversation,
   onDeleteConversation,
   onArchiveConversation,
+  onShareConversation,
   onClearAllChats,
   onOpenSettings,
   onLogout,
@@ -428,6 +430,20 @@ export default function Sidebar({
                                 >
                                   <Edit2 size={12} /> Rename
                                 </button>
+
+                                {onShareConversation && !conv.id.startsWith('conv-') && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setActiveMenuId(null);
+                                      onShareConversation({ id: conv.id, title: conv.title });
+                                    }}
+                                    className="w-full flex items-center gap-2 px-2.5 py-1.5 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] rounded-lg transition-colors"
+                                  >
+                                    <Share2 size={12} /> Share Chat
+                                  </button>
+                                )}
 
                                 <button
                                   type="button"

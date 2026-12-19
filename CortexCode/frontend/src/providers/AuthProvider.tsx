@@ -46,6 +46,8 @@ interface AuthContextType {
   authStatus: AuthStatus;
   isAuthenticated: boolean;
   login: (email: string, password: string) => Promise<void>;
+  loginWithFirebase: (idToken: string) => Promise<void>;
+  loginDemo: () => Promise<void>;
   register: (name: string, email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
   checkAuth: () => Promise<void>;
@@ -212,33 +214,59 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [user?.email]);
 
+  const applyAuthResponse = (response: any, fallbackUser?: { name: string; email: string }, failureMsg = 'Authentication failed.') => {
+    if (response.data?.success && response.data?.data?.user) {
+      const authenticatedUser = response.data.data.user || fallbackUser;
+      const token =
+        typeof response.data?.data?.accessToken === 'string' && response.data.data.accessToken.trim()
+          ? response.data.data.accessToken.trim()
+          : undefined;
+      const refreshTok =
+        typeof response.data?.data?.refreshToken === 'string' && response.data.data.refreshToken.trim()
+          ? response.data.data.refreshToken.trim()
+          : undefined;
+      persistSessionData(authenticatedUser, token, refreshTok);
+      setUser(authenticatedUser);
+      setAuthStatus('authenticated');
+      if (token) {
+        refreshRealtimeSocketAuth();
+      }
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('cortexcode_start_new_chat', '1');
+      }
+    } else {
+      setAuthStatus('unauthenticated');
+      throw new Error(response.data?.error?.message || failureMsg);
+    }
+  };
+
   const login = async (email: string, password: string) => {
     setAuthStatus('initializing');
     try {
       const response = await apiClient.post('/api/auth/login', { email, password });
-      if (response.data?.success) {
-        const authenticatedUser = response.data.data.user || { name: email.split('@')[0], email };
-        const token =
-          typeof response.data?.data?.accessToken === 'string' && response.data.data.accessToken.trim()
-            ? response.data.data.accessToken.trim()
-            : undefined;
-        const refreshTok =
-          typeof response.data?.data?.refreshToken === 'string' && response.data.data.refreshToken.trim()
-            ? response.data.data.refreshToken.trim()
-            : undefined;
-        persistSessionData(authenticatedUser, token, refreshTok);
-        setUser(authenticatedUser);
-        setAuthStatus('authenticated');
-        if (token) {
-          refreshRealtimeSocketAuth();
-        }
-        if (typeof window !== 'undefined') {
-          localStorage.setItem('cortexcode_start_new_chat', '1');
-        }
-      } else {
-        setAuthStatus('unauthenticated');
-        throw new Error(response.data?.error?.message || 'Login failed.');
-      }
+      applyAuthResponse(response, { name: email.split('@')[0], email }, 'Login failed.');
+    } catch (err) {
+      setAuthStatus('unauthenticated');
+      throw err;
+    }
+  };
+
+  const loginWithFirebase = async (idToken: string) => {
+    setAuthStatus('initializing');
+    try {
+      const response = await apiClient.post('/api/auth/firebase', { idToken });
+      applyAuthResponse(response, undefined, 'OAuth login failed.');
+    } catch (err) {
+      setAuthStatus('unauthenticated');
+      throw err;
+    }
+  };
+
+  const loginDemo = async () => {
+    setAuthStatus('initializing');
+    try {
+      const response = await apiClient.post('/api/auth/demo-login');
+      applyAuthResponse(response, { name: 'Demo Developer', email: 'demo@cortexcode.ai' }, 'Demo login failed.');
     } catch (err) {
       setAuthStatus('unauthenticated');
       throw err;
@@ -249,26 +277,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setAuthStatus('initializing');
     try {
       const response = await apiClient.post('/api/auth/register', { name, email, password });
-      if (response.data?.success) {
-        const registeredUser = response.data.data.user || { name, email };
-        const token =
-          typeof response.data?.data?.accessToken === 'string' && response.data.data.accessToken.trim()
-            ? response.data.data.accessToken.trim()
-            : undefined;
-        const refreshTok =
-          typeof response.data?.data?.refreshToken === 'string' && response.data.data.refreshToken.trim()
-            ? response.data.data.refreshToken.trim()
-            : undefined;
-        persistSessionData(registeredUser, token, refreshTok);
-        setUser(registeredUser);
-        setAuthStatus('authenticated');
-        if (token) {
-          refreshRealtimeSocketAuth();
-        }
-      } else {
-        setAuthStatus('unauthenticated');
-        throw new Error(response.data?.error?.message || 'Registration failed.');
-      }
+      applyAuthResponse(response, { name, email }, 'Registration failed.');
     } catch (err) {
       setAuthStatus('unauthenticated');
       throw err;
@@ -314,6 +323,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         authStatus,
         isAuthenticated: authStatus === 'authenticated',
         login,
+        loginWithFirebase,
+        loginDemo,
         register,
         logout,
         checkAuth,

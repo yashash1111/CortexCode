@@ -3,13 +3,11 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import axios from 'axios';
 import { ArrowLeft, KeyRound, CheckCircle2, RefreshCw, Send, Lock, Loader2 } from 'lucide-react';
 import BackgroundVideo from '@/components/BackgroundVideo';
 import { SixDigitOtpInput } from '@/features/admin/SixDigitOtpInput';
 import { useToast } from '@/providers/ToastProvider';
-
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
+import { apiClient } from '@/lib/apiClient';
 
 export default function ForgotPasswordPage() {
   const router = useRouter();
@@ -28,7 +26,7 @@ export default function ForgotPasswordPage() {
 
   const requestResetOtp = async () => {
     try {
-      await axios.post(`${API_BASE}/api/auth/forgot-password`, { email });
+      await apiClient.post('/api/auth/forgot-password', { email });
       toast.showSuccess('Reset Code Sent', `Check ${email} for your 6-digit OTP.`);
       return { ok: true, cooldownSeconds: 60 };
     } catch (err: any) {
@@ -46,11 +44,16 @@ export default function ForgotPasswordPage() {
     setOtpVerified(false);
 
     try {
-      await axios.post(`${API_BASE}/api/auth/forgot-password`, { email });
+      await apiClient.post('/api/auth/forgot-password', { email });
       setSubmitted(true);
       toast.showSuccess('Reset Instructions Sent', `Check ${email} for your 6-digit OTP or reset link.`);
     } catch (err: any) {
-      setSubmitted(true);
+      const msg =
+        err?.response?.data?.error?.message ||
+        err?.message ||
+        'Unable to send reset instructions right now. Please try again.';
+      setError(msg);
+      toast.showError('Request Failed', msg);
     } finally {
       setLoading(false);
     }
@@ -58,7 +61,7 @@ export default function ForgotPasswordPage() {
 
   const handleAutoVerifyOtp = async (code: string) => {
     try {
-      await axios.post(`${API_BASE}/api/auth/verify-reset-otp`, { email, otp: code });
+      await apiClient.post('/api/auth/verify-reset-otp', { email, otp: code });
       setOtpVerified(true);
       toast.showSuccess('OTP Verified', 'Enter your new password below.');
       return { ok: true, message: 'Code verified. Set your new password below.' };
@@ -79,7 +82,7 @@ export default function ForgotPasswordPage() {
     setResetting(true);
     setError('');
     try {
-      await axios.post(`${API_BASE}/api/auth/reset-password`, {
+      await apiClient.post('/api/auth/reset-password', {
         email,
         otp: otpCode,
         password: newPassword,

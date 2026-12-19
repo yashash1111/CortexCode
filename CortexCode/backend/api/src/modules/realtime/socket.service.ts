@@ -1,4 +1,5 @@
 import http from 'http';
+import crypto from 'crypto';
 import { Server as SocketIOServer, type Socket } from 'socket.io';
 import { verifyAccessToken } from '../../shared/utils/jwt';
 import prisma from '../../config/prisma';
@@ -82,6 +83,62 @@ const OFFLINE_GRACE_MS = 15_000;
 
 export function getActiveSocketCountForUser(userId: string): number {
   return activeSocketsByUser.get(userId)?.size || 0;
+}
+
+export function emitSharedConversationMessage(
+  conversationId: string,
+  message: {
+    id: string;
+    role: string;
+    content: string;
+    mode: string;
+    model?: string | null;
+    timestamp: string;
+  }
+): void {
+  if (!ioInstance || !conversationId) return;
+  try {
+    ioInstance.to(`share:conv:${conversationId}`).emit('shared:message', {
+      conversationId,
+      message,
+    });
+  } catch (err) {
+    console.warn('[Socket.IO] Failed to emit shared message:', (err as Error).message);
+  }
+}
+
+export function emitSharedConversationStream(
+  conversationId: string,
+  payload: {
+    type: 'chunk' | 'done';
+    messageId: string;
+    chunk?: string;
+    mode?: string;
+    model?: string | null;
+  }
+): void {
+  if (!ioInstance || !conversationId) return;
+  try {
+    ioInstance.to(`share:conv:${conversationId}`).emit('shared:stream', {
+      conversationId,
+      ...payload,
+    });
+  } catch {
+    // Non-blocking stream broadcast
+  }
+}
+
+export function emitShareLinkRevoked(tokenHash: string): void {
+  if (!ioInstance || !tokenHash) return;
+  try {
+    ioInstance.to(`share:token:${tokenHash}`).emit('shared:revoked', {
+      reason: 'revoked',
+      timestamp: new Date().toISOString(),
+    });
+    ioInstance.in(`share:token:${tokenHash}`).disconnectSockets(true);
+  } catch {
+    // Ignore disconnect errors
+  }
 }
 
 export function disconnectUserSockets(userId: string, reason = 'session_revoked'): void {
@@ -172,6 +229,28 @@ export function initSocketServer(httpServer: http.Server): SocketIOServer {
           : undefined;
       const cookies = parseCookieHeader(socket.handshake.headers.cookie);
       const token = authToken || bearerToken || cookies.accessToken;
+      const shareToken =
+        typeof socket.handshake.auth?.shareToken === 'string'
+          ? socket.handshake.auth.shareToken.trim()
+          : undefined;
+
+      if (!token && shareToken) {
+        if (shareToken.length < 16) {
+          return next(new Error('Invalid share link token.'));
+        }
+        const tokenHash = crypto.createHash('sha256').update(shareToken).digest('hex');
+        const share = await prisma.conversationShare.findUnique({
+          where: { tokenHash },
+          select: { id: true, conversationId: true, revokedAt: true, expiresAt: true },
+        });
+        if (!share || share.revokedAt || (share.expiresAt && share.expiresAt <= new Date())) {
+          return next(new Error('Shared conversation link is invalid, expired, or revoked.'));
+        }
+        socket.data.isShareViewer = true;
+        socket.data.shareTokenHash = tokenHash;
+        socket.data.sharedConversationId = share.conversationId;
+        return next();
+      }
 
       if (!token) {
         return next(new Error('Authentication required for real-time connection.'));
@@ -253,6 +332,19 @@ export function initSocketServer(httpServer: http.Server): SocketIOServer {
   });
 
   io.on('connection', (socket: Socket) => {
+    if (socket.data.isShareViewer) {
+      const sharedConversationId = socket.data.sharedConversationId as string;
+      const shareTokenHash = socket.data.shareTokenHash as string;
+      socket.join(`share:conv:${sharedConversationId}`);
+      socket.join(`share:token:${shareTokenHash}`);
+      socket.emit('shared:connected', {
+        conversationId: sharedConversationId,
+        permission: 'read_only',
+        connectedAt: new Date().toISOString(),
+      });
+      return;
+    }
+
     const userId = socket.data.userId as string;
     const userEmail = (socket.data.email as string) || '';
     const isAdmin = Boolean(socket.data.isAdmin);

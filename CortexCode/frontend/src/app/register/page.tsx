@@ -1,15 +1,11 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import axios from 'axios';
 import { Eye, EyeOff, ArrowLeft, Code2, User, Mail, Lock, GitBranch, Sparkles, ShieldCheck, Check, CheckCircle2, AlertCircle } from 'lucide-react';
 import BackgroundVideo from '@/components/BackgroundVideo';
 import { signInWithGoogleFirebase, signInWithGitHubFirebase, checkFirebaseRedirectResult } from '@/lib/firebase';
-import { getApiUrl } from '@/lib/apiConfig';
-import { apiClient } from '@/lib/apiClient';
-import { useEffect } from 'react';
 
 import { useAuth } from '@/providers/AuthProvider';
 
@@ -24,7 +20,7 @@ export default function RegisterPage() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const router = useRouter();
-  const { user, loading: authLoading, register, setUserProfile } = useAuth();
+  const { user, loading: authLoading, register, loginWithFirebase } = useAuth();
 
   useEffect(() => {
     if (!authLoading && user) {
@@ -35,29 +31,21 @@ export default function RegisterPage() {
   useEffect(() => {
     let active = true;
     checkFirebaseRedirectResult().then(async (res) => {
-      if (!active || !res?.user?.email) return;
-      const userEmail = res.user.email;
-      const userName = res.user.displayName || userEmail.split('@')[0];
-      setUserProfile({ name: userName, email: userEmail });
+      if (!active || !res?.token) return;
+      setLoading(true);
+      setError('');
       try {
-        try {
-          await apiClient.post('/api/auth/register', {
-            name: userName,
-            email: userEmail,
-            password: 'FirebaseOAuthSecret123!',
-          });
-        } catch {
-          await apiClient.post('/api/auth/login', {
-            email: userEmail,
-            password: 'FirebaseOAuthSecret123!',
-          });
-        }
-      } catch { /* ignore fallback */ }
-      localStorage.setItem('cortexcode_start_new_chat', '1');
-      router.replace('/workspace');
+        await loginWithFirebase(res.token);
+        router.replace('/workspace');
+      } catch (err: unknown) {
+        const apiErr = err as { response?: { data?: { error?: { message?: string } } }; message?: string };
+        setError(apiErr.response?.data?.error?.message || apiErr.message || 'OAuth sign-in failed.');
+      } finally {
+        if (active) setLoading(false);
+      }
     });
     return () => { active = false; };
-  }, [router, setUserProfile]);
+  }, [router, loginWithFirebase]);
 
   const getPasswordStrength = () => {
     const checks = {
@@ -105,11 +93,7 @@ export default function RegisterPage() {
 
     try {
       await register(name, email, password);
-
-      // Save prefilled credentials for smooth login redirect
-      sessionStorage.setItem('registered_credentials', JSON.stringify({ email, password }));
-
-      router.push('/login');
+      router.replace('/workspace');
     } catch (err: unknown) {
       const apiErr = err as {
         response?: { data?: { error?: string | { message?: string; issues?: Array<{ message?: string }> } } };
@@ -156,34 +140,14 @@ export default function RegisterPage() {
     try {
       const oauthRes = await signInWithGoogleFirebase();
       if (!oauthRes) return;
-      const { user } = oauthRes;
-      if (!user || !user.email) {
-        throw new Error('Google Sign-In popup did not return a valid email address.');
+      if (!oauthRes.token || !oauthRes.user?.email) {
+        throw new Error('Google Sign-In popup did not return a valid verified session.');
       }
-      const userEmail = user.email;
-      const userName = user.displayName || userEmail.split('@')[0];
-
-      setUserProfile({ name: userName, email: userEmail });
-
-      try {
-        try {
-          await apiClient.post('/api/auth/register', {
-            name: userName,
-            email: userEmail,
-            password: 'FirebaseOAuthSecret123!'
-          });
-        } catch {
-          await apiClient.post('/api/auth/login', {
-            email: userEmail,
-            password: 'FirebaseOAuthSecret123!'
-          });
-        }
-      } catch { /* ignore fallback */ }
-
-      localStorage.setItem('cortexcode_start_new_chat', '1');
+      await loginWithFirebase(oauthRes.token);
       router.replace('/workspace');
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Google registration was cancelled.';
+      const apiErr = err as { response?: { data?: { error?: { message?: string } } }; message?: string };
+      const msg = apiErr.response?.data?.error?.message || (err instanceof Error ? err.message : 'Google registration was cancelled.');
       setError(msg);
     } finally {
       setLoading(false);
@@ -196,34 +160,14 @@ export default function RegisterPage() {
     try {
       const oauthRes = await signInWithGitHubFirebase();
       if (!oauthRes) return;
-      const { user } = oauthRes;
-      if (!user || !user.email) {
-        throw new Error('GitHub Sign-In popup did not return a valid email address.');
+      if (!oauthRes.token || !oauthRes.user?.email) {
+        throw new Error('GitHub Sign-In popup did not return a valid verified session.');
       }
-      const userEmail = user.email;
-      const userName = user.displayName || userEmail.split('@')[0];
-
-      setUserProfile({ name: userName, email: userEmail });
-
-      try {
-        try {
-          await apiClient.post('/api/auth/register', {
-            name: userName,
-            email: userEmail,
-            password: 'FirebaseOAuthSecret123!'
-          });
-        } catch {
-          await apiClient.post('/api/auth/login', {
-            email: userEmail,
-            password: 'FirebaseOAuthSecret123!'
-          });
-        }
-      } catch { /* ignore fallback */ }
-
-      localStorage.setItem('cortexcode_start_new_chat', '1');
+      await loginWithFirebase(oauthRes.token);
       router.replace('/workspace');
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'GitHub registration was cancelled.';
+      const apiErr = err as { response?: { data?: { error?: { message?: string } } }; message?: string };
+      const msg = apiErr.response?.data?.error?.message || (err instanceof Error ? err.message : 'GitHub registration was cancelled.');
       setError(msg);
     } finally {
       setLoading(false);

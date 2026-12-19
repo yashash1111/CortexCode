@@ -5,6 +5,10 @@ import { AIService } from '../../ai/services/aiService';
 import { normalizeChatMode } from '../../ai/services/modePrompts';
 import { ProfileService } from '../../profile/services/profile.service';
 import { MemoryService } from '../../ai/services/memory.service';
+import {
+  emitSharedConversationMessage,
+  emitShareLinkRevoked,
+} from '../../realtime/socket.service';
 
 export interface MessageItemDTO {
   id: string;
@@ -229,7 +233,7 @@ export class ConversationService {
     const activeMode = normalizeChatMode(params.mode);
     const trimmed = params.content.trim();
 
-    return prisma.$transaction(async (tx) => {
+    const result = await prisma.$transaction(async (tx) => {
       let conv = await tx.conversation.findFirst({
         where: { id: params.convId, userId: params.userId },
         include: {
@@ -286,6 +290,9 @@ export class ConversationService {
         mode: activeMode,
       };
     });
+
+    emitSharedConversationMessage(result.conversation.id, result.userMessage);
+    return result;
   }
 
   static async saveAssistantMessage(params: {
@@ -325,7 +332,9 @@ export class ConversationService {
       });
     }
 
-    return toMessageDTO(msg);
+    const dto = toMessageDTO(msg);
+    emitSharedConversationMessage(params.conversationId, dto);
+    return dto;
   }
 
   static async addMessage(
@@ -426,10 +435,19 @@ export class ConversationService {
         ? new Date(Date.now() + Math.min(expiresInHours, 24 * 90) * 60 * 60 * 1000)
         : null;
 
+    const existingActive = await prisma.conversationShare.findMany({
+      where: { conversationId, ownerId: userId, revokedAt: null },
+      select: { tokenHash: true },
+    });
+
     await prisma.conversationShare.updateMany({
       where: { conversationId, ownerId: userId, revokedAt: null },
       data: { revokedAt: new Date() },
     });
+
+    for (const row of existingActive) {
+      emitShareLinkRevoked(row.tokenHash);
+    }
 
     const created = await prisma.conversationShare.create({
       data: {
@@ -466,10 +484,19 @@ export class ConversationService {
       throw err;
     }
 
+    const existingActive = await prisma.conversationShare.findMany({
+      where: { conversationId, ownerId: userId, revokedAt: null },
+      select: { tokenHash: true },
+    });
+
     const result = await prisma.conversationShare.updateMany({
       where: { conversationId, ownerId: userId, revokedAt: null },
       data: { revokedAt: new Date() },
     });
+
+    for (const row of existingActive) {
+      emitShareLinkRevoked(row.tokenHash);
+    }
 
     return { revokedCount: result.count };
   }

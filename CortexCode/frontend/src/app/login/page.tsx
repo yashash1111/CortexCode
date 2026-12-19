@@ -1,17 +1,12 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect, Suspense } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
-import axios from 'axios';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { Eye, EyeOff, ArrowLeft, Zap, Lock, Mail, GitBranch } from 'lucide-react';
 import BackgroundVideo from '@/components/BackgroundVideo';
 import { signInWithGoogleFirebase, signInWithGitHubFirebase, checkFirebaseRedirectResult } from '@/lib/firebase';
-import { getApiUrl } from '@/lib/apiConfig';
-import { apiClient } from '@/lib/apiClient';
 import { useAuth } from '@/providers/AuthProvider';
-import { useSearchParams } from 'next/navigation';
-import { useEffect, Suspense } from 'react';
 
 function sanitizeRedirectTarget(rawTarget: string | null): string {
   if (!rawTarget) return '/workspace';
@@ -31,7 +26,7 @@ function LoginContent() {
   const [loading, setLoading] = useState(false);
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { user, loading: authLoading, login, setUserProfile } = useAuth();
+  const { user, loading: authLoading, login, loginWithFirebase, loginDemo } = useAuth();
 
   const redirectTarget = sanitizeRedirectTarget(
     searchParams.get('redirect') || searchParams.get('next')
@@ -50,46 +45,24 @@ function LoginContent() {
 
   useEffect(() => {
     let active = true;
-    queueMicrotask(() => {
-      try {
-        const saved = sessionStorage.getItem('registered_credentials');
-        if (saved) {
-          const { email: savedEmail, password: savedPassword } = JSON.parse(saved);
-          if (savedEmail) setEmail(savedEmail);
-          if (savedPassword) setPassword(savedPassword);
-          sessionStorage.removeItem('registered_credentials');
-        }
-      } catch { /* ignore */ }
-    });
 
     checkFirebaseRedirectResult().then(async (res) => {
-      if (!active || !res?.user?.email) return;
-      const userEmail = res.user.email;
-      const userName = res.user.displayName || userEmail.split('@')[0];
-      setUserProfile({ name: userName, email: userEmail });
-      void (async () => {
-        try {
-          await apiClient.post(
-            '/api/auth/login',
-            { email: userEmail, password: 'FirebaseOAuthSecret123!' },
-            { timeout: 2500 }
-          );
-        } catch {
-          await apiClient
-            .post(
-              '/api/auth/register',
-              { name: userName, email: userEmail, password: 'FirebaseOAuthSecret123!' },
-              { timeout: 2500 }
-            )
-            .catch(() => {});
-        }
-      })();
-      localStorage.setItem('cortexcode_start_new_chat', '1');
-      router.replace(redirectTarget);
+      if (!active || !res?.token) return;
+      setLoading(true);
+      setError('');
+      try {
+        await loginWithFirebase(res.token);
+        router.replace(redirectTarget);
+      } catch (err: unknown) {
+        const apiErr = err as { response?: { data?: { error?: { message?: string } } }; message?: string };
+        setError(apiErr.response?.data?.error?.message || apiErr.message || 'OAuth sign-in failed.');
+      } finally {
+        if (active) setLoading(false);
+      }
     });
 
     return () => { active = false; };
-  }, [redirectTarget, router, setUserProfile]);
+  }, [redirectTarget, router, loginWithFirebase]);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -125,38 +98,14 @@ function LoginContent() {
     try {
       const oauthRes = await signInWithGoogleFirebase();
       if (!oauthRes) return;
-      const { user } = oauthRes;
-      if (!user || !user.email) {
-        throw new Error('Google Sign-In popup did not return a valid email address.');
+      if (!oauthRes.token || !oauthRes.user?.email) {
+        throw new Error('Google Sign-In popup did not return a valid verified session.');
       }
-      const userEmail = user.email;
-      const userName = user.displayName || userEmail.split('@')[0];
-
-      setUserProfile({ name: userName, email: userEmail });
-
-      void (async () => {
-        try {
-          await apiClient.post(
-            '/api/auth/login',
-            { email: userEmail, password: 'FirebaseOAuthSecret123!' },
-            { timeout: 2500 }
-          );
-        } catch {
-          await apiClient
-            .post(
-              '/api/auth/register',
-              { name: userName, email: userEmail, password: 'FirebaseOAuthSecret123!' },
-              { timeout: 2500 }
-            )
-            .catch(() => {});
-        }
-      })();
-
-      localStorage.setItem('cortexcode_start_new_chat', '1');
+      await loginWithFirebase(oauthRes.token);
       router.replace(redirectTarget);
     } catch (err: unknown) {
-      const firebaseErr = err as { code?: string; message?: string };
-      const msg = firebaseErr?.message || 'Google sign-in was cancelled.';
+      const apiErr = err as { response?: { data?: { error?: { message?: string } } }; message?: string };
+      const msg = apiErr.response?.data?.error?.message || apiErr.message || 'Google sign-in was cancelled.';
       setError(msg);
     } finally {
       setLoading(false);
@@ -169,38 +118,14 @@ function LoginContent() {
     try {
       const oauthRes = await signInWithGitHubFirebase();
       if (!oauthRes) return;
-      const { user } = oauthRes;
-      if (!user || !user.email) {
-        throw new Error('GitHub Sign-In popup did not return a valid email address.');
+      if (!oauthRes.token || !oauthRes.user?.email) {
+        throw new Error('GitHub Sign-In popup did not return a valid verified session.');
       }
-      const userEmail = user.email;
-      const userName = user.displayName || userEmail.split('@')[0];
-
-      setUserProfile({ name: userName, email: userEmail });
-
-      void (async () => {
-        try {
-          await apiClient.post(
-            '/api/auth/login',
-            { email: userEmail, password: 'FirebaseOAuthSecret123!' },
-            { timeout: 2500 }
-          );
-        } catch {
-          await apiClient
-            .post(
-              '/api/auth/register',
-              { name: userName, email: userEmail, password: 'FirebaseOAuthSecret123!' },
-              { timeout: 2500 }
-            )
-            .catch(() => {});
-        }
-      })();
-
-      localStorage.setItem('cortexcode_start_new_chat', '1');
+      await loginWithFirebase(oauthRes.token);
       router.replace(redirectTarget);
     } catch (err: unknown) {
-      const firebaseErr = err as { code?: string; message?: string };
-      const msg = firebaseErr?.message || 'GitHub sign-in was cancelled.';
+      const apiErr = err as { response?: { data?: { error?: { message?: string } } }; message?: string };
+      const msg = apiErr.response?.data?.error?.message || apiErr.message || 'GitHub sign-in was cancelled.';
       setError(msg);
     } finally {
       setLoading(false);
@@ -208,27 +133,17 @@ function LoginContent() {
   };
 
   const handleQuickDemoLogin = async () => {
-    setEmail('guest@cortexcode.ai');
-    setPassword('password123');
     setLoading(true);
     setError('');
-
-    const guestUser = { name: 'Guest Developer', email: 'guest@cortexcode.ai' };
-    setUserProfile(guestUser);
-    localStorage.setItem('accessToken', 'demo_guest_access_token');
-    localStorage.setItem('refreshToken', 'demo_guest_refresh_token');
-
     try {
-      await axios.post(`${getApiUrl()}/api/auth/register`, {
-        name: 'Guest Developer',
-        email: 'guest@cortexcode.ai',
-        password: 'password123',
-      }).catch(() => {});
-    } catch { /* ignore */ }
-
-    localStorage.setItem('cortexcode_start_new_chat', '1');
-    router.replace('/workspace');
-    setLoading(false);
+      await loginDemo();
+      router.replace(redirectTarget);
+    } catch (err: unknown) {
+      const apiErr = err as { response?: { data?: { error?: { message?: string } } }; message?: string };
+      setError(apiErr.response?.data?.error?.message || apiErr.message || 'Quick Demo login is currently unavailable.');
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (

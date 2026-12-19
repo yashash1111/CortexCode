@@ -122,6 +122,60 @@ export class AuthController {
     }
   }
 
+  static async demoLogin(req: Request, res: Response) {
+    try {
+      const { user, accessToken, refreshToken } = await AuthService.demoLogin();
+      setAuthCookies(res, accessToken, refreshToken);
+
+      recordLoginSecurityEvent(req, user).catch(console.error);
+      emitRealtimeEvent({
+        eventId: `user_login_${user.id}_${Date.now()}`,
+        type: 'user_login',
+        userId: user.id,
+        title: 'Demo User Signed In',
+        summary: `${user.email} signed in via Quick Demo`,
+        data: { email: user.email, name: user.name },
+      });
+
+      return res.status(200).json({
+        success: true,
+        message: 'Demo session initialized.',
+        data: { user, accessToken, refreshToken },
+      });
+    } catch (error: any) {
+      const message = AuthController.parseErrorMessage(error);
+      return res.status(403).json({ success: false, error: { message } });
+    }
+  }
+
+  static async firebaseLogin(req: Request, res: Response) {
+    try {
+      const idToken = typeof req.body?.idToken === 'string' ? req.body.idToken : '';
+      const { user, accessToken, refreshToken } = await AuthService.firebaseLogin(idToken);
+      setAuthCookies(res, accessToken, refreshToken);
+
+      recordLoginSecurityEvent(req, user).catch(console.error);
+      emitRealtimeEvent({
+        eventId: `user_login_${user.id}_${Date.now()}`,
+        type: 'user_login',
+        userId: user.id,
+        title: 'User Signed In via OAuth',
+        summary: `${user.email} signed in via Firebase OAuth`,
+        data: { email: user.email, name: user.name },
+      });
+
+      return res.status(200).json({
+        success: true,
+        message: 'OAuth login successful.',
+        data: { user, accessToken, refreshToken },
+      });
+    } catch (error: any) {
+      const status = typeof error?.statusCode === 'number' ? error.statusCode : 401;
+      const message = AuthController.parseErrorMessage(error);
+      return res.status(status).json({ success: false, error: { message } });
+    }
+  }
+
   static async me(req: Request, res: Response) {
     try {
       if (!req.user?.userId) {

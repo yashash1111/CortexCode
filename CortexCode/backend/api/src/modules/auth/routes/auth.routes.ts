@@ -7,6 +7,8 @@ const router = Router();
 
 router.post('/register', authRateLimiter, AuthController.register);
 router.post('/login', authRateLimiter, AuthController.login);
+router.post('/demo-login', authRateLimiter, AuthController.demoLogin);
+router.post('/firebase', authRateLimiter, AuthController.firebaseLogin);
 router.post('/logout', AuthController.logout);
 router.get('/me', authenticate, AuthController.me);
 router.post('/refresh', AuthController.refresh);

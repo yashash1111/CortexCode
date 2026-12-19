@@ -1,10 +1,11 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
-import { Lock, ShieldAlert, ArrowLeft, Bot, User } from 'lucide-react';
-import { getApiUrl } from '@/lib/apiConfig';
+import { io, type Socket } from 'socket.io-client';
+import { Lock, ShieldAlert, ArrowLeft, Bot, User, Radio } from 'lucide-react';
+import { getApiUrl, getRealtimeApiUrl } from '@/lib/apiConfig';
 
 interface SharedMessage {
   id: string;
@@ -31,6 +32,10 @@ export default function SharedConversationPage() {
   const [data, setData] = useState<SharedConversationData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [liveConnected, setLiveConnected] = useState(false);
+  const [streamingContent, setStreamingContent] = useState<string>('');
+  const [streamingModel, setStreamingModel] = useState<string | null>(null);
+  const bottomRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!token) {
@@ -38,6 +43,9 @@ export default function SharedConversationPage() {
       setLoading(false);
       return;
     }
+
+    let cancelled = false;
+    let socket: Socket | null = null;
 
     const apiBase = getApiUrl();
     fetch(`${apiBase}/api/conversations/shared/${encodeURIComponent(token)}`, {
@@ -48,15 +56,70 @@ export default function SharedConversationPage() {
         if (!res.ok || !json?.success) {
           throw new Error(json?.error?.message || 'This shared conversation is unavailable, expired, or revoked.');
         }
+        if (cancelled) return;
         setData(json.data as SharedConversationData);
+
+        const rtUrl = getRealtimeApiUrl();
+        socket = io(rtUrl, {
+          auth: { shareToken: token },
+          withCredentials: false,
+          transports: ['websocket', 'polling'],
+        });
+
+        socket.on('shared:connected', () => {
+          if (!cancelled) setLiveConnected(true);
+        });
+        socket.on('disconnect', () => {
+          if (!cancelled) setLiveConnected(false);
+        });
+        socket.on('shared:stream', (payload: { type?: string; chunk?: string; model?: string | null }) => {
+          if (cancelled || !payload) return;
+          if (payload.type === 'chunk' && typeof payload.chunk === 'string') {
+            setStreamingModel(payload.model || null);
+            setStreamingContent((prev) => prev + payload.chunk);
+          } else if (payload.type === 'done') {
+            setStreamingContent('');
+          }
+        });
+        socket.on('shared:message', (payload: { message?: SharedMessage }) => {
+          if (cancelled || !payload?.message) return;
+          const incoming = payload.message;
+          if (incoming.role === 'assistant') {
+            setStreamingContent('');
+          }
+          setData((prev) => {
+            if (!prev) return prev;
+            if (prev.messages.some((m) => m.id === incoming.id)) return prev;
+            return {
+              ...prev,
+              messages: [...prev.messages, incoming],
+            };
+          });
+        });
+        socket.on('shared:revoked', () => {
+          if (cancelled) return;
+          setLiveConnected(false);
+          setData(null);
+          setError('This shared conversation link has been revoked by its owner.');
+          socket?.disconnect();
+        });
       })
       .catch((err: Error) => {
-        setError(err.message || 'Could not load shared conversation.');
+        if (!cancelled) setError(err.message || 'Could not load shared conversation.');
       })
       .finally(() => {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       });
+
+    return () => {
+      cancelled = true;
+      socket?.disconnect();
+    };
   }, [token]);
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [data?.messages.length, streamingContent]);
 
   return (
     <div className="min-h-screen bg-[var(--bg-main)] text-[var(--text-primary)] flex flex-col">
@@ -74,10 +137,18 @@ export default function SharedConversationPage() {
             {data?.title || 'Shared Conversation'}
           </span>
         </div>
-        <span className="inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full border border-[var(--border-default)] bg-[var(--bg-secondary)] text-[var(--text-muted)]">
-          <Lock size={12} />
-          <span>Read-only snapshot</span>
-        </span>
+        <div className="flex items-center gap-2 shrink-0">
+          {liveConnected && !error && (
+            <span className="inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 text-emerald-500 font-medium">
+              <Radio size={12} className="animate-pulse" />
+              <span>Live</span>
+            </span>
+          )}
+          <span className="inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-full border border-[var(--border-default)] bg-[var(--bg-secondary)] text-[var(--text-muted)]">
+            <Lock size={12} />
+            <span>Read-only</span>
+          </span>
+        </div>
       </header>
 
       <main className="flex-1 max-w-3xl w-full mx-auto px-4 py-8">
@@ -137,6 +208,21 @@ export default function SharedConversationPage() {
                 </div>
               ))
             )}
+
+            {streamingContent && (
+              <div className="rounded-xl p-4 border border-[var(--border-default)] bg-[var(--bg-secondary)]">
+                <div className="flex items-center gap-2 text-xs font-semibold mb-2 text-[var(--text-muted)]">
+                  <Bot size={13} />
+                  <span>CortexCode AI</span>
+                  {streamingModel && <span className="text-[11px] opacity-75">· {streamingModel}</span>}
+                  <span className="ml-auto text-emerald-500 font-normal">Streaming...</span>
+                </div>
+                <div className="text-sm whitespace-pre-wrap leading-relaxed">
+                  {streamingContent}
+                </div>
+              </div>
+            )}
+            <div ref={bottomRef} />
           </div>
         )}
       </main>
