@@ -197,13 +197,28 @@ export class AIGateway {
   }
 
   private static sanitizeMessages(messages: GatewayMessage[], maxInputChars: number): GatewayMessage[] {
-    let remaining = maxInputChars;
-    return messages.map((m) => {
+    const cleanedMessages = messages.map((m) => {
       const cleaned = sanitizeUserPrompt(m.content || '');
       if (m.role === 'user' && detectPromptInjection(cleaned)) {
         console.warn('[AIGateway] Potential prompt-injection pattern detected in user input');
       }
-      const sliced = cleaned.slice(0, Math.max(0, remaining));
+      return { role: m.role, content: cleaned };
+    });
+
+    // Preserve the latest message first so history never truncates the user's current prompt to ""
+    const total = cleanedMessages.reduce((acc, m) => acc + m.content.length, 0);
+    if (total <= maxInputChars) return cleanedMessages;
+
+    const lastIdx = cleanedMessages.length - 1;
+    const lastMsg = cleanedMessages[lastIdx];
+    const lastBudget = Math.min(lastMsg.content.length, Math.max(Math.floor(maxInputChars * 0.4), 2000), maxInputChars);
+    let remaining = Math.max(0, maxInputChars - lastBudget);
+
+    return cleanedMessages.map((m, i) => {
+      if (i === lastIdx) {
+        return { role: m.role, content: m.content.slice(0, lastBudget) };
+      }
+      const sliced = m.content.slice(0, remaining);
       remaining = Math.max(0, remaining - sliced.length);
       return { role: m.role, content: sliced };
     });
@@ -758,6 +773,9 @@ export class AIGateway {
           failedProviderCount += 1;
           if (norm.kind === 'rate_limit') rateLimitedCount += 1;
           errors.push(`${candidate.provider}: ${norm.message}`);
+          if (yieldedText.length > 0) {
+            throw new Error(norm.message);
+          }
         }
       }
 

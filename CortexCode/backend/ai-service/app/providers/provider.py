@@ -48,12 +48,17 @@ def _validate_vectors(vectors: List[List[float]], expected_count: int, expected_
             raise ProviderExecutionError(
                 f"Embedding dimension mismatch at index {idx}: expected {expected_dim}, got {actual}"
             )
-        if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in vec):
+        if not all(
+            not isinstance(v, bool) and isinstance(v, (int, float)) and math.isfinite(v)
+            for v in vec
+        ):
             raise ProviderExecutionError(f"Invalid non-finite float in embedding at index {idx}")
+        if all(v == 0 for v in vec):
+            raise ProviderExecutionError(f"All-zero embedding vector returned at index {idx}")
 
 
 class RealLLMProvider(LLMProvider):
-    GEMINI_DEFAULT_MODELS = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-flash-latest"]
+    GEMINI_DEFAULT_MODELS = ["gemini-2.5-flash", "gemini-flash-latest"]
     OPENAI_DEFAULT_MODEL = "gpt-4o-mini"
 
     def _resolve_provider_order(self, requested: Optional[str]) -> List[str]:
@@ -109,8 +114,12 @@ class RealLLMProvider(LLMProvider):
 
         async with httpx.AsyncClient(timeout=settings.REQUEST_TIMEOUT_SECONDS) as client:
             for model in models:
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-                resp = await client.post(url, json=payload)
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+                resp = await client.post(
+                    url,
+                    headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                    json=payload,
+                )
                 if resp.status_code != 200:
                     last_error = f"Gemini {model} HTTP {resp.status_code}: {resp.text[:300]}"
                     continue
@@ -211,77 +220,106 @@ class RealLLMProvider(LLMProvider):
 
         gemini_key = _get_gemini_key()
         openai_key = _get_openai_key()
+        errors: List[str] = []
 
-        if "gemini" in order and gemini_key:
-            model = (
-                request.model
-                if request.model and request.model.startswith("gemini")
-                else self.GEMINI_DEFAULT_MODELS[0]
-            )
-            payload = self._build_gemini_payload(request)
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent?alt=sse&key={gemini_key}"
-            async with httpx.AsyncClient(timeout=settings.REQUEST_TIMEOUT_SECONDS) as client:
-                async with client.stream("POST", url, json=payload) as resp:
-                    if resp.status_code != 200:
-                        body = await resp.aread()
-                        raise ProviderExecutionError(f"Gemini stream HTTP {resp.status_code}: {body.decode('utf-8', 'ignore')[:300]}")
-                    async for line in resp.aiter_lines():
-                        if not line.startswith("data:"):
-                            continue
-                        raw = line[5:].strip()
-                        if not raw or raw == "[DONE]":
-                            continue
-                        try:
-                            chunk = json.loads(raw)
-                            parts = chunk.get("candidates", [{}])[0].get("content", {}).get("parts", [])
-                            for part in parts:
-                                text = part.get("text")
-                                if text:
-                                    yield text
-                        except json.JSONDecodeError:
-                            continue
-            return
+        for provider_name in order:
+            if provider_name == "gemini" and gemini_key:
+                model = (
+                    request.model
+                    if request.model and request.model.startswith("gemini")
+                    else self.GEMINI_DEFAULT_MODELS[0]
+                )
+                payload = self._build_gemini_payload(request)
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:streamGenerateContent?alt=sse"
+                yielded = False
+                try:
+                    async with httpx.AsyncClient(timeout=settings.REQUEST_TIMEOUT_SECONDS) as client:
+                        async with client.stream(
+                            "POST",
+                            url,
+                            headers={"x-goog-api-key": gemini_key, "Content-Type": "application/json"},
+                            json=payload,
+                        ) as resp:
+                            if resp.status_code != 200:
+                                body = await resp.aread()
+                                raise ProviderExecutionError(f"Gemini stream HTTP {resp.status_code}: {body.decode('utf-8', 'ignore')[:300]}")
+                            async for line in resp.aiter_lines():
+                                if not line.startswith("data:"):
+                                    continue
+                                raw = line[5:].strip()
+                                if not raw or raw == "[DONE]":
+                                    continue
+                                try:
+                                    chunk = json.loads(raw)
+                                    parts = chunk.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+                                    for part in parts:
+                                        text = part.get("text")
+                                        if text:
+                                            yielded = True
+                                            yield text
+                                except json.JSONDecodeError:
+                                    continue
+                    if not yielded:
+                        raise ProviderExecutionError("Gemini stream completed with empty output")
+                    return
+                except Exception as exc:
+                    if yielded:
+                        raise
+                    errors.append(f"gemini: {exc}")
+                    continue
 
-        if "openai" in order and openai_key:
-            model = request.model if request.model and not request.model.startswith("gemini") else self.OPENAI_DEFAULT_MODEL
-            messages = [{"role": m.role, "content": m.content} for m in request.messages]
-            payload = {
-                "model": model,
-                "messages": messages,
-                "temperature": request.temperature,
-                "max_tokens": request.max_tokens or 2048,
-                "stream": True,
-            }
-            async with httpx.AsyncClient(timeout=settings.REQUEST_TIMEOUT_SECONDS) as client:
-                async with client.stream(
-                    "POST",
-                    "https://api.openai.com/v1/chat/completions",
-                    headers={"Authorization": f"Bearer {openai_key}", "Content-Type": "application/json"},
-                    json=payload,
-                ) as resp:
-                    if resp.status_code != 200:
-                        body = await resp.aread()
-                        raise ProviderExecutionError(f"OpenAI stream HTTP {resp.status_code}: {body.decode('utf-8', 'ignore')[:300]}")
-                    async for line in resp.aiter_lines():
-                        if not line.startswith("data:"):
-                            continue
-                        raw = line[5:].strip()
-                        if not raw or raw == "[DONE]":
-                            continue
-                        try:
-                            chunk = json.loads(raw)
-                            delta = chunk.get("choices", [{}])[0].get("delta", {}).get("content")
-                            if delta:
-                                yield delta
-                        except json.JSONDecodeError:
-                            continue
-            return
+            if provider_name == "openai" and openai_key:
+                model = request.model if request.model and not request.model.startswith("gemini") else self.OPENAI_DEFAULT_MODEL
+                messages = [{"role": m.role, "content": m.content} for m in request.messages]
+                payload = {
+                    "model": model,
+                    "messages": messages,
+                    "temperature": request.temperature,
+                    "max_tokens": request.max_tokens or 2048,
+                    "stream": True,
+                }
+                yielded = False
+                try:
+                    async with httpx.AsyncClient(timeout=settings.REQUEST_TIMEOUT_SECONDS) as client:
+                        async with client.stream(
+                            "POST",
+                            "https://api.openai.com/v1/chat/completions",
+                            headers={"Authorization": f"Bearer {openai_key}", "Content-Type": "application/json"},
+                            json=payload,
+                        ) as resp:
+                            if resp.status_code != 200:
+                                body = await resp.aread()
+                                raise ProviderExecutionError(f"OpenAI stream HTTP {resp.status_code}: {body.decode('utf-8', 'ignore')[:300]}")
+                            async for line in resp.aiter_lines():
+                                if not line.startswith("data:"):
+                                    continue
+                                raw = line[5:].strip()
+                                if not raw or raw == "[DONE]":
+                                    continue
+                                try:
+                                    chunk = json.loads(raw)
+                                    delta = chunk.get("choices", [{}])[0].get("delta", {}).get("content")
+                                    if delta:
+                                        yielded = True
+                                        yield delta
+                                except json.JSONDecodeError:
+                                    continue
+                    if not yielded:
+                        raise ProviderExecutionError("OpenAI stream completed with empty output")
+                    return
+                except Exception as exc:
+                    if yielded:
+                        raise
+                    errors.append(f"openai: {exc}")
+                    continue
 
+        if errors:
+            raise ProviderExecutionError("; ".join(errors))
         raise ProviderConfigurationError("No streaming-capable LLM provider key configured")
 
 
 class RealEmbeddingProvider(EmbeddingProvider):
-    GEMINI_EMBED_MODELS = ["gemini-embedding-001", "text-embedding-004"]
+    GEMINI_EMBED_MODELS = ["gemini-embedding-001"]
     OPENAI_EMBED_MODEL = "text-embedding-3-small"
 
     def _resolve_provider_order(self, requested: Optional[str]) -> List[str]:
@@ -307,7 +345,7 @@ class RealEmbeddingProvider(EmbeddingProvider):
 
         async with httpx.AsyncClient(timeout=settings.REQUEST_TIMEOUT_SECONDS) as client:
             for model in models:
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:batchEmbedContents?key={api_key}"
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:batchEmbedContents"
                 requests_payload = [
                     {
                         "model": f"models/{model}",
@@ -316,7 +354,11 @@ class RealEmbeddingProvider(EmbeddingProvider):
                     }
                     for text in inputs
                 ]
-                resp = await client.post(url, json={"requests": requests_payload})
+                resp = await client.post(
+                    url,
+                    headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                    json={"requests": requests_payload},
+                )
                 if resp.status_code != 200:
                     last_error = f"Gemini embed {model} HTTP {resp.status_code}: {resp.text[:300]}"
                     continue

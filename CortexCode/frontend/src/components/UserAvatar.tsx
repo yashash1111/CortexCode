@@ -60,6 +60,8 @@ export function UserAvatar({
       <img
         src={resolved}
         alt={name || email || 'User avatar'}
+        loading="lazy"
+        decoding="async"
         onClick={onClick}
         onError={() => setFailedUrl(resolved)}
         className={`${sizing} object-cover border border-[var(--border-default)] shrink-0`}
@@ -69,6 +71,8 @@ export function UserAvatar({
 
   return (
     <div
+      role="img"
+      aria-label={name || email || 'User avatar'}
       onClick={onClick}
       className={`${sizing} bg-[#2563EB]/10 border border-[#2563EB]/25 text-[#2563EB] flex items-center justify-center ${typography} font-bold shrink-0`}
     >

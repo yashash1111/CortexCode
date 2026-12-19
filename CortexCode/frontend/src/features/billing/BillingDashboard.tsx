@@ -156,7 +156,9 @@ export default function BillingDashboard() {
   const [selectedInvoice, setSelectedInvoice] = useState<PaymentRecord | null>(null);
   const statusCardRef = useRef<HTMLDivElement>(null);
   const setUserProfileRef = useRef(setUserProfile);
-  setUserProfileRef.current = setUserProfile;
+  useEffect(() => {
+    setUserProfileRef.current = setUserProfile;
+  }, [setUserProfile]);
 
   const loadBilling = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
@@ -179,8 +181,8 @@ export default function BillingDashboard() {
           setUserProfileRef.current({ entitlement: statusJson.data.entitlement });
         }
       }
-      if (!plansRes.ok && !statusRes.ok) {
-        setLoadError('Unable to load billing details right now. Please try refreshing.');
+      if (!plansRes.ok || !statusRes.ok) {
+        setLoadError('Unable to load complete billing details right now. Please try refreshing.');
       }
     } catch {
       setLoadError('Network error while loading subscription details.');
@@ -190,7 +192,9 @@ export default function BillingDashboard() {
   }, []);
 
   useEffect(() => {
-    loadBilling();
+    queueMicrotask(() => {
+      void loadBilling();
+    });
   }, [loadBilling]);
 
   const handleManualRefresh = async () => {
@@ -229,6 +233,13 @@ export default function BillingDashboard() {
   };
 
   const handleUpgrade = async (planCode: 'pro_monthly' | 'pro_yearly') => {
+    if (
+      checkoutState.phase === 'creating_order' ||
+      checkoutState.phase === 'awaiting_payment' ||
+      checkoutState.phase === 'verifying'
+    ) {
+      return;
+    }
     setConfirmAction(null);
     setCheckoutState({ phase: 'creating_order', planCode, message: 'Creating secure Razorpay payment order...' });
 

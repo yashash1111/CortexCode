@@ -23,6 +23,7 @@ export class AIQuotaService {
           where: {
             userId,
             createdAt: { gte: startOfDay },
+            status: { notIn: ['rate_limited', 'error'] },
           },
         }),
         prisma.usageLog.aggregate({

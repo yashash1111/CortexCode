@@ -2,8 +2,11 @@ import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import prisma from '../../../config/prisma';
 import { authenticate } from '../../../middleware/auth.middleware';
-import { requireAdmin } from '../../../middleware/rbac.middleware';
-import { requireAdminPermission } from '../services/adminHierarchy';
+import {
+  requireAdminContext,
+  requireAdminPermission,
+  requireUnlockedAdminSession,
+} from '../services/adminHierarchy';
 import {
   ALL_CENTRAL_PROVIDER_IDS,
   CENTRAL_PROVIDERS,
@@ -19,7 +22,7 @@ import { openrouterAdapter } from '../../ai/services/providers/openrouterAdapter
 
 const router = Router();
 
-router.use(authenticate, requireAdmin);
+router.use(authenticate, requireAdminContext, requireUnlockedAdminSession);
 
 const updateProviderSchema = z.object({
   enabled: z.boolean().optional(),

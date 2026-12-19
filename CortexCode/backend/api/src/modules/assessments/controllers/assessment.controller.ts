@@ -1448,18 +1448,18 @@ export class AssessmentController {
           data: { result: resultData }
         });
       } catch (err: any) {
+        if (err?.code === 'STALE_LEASE') {
+          return res.status(409).json({
+            success: false,
+            error: { message: 'Submission lease expired and was superseded by another process.' }
+          });
+        }
         if (session.status === 'SUBMITTING') session.status = 'ACTIVE';
         if (claimedInDb) {
           await prisma.assessmentSession.updateMany({
             where: { id: sessionId, status: 'SUBMITTING', submissionLeaseToken: leaseToken },
             data: { status: 'ACTIVE', submissionLeaseToken: null, submissionLeaseExpiresAt: null }
           }).catch(() => {});
-        }
-        if (err?.code === 'STALE_LEASE') {
-          return res.status(409).json({
-            success: false,
-            error: { message: 'Submission lease expired and was superseded by another process.' }
-          });
         }
         throw err;
       } finally {

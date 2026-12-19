@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { FileCode, Folder, Sparkles, Bug, ChevronRight, CheckCircle, ShieldAlert, Code } from 'lucide-react';
-import axios from 'axios';
+import { apiClient } from '@/lib/apiClient';
 
 // Sample tree structure representing repo files
 const mockFiles = [
@@ -25,14 +25,13 @@ export default function CodeExplorerPage() {
     setAnalysisResult(null);
 
     try {
-      const token = localStorage.getItem('accessToken');
-      const res = await axios.post(
-        `${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001'}/api/repositories/ai/${type}`,
+      const res = await apiClient.post(
+        `/api/repositories/ai/${type}`,
         {
           file: selectedFile.path,
-          code: selectedFile.content
+          code: selectedFile.content,
         },
-        { headers: { Authorization: `Bearer ${token}` } }
+        { timeout: 30000 }
       );
 
       if (res.data.success && res.data.data.content) {

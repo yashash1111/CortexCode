@@ -246,7 +246,7 @@ export class AuthController {
     try {
       const challengeToken = typeof req.body?.challengeToken === 'string' ? req.body.challengeToken : '';
       const existing = await AuthChallengeService.findActiveAdminChallenge(challengeToken);
-      if (!existing || existing.purpose !== 'ADMIN_LOGIN_OTP' || existing.consumedAt || !existing.userId) {
+      if (!existing || existing.purpose !== 'ADMIN_LOGIN_OTP' || existing.consumedAt || existing.invalidatedAt || !existing.userId) {
         return res.status(401).json({
           success: false,
           error: { message: 'Admin login challenge is invalid or completed. Please sign in again.' },
@@ -576,9 +576,13 @@ export class AuthController {
         return res.status(401).json({ success: false, error: { message: 'Authentication required.' } });
       }
 
-      const { currentPassword, newPassword } = req.body;
-      if (!currentPassword || !newPassword || newPassword.length < 6) {
-        return res.status(400).json({ success: false, error: { message: 'Please provide current password and a new password with at least 6 characters.' } });
+      const { currentPassword, newPassword } = req.body ?? {};
+      if (typeof currentPassword !== 'string' || !currentPassword || typeof newPassword !== 'string') {
+        return res.status(400).json({ success: false, error: { message: 'Current password and new password are required.' } });
+      }
+      const strength = validatePasswordStrength(newPassword);
+      if (!strength.valid) {
+        return res.status(400).json({ success: false, error: { message: strength.message } });
       }
 
       const user = await AuthService.changePassword(userId, currentPassword, newPassword);

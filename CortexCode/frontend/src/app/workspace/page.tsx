@@ -164,13 +164,15 @@ function WorkspaceContent() {
   const [activeConvId, setActiveConvId] = useState<string | null>(DEFAULT_CONV_ID);
   const [messages, setMessages] = useState<WorkspaceMessage[]>(DEFAULT_WELCOME_MSG);
   const [hydrated, setHydrated] = useState(false);
+  const [inputMessage, setInputMessage] = useState('');
+  const chatRequestIdRef = useRef(0);
   const backendOfflineRef = useRef(
     typeof window !== 'undefined' && sessionStorage.getItem('cortexcode_backend_offline') === '1'
   );
 
   // Fast startup probe so the first chat/image message never stalls waiting for an offline backend
   useEffect(() => {
-    fetch('/api/backend-health', { signal: AbortSignal.timeout(500) })
+    fetch('/api/backend-health', { signal: AbortSignal.timeout(5000) })
       .then((r) => {
         if (!r.ok) {
           backendOfflineRef.current = true;
@@ -267,7 +269,11 @@ function WorkspaceContent() {
     try {
       const userKey = user?.email ? `cortexcode_selected_model_${user.email.toLowerCase()}` : null;
       const saved = (userKey && localStorage.getItem(userKey)) || localStorage.getItem('cortexcode_selected_model');
-      if (saved) setSelectedModel(saved);
+      if (saved) {
+        queueMicrotask(() => {
+          setSelectedModel(saved);
+        });
+      }
     } catch { /* ignore */ }
   }, [user?.email]);
 
@@ -280,7 +286,6 @@ function WorkspaceContent() {
       }
     } catch { /* ignore */ }
   };
-  const [inputMessage, setInputMessage] = useState('');
 
   useEffect(() => {
     if (!hydrated) return;
@@ -936,10 +941,11 @@ function WorkspaceContent() {
       return;
     }
 
+    chatRequestIdRef.current += 1;
     const chatRequestId =
       typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
         ? `ws-${crypto.randomUUID()}`
-        : `ws-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        : `ws-${chatRequestIdRef.current}`;
 
     try {
       const makeStreamRequest = (signal: AbortSignal) =>

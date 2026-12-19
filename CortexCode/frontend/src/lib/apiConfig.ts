@@ -45,31 +45,34 @@ export const getRealtimeApiUrl = (): string => {
  * so Authorization Bearer tokens are never leaked to unrelated third-party origins.
  */
 export const isTrustedApiTarget = (requestUrl?: string, baseURL?: string): boolean => {
-  if (!requestUrl) return true;
-  // Relative path against our configured baseURL
-  if (!/^https?:\/\//i.test(requestUrl)) {
-    if (!baseURL || baseURL === '') return true;
-    const allowedBases = [getApiUrl(), getRealtimeApiUrl()].filter(Boolean);
-    return allowedBases.some((b) => baseURL.startsWith(b));
+  const allowedOrigins = [getApiUrl(), getRealtimeApiUrl()]
+    .filter(Boolean)
+    .map((u) => {
+      try {
+        return new URL(u).origin;
+      } catch {
+        return '';
+      }
+    })
+    .filter(Boolean);
+
+  if (typeof window !== 'undefined') {
+    allowedOrigins.push(window.location.origin);
   }
 
-  try {
-    const parsed = new URL(requestUrl);
-    if (typeof window !== 'undefined' && parsed.origin === window.location.origin) {
-      return true;
+  const isOriginAllowed = (urlStr: string): boolean => {
+    try {
+      const origin = new URL(urlStr).origin;
+      return allowedOrigins.includes(origin);
+    } catch {
+      return false;
     }
-    const allowedOrigins = [getApiUrl(), getRealtimeApiUrl()]
-      .filter(Boolean)
-      .map((u) => {
-        try {
-          return new URL(u).origin;
-        } catch {
-          return '';
-        }
-      })
-      .filter(Boolean);
-    return allowedOrigins.includes(parsed.origin);
-  } catch {
-    return false;
+  };
+
+  if (!requestUrl || !/^https?:\/\//i.test(requestUrl)) {
+    if (!baseURL || baseURL === '') return true;
+    return isOriginAllowed(baseURL);
   }
+
+  return isOriginAllowed(requestUrl);
 };

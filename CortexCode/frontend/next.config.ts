@@ -8,7 +8,7 @@ const nextConfig: NextConfig = {
       process.env.VERCEL === '1'
         ? 'https://cortexcode-api-8t3c.onrender.com'
         : 'http://localhost:3001';
-    const rawBackendUrl = (process.env.NEXT_PUBLIC_API_URL || defaultBackendUrl)
+    const rawBackendUrl = (process.env.INTERNAL_API_URL || process.env.NEXT_PUBLIC_API_URL || defaultBackendUrl)
       .trim()
       .replace(/^["']|["']$/g, '')
       .replace(/\/+$/, '');
@@ -104,6 +104,26 @@ const nextConfig: NextConfig = {
       {
         source: '/api/support/:path*',
         destination: `${backendUrl}/api/support/:path*`,
+      },
+      {
+        source: '/api/ai/:path*',
+        destination: `${backendUrl}/api/ai/:path*`,
+      },
+      {
+        source: '/api/memories',
+        destination: `${backendUrl}/api/memories`,
+      },
+      {
+        source: '/api/memories/:path*',
+        destination: `${backendUrl}/api/memories/:path*`,
+      },
+      {
+        source: '/api/assessments',
+        destination: `${backendUrl}/api/assessments`,
+      },
+      {
+        source: '/api/assessments/:path*',
+        destination: `${backendUrl}/api/assessments/:path*`,
       },
       {
         source: '/api/backend-health',

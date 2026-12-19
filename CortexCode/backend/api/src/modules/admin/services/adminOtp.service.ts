@@ -2,12 +2,13 @@ import crypto from 'crypto';
 import prisma from '../../../config/prisma';
 import { EmailDispatcherService } from '../../notifications/services/emailDispatcher.service';
 import { renderBrandedEmail } from '../../notifications/services/emailTemplates';
+import { hmacSha256Hex } from '../../auth/services/authChallenge.service';
 
 const OTP_EXPIRY_MINUTES = 10;
 const OTP_COOLDOWN_SECONDS = 15;
 
 export function hashOtpCode(code: string): string {
-  return crypto.createHash('sha256').update(code.trim()).digest('hex');
+  return hmacSha256Hex('admin_otp', code.trim());
 }
 
 async function sendAdminEmail(to: string, subject: string, text: string, userId: string) {
@@ -120,10 +121,10 @@ export class AdminOtpService {
       return false;
     }
 
-    await prisma.adminOTPVerification.update({
-      where: { id: record.id },
+    const claim = await prisma.adminOTPVerification.updateMany({
+      where: { id: record.id, usedAt: null },
       data: { usedAt: new Date() },
     });
-    return true;
+    return claim.count === 1;
   }
 }

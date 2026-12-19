@@ -1,5 +1,6 @@
 import type { Queue, Worker } from 'bullmq';
 import { checkRedisHealth, connection } from '../../config/redis';
+import prisma from '../../config/prisma';
 
 interface QueueMetricSnapshot {
   name: string;
@@ -80,6 +81,27 @@ export async function initBackgroundWorkers(): Promise<boolean> {
       if (!registeredQueues.includes(q)) {
         registeredQueues.push(q);
       }
+    }
+
+    // Reconcile stale IngestionJob rows left in queued/processing from prior crashes so dedupeKey doesn't permanently block re-runs
+    try {
+      const staleBefore = new Date(Date.now() - 15 * 60_000);
+      const reconciled = await prisma.ingestionJob.updateMany({
+        where: {
+          status: { in: ['queued', 'processing'] },
+          updatedAt: { lt: staleBefore },
+        },
+        data: {
+          status: 'failed',
+          error: 'Stale job reconciled after worker restart',
+          completedAt: new Date(),
+        },
+      });
+      if (reconciled.count > 0) {
+        console.warn(`[Workers] Reconciled ${reconciled.count} stale IngestionJob(s).`);
+      }
+    } catch {
+      // Non-fatal if DB is temporarily unreachable at boot
     }
 
     workersInitialized = true;

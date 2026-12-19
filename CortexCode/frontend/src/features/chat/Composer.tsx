@@ -97,7 +97,10 @@ export default function Composer({
   const fetchModelStatuses = useCallback(async (forceRefresh = false) => {
     setCheckingModels(true);
     try {
-      const res = await fetch(`/api/models/status${forceRefresh ? '?refresh=1' : ''}`, { cache: 'no-store' });
+      const res = await fetch(`/api/models/status${forceRefresh ? '?refresh=1' : ''}`, {
+        cache: 'no-store',
+        signal: AbortSignal.timeout(10000),
+      });
       const json = await res.json().catch(() => ({}));
       if (res.ok && json?.success && Array.isArray(json?.data?.models)) {
         const map: Record<string, ModelStatusItem> = {};
@@ -112,7 +115,9 @@ export default function Composer({
   }, []);
 
   useEffect(() => {
-    void fetchModelStatuses(false);
+    queueMicrotask(() => {
+      void fetchModelStatuses(false);
+    });
     const interval = setInterval(() => void fetchModelStatuses(false), 60_000);
     return () => clearInterval(interval);
   }, [fetchModelStatuses]);
@@ -160,9 +165,15 @@ export default function Composer({
       try {
         const form = new FormData();
         form.append('file', file);
-        const ingestRes = await fetch('/api/ingest', { method: 'POST', body: form });
+        const ingestRes = await fetch('/api/ingest', {
+          method: 'POST',
+          body: form,
+          signal: AbortSignal.timeout(30000),
+        });
         const ingestJson = await ingestRes.json().catch(() => ({}));
-        if (ingestRes.ok && ingestJson?.success && ingestJson?.data) {
+        if (!ingestRes.ok) {
+          toast.showError('File Processing Failed', ingestJson?.error?.message || `Could not process ${file.name}.`);
+        } else if (ingestJson?.success && ingestJson?.data) {
           if (typeof ingestJson.data.extractedText === 'string') {
             attached.extractedText = ingestJson.data.extractedText;
           }
@@ -170,7 +181,9 @@ export default function Composer({
             attached.preview = `data:${ingestJson.data.mediaPart.mimeType};base64,${ingestJson.data.mediaPart.data}`;
           }
         }
-      } catch { /* fall back to filename metadata */ }
+      } catch {
+        toast.showError('File Processing Failed', `Network timeout or error while processing ${file.name}.`);
+      }
     }
 
     return attached;
@@ -190,7 +203,7 @@ export default function Composer({
     }
 
     if (processed.length > 0) {
-      setAttachedFiles([...attachedFiles, ...processed]);
+      setAttachedFiles([...attachedFiles, ...processed].slice(0, MAX_FILES));
       toast.showSuccess(
         processed.length === 1 ? 'File Attached' : `${processed.length} Files Attached`,
         processed.map(f => f.name).join(', ')

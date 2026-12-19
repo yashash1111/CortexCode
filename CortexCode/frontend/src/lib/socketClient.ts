@@ -100,7 +100,9 @@ export function getRealtimeSocket(): Socket | null {
 
   if (socketInstance) {
     if (!socketInstance.connected && !socketInstance.active) {
-      socketInstance.auth = { token: readAccessToken() };
+      socketInstance.auth = (cb: (data: { token: string | null }) => void) => {
+    cb({ token: readAccessToken() ?? null });
+  };
       notifyStatus({ state: 'connecting', error: null });
       socketInstance.connect();
     }
@@ -119,7 +121,7 @@ export function getRealtimeSocket(): Socket | null {
     reconnectionDelayMax: 10000,
     timeout: 10000,
     auth: (cb) => {
-      cb({ token: readAccessToken() });
+      cb({ token: readAccessToken() ?? null });
     },
   });
 
@@ -191,7 +193,9 @@ export function getRealtimeSocket(): Socket | null {
 
 export function refreshRealtimeSocketAuth(): void {
   if (!socketInstance) return;
-  socketInstance.auth = { token: readAccessToken() };
+  socketInstance.auth = (cb: (data: { token: string | null }) => void) => {
+    cb({ token: readAccessToken() ?? null });
+  };
   if (socketInstance.connected) {
     socketInstance.disconnect();
   }
@@ -204,7 +208,9 @@ export function reconnectRealtimeSocket(): void {
     getRealtimeSocket();
     return;
   }
-  socketInstance.auth = { token: readAccessToken() };
+  socketInstance.auth = (cb: (data: { token: string | null }) => void) => {
+    cb({ token: readAccessToken() ?? null });
+  };
   notifyStatus({ state: 'connecting', isAdminAuthorized: false, error: null });
   socketInstance.connect();
 }

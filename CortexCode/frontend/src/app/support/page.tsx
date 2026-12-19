@@ -24,6 +24,7 @@ import { ProtectedRoute } from '@/features/auth/ProtectedRoute';
 import { apiClient } from '@/lib/apiClient';
 import {
   getRealtimeSocket,
+  isDuplicateRealtimeEvent,
   type RealtimeAdminEvent,
 } from '@/lib/socketClient';
 import { useToast } from '@/providers/ToastProvider';
@@ -83,6 +84,9 @@ function UserSupportCenterInner() {
   const [failedThumbIds, setFailedThumbIds] = useState<Record<string, boolean>>({});
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const detailAbortRef = useRef<AbortController | null>(null);
+  const detailReqSeqRef = useRef(0);
+  const hasConnectedOnceRef = useRef(false);
 
   const loadTickets = useCallback(async () => {
     setListError(null);
@@ -97,45 +101,76 @@ function UserSupportCenterInner() {
         setTickets(res.data.data.tickets || []);
         setTotalUnread(res.data.data.totalUnread || 0);
       }
-    } catch (err: any) {
-      setListError(err?.response?.data?.error?.message || 'Failed to load support tickets.');
+    } catch (err: unknown) {
+      setListError(getSupportApiError(err, 'Failed to load support tickets.'));
     } finally {
       setLoadingList(false);
     }
   }, [search, statusFilter]);
 
   const loadDetail = useCallback(async (ticketId: string) => {
+    detailAbortRef.current?.abort();
+    const controller = new AbortController();
+    detailAbortRef.current = controller;
+    const seq = ++detailReqSeqRef.current;
+
     setLoadingDetail(true);
+    setFailedThumbIds({});
     try {
-      const res = await apiClient.get(`/api/support/tickets/${ticketId}`);
+      const res = await apiClient.get(`/api/support/tickets/${ticketId}`, {
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted || seq !== detailReqSeqRef.current) return;
       if (res.data?.success) {
         setDetail(res.data.data);
-        setTickets((prev) =>
-          prev.map((t) => (t.id === ticketId ? { ...t, userUnreadCount: 0 } : t))
-        );
+        setTickets((prev) => {
+          const target = prev.find((t) => t.id === ticketId);
+          const clearedUnread = target?.userUnreadCount || 0;
+          if (clearedUnread > 0) {
+            setTotalUnread((u) => Math.max(0, u - clearedUnread));
+          }
+          return prev.map((t) => (t.id === ticketId ? { ...t, userUnreadCount: 0 } : t));
+        });
       }
-    } catch (err: any) {
-      toast.showError('Load Failed', err?.response?.data?.error?.message || 'Could not load ticket conversation.');
+    } catch (err: unknown) {
+      const apiErr = err as { name?: string; code?: string };
+      if (apiErr?.name === 'CanceledError' || apiErr?.code === 'ERR_CANCELED' || controller.signal.aborted) {
+        return;
+      }
+      toast.showError('Load Failed', getSupportApiError(err, 'Could not load ticket conversation.'));
     } finally {
-      setLoadingDetail(false);
+      if (!controller.signal.aborted && seq === detailReqSeqRef.current) {
+        setLoadingDetail(false);
+      }
     }
   }, [toast]);
 
   useEffect(() => {
-    void loadTickets();
+    queueMicrotask(() => {
+      void loadTickets();
+    });
   }, [loadTickets]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
     const tid = params.get('ticket');
-    if (tid) setSelectedId(tid);
+    if (tid) {
+      queueMicrotask(() => {
+        setSelectedId(tid);
+      });
+    }
   }, []);
 
   useEffect(() => {
     if (selectedId) {
-      void loadDetail(selectedId);
+      queueMicrotask(() => {
+        void loadDetail(selectedId);
+      });
     }
+    return () => {
+      detailAbortRef.current?.abort();
+    };
   }, [selectedId, loadDetail]);
 
   useEffect(() => {
@@ -146,8 +181,12 @@ function UserSupportCenterInner() {
   useEffect(() => {
     const socket = getRealtimeSocket();
     if (!socket) return;
+    if (socket.connected) {
+      hasConnectedOnceRef.current = true;
+    }
     const onUserEvent = (evt: RealtimeAdminEvent) => {
       if (evt?.type !== 'support_ticket') return;
+      if (evt.eventId && isDuplicateRealtimeEvent(evt.eventId)) return;
       void loadTickets();
       const evtTicketId = String(evt?.data?.ticketId || evt?.entityId || '');
       if (selectedId && evtTicketId === selectedId) {
@@ -158,6 +197,10 @@ function UserSupportCenterInner() {
       }
     };
     const onReconnect = () => {
+      if (!hasConnectedOnceRef.current) {
+        hasConnectedOnceRef.current = true;
+        return;
+      }
       void loadTickets();
       if (selectedId) void loadDetail(selectedId);
     };
@@ -212,8 +255,8 @@ function UserSupportCenterInner() {
         setDetail(created);
         void loadTickets();
       }
-    } catch (err: any) {
-      toast.showError('Submission Failed', err?.response?.data?.error?.message || 'Could not submit support ticket.');
+    } catch (err: unknown) {
+      toast.showError('Submission Failed', getSupportApiError(err, 'Could not submit support ticket.'));
     } finally {
       setCreating(false);
       setCreateProgress(null);
@@ -245,8 +288,8 @@ function UserSupportCenterInner() {
         setReplyFiles([]);
         void loadTickets();
       }
-    } catch (err: any) {
-      toast.showError('Message Failed', err?.response?.data?.error?.message || 'Could not send message.');
+    } catch (err: unknown) {
+      toast.showError('Message Failed', getSupportApiError(err, 'Could not send message.'));
     } finally {
       setSendingReply(false);
       setReplyProgress(null);
@@ -268,8 +311,8 @@ function UserSupportCenterInner() {
         );
         void loadTickets();
       }
-    } catch (err: any) {
-      toast.showError('Update Failed', err?.response?.data?.error?.message || 'Could not update status.');
+    } catch (err: unknown) {
+      toast.showError('Update Failed', getSupportApiError(err, 'Could not update status.'));
     } finally {
       setUpdatingStatus(false);
       setConfirmStatus(null);
@@ -585,7 +628,7 @@ function UserSupportCenterInner() {
                         {msg.attachments && msg.attachments.length > 0 && (
                           <div className="flex flex-wrap gap-2 pt-1">
                             {msg.attachments.map((att, idx) => {
-                              const isImg = att.mimeType.startsWith('image/');
+                              const isImg = Boolean(att.mimeType?.startsWith('image/'));
                               return (
                                 <button
                                   key={att.id}
@@ -872,6 +915,11 @@ function UserSupportCenterInner() {
       )}
     </div>
   );
+}
+
+function getSupportApiError(err: unknown, fallback: string): string {
+  const apiErr = err as { response?: { data?: { error?: { message?: string } } } };
+  return apiErr?.response?.data?.error?.message || fallback;
 }
 
 export default function SupportPage() {

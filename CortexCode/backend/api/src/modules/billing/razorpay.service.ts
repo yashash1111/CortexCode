@@ -190,7 +190,7 @@ export class RazorpayBillingService {
       throw err;
     }
 
-    if (paymentRecord.status === 'captured') {
+    if (paymentRecord.status === 'captured' || paymentRecord.status === 'refunded') {
       const ent = await EntitlementService.getUserEntitlement(userId);
       return { alreadyProcessed: true, entitlement: ent, payment: paymentRecord };
     }
@@ -216,8 +216,11 @@ export class RazorpayBillingService {
 
     if (gatewayPayment.status !== 'captured') {
       const isFailed = gatewayPayment.status === 'failed';
-      await prisma.payment.update({
-        where: { id: paymentRecord.id },
+      await prisma.payment.updateMany({
+        where: {
+          id: paymentRecord.id,
+          status: { in: ['created', 'pending'] },
+        },
         data: {
           razorpayPaymentId: payload.razorpay_payment_id,
           status: isFailed ? 'failed' : 'pending',
@@ -257,8 +260,12 @@ export class RazorpayBillingService {
     }
 
     const result = await prisma.$transaction(async (tx) => {
-      const updatedPayment = await tx.payment.update({
-        where: { id: paymentRecord.id },
+      const claimed = await tx.payment.updateMany({
+        where: {
+          id: paymentRecord.id,
+          userId,
+          status: { in: ['created', 'pending', 'failed'] },
+        },
         data: {
           razorpayPaymentId: payload.razorpay_payment_id,
           razorpaySignature: payload.razorpay_signature,
@@ -268,6 +275,20 @@ export class RazorpayBillingService {
         },
       });
 
+      const updatedPayment = await tx.payment.findUniqueOrThrow({
+        where: { id: paymentRecord.id },
+      });
+
+      if (claimed.count !== 1) {
+        return {
+          alreadyProcessed: true as const,
+          updatedPayment,
+          expiresAt: null as Date | null,
+          changeType: 'renewed' as const,
+          subscriptionId: '',
+        };
+      }
+
       const activation = await EntitlementService.activateProSubscription(tx, {
         userId,
         planId: paymentRecord.plan.id,
@@ -276,8 +297,13 @@ export class RazorpayBillingService {
         paymentId: updatedPayment.id,
       });
 
-      return { updatedPayment, ...activation };
+      return { alreadyProcessed: activation.alreadyActivated, updatedPayment, ...activation };
     });
+
+    if (result.alreadyProcessed) {
+      const ent = await EntitlementService.getUserEntitlement(userId);
+      return { alreadyProcessed: true, entitlement: ent, payment: result.updatedPayment };
+    }
 
     const amountDisplay = `${paymentRecord.currency} ${(result.updatedPayment.amount / 100).toFixed(2)}`;
     emitRealtimeEvent({
@@ -307,13 +333,13 @@ export class RazorpayBillingService {
       entityId: result.subscriptionId,
       userId,
       title: `Subscription ${result.changeType.charAt(0).toUpperCase() + result.changeType.slice(1)}`,
-      summary: `${paymentRecord.plan.name} active until ${result.expiresAt.toISOString().slice(0, 10)}`,
+      summary: `${paymentRecord.plan.name} active until ${result.expiresAt!.toISOString().slice(0, 10)}`,
       data: {
         subscriptionId: result.subscriptionId,
         planCode: paymentRecord.plan.code,
         changeType: result.changeType,
         status: 'active',
-        expiresAt: result.expiresAt.toISOString(),
+        expiresAt: result.expiresAt!.toISOString(),
       },
     });
 
@@ -359,14 +385,9 @@ export class RazorpayBillingService {
     const eventType = payload.event || 'unknown';
     const paymentEntity = payload.payload?.payment?.entity;
     const refundEntity = payload.payload?.refund?.entity;
-    const fallbackId = `${eventType}:${String(paymentEntity?.id || refundEntity?.id || Date.now())}`;
+    const bodyDigest = crypto.createHash('sha256').update(rawBody).digest('hex').slice(0, 24);
+    const fallbackId = `${eventType}:${String(paymentEntity?.id || refundEntity?.id || bodyDigest)}`;
     const eventId = eventIdHeader || fallbackId;
-
-    // Idempotency check
-    const existingEvent = await prisma.paymentWebhookEvent.findUnique({ where: { eventId } });
-    if (existingEvent) {
-      return { duplicate: true, eventId, eventType };
-    }
 
     let webhookSubOutcome: {
       changeType: 'created' | 'renewed' | 'upgraded' | 'downgraded';
@@ -375,29 +396,36 @@ export class RazorpayBillingService {
     } | null = null;
     let refundedPaymentInfo: { id: string; userId: string; amount: number; currency: string; orderId: string } | null = null;
 
-    await prisma.$transaction(async (tx) => {
-      await tx.paymentWebhookEvent.create({
-        data: {
-          eventId,
-          eventType,
-          payload: payload as unknown as Prisma.InputJsonValue,
-        },
-      });
-
-      if (eventType === 'payment.captured' && paymentEntity) {
-        const orderId = String(paymentEntity.order_id || '');
-        const paymentId = String(paymentEntity.id || '');
-        const paymentRecord = await tx.payment.findUnique({
-          where: { razorpayOrderId: orderId },
-          include: { plan: true },
+    try {
+      await prisma.$transaction(async (tx) => {
+        await tx.paymentWebhookEvent.create({
+          data: {
+            eventId,
+            eventType,
+            payload: payload as unknown as Prisma.InputJsonValue,
+          },
         });
-        if (paymentRecord && paymentRecord.status !== 'captured') {
+
+        if (eventType === 'payment.captured' && paymentEntity) {
+          if (paymentEntity.status && String(paymentEntity.status) !== 'captured') {
+            return;
+          }
+          const orderId = String(paymentEntity.order_id || '');
+          const paymentId = String(paymentEntity.id || '');
+          const paymentRecord = await tx.payment.findUnique({
+            where: { razorpayOrderId: orderId },
+            include: { plan: true },
+          });
           if (
+            paymentRecord &&
             Number(paymentEntity.amount) === paymentRecord.amount &&
             String(paymentEntity.currency || '') === paymentRecord.currency
           ) {
-            const updated = await tx.payment.update({
-              where: { id: paymentRecord.id },
+            const claimed = await tx.payment.updateMany({
+              where: {
+                id: paymentRecord.id,
+                status: { in: ['created', 'pending', 'failed'] },
+              },
               data: {
                 razorpayPaymentId: paymentId,
                 status: 'captured',
@@ -405,48 +433,87 @@ export class RazorpayBillingService {
                 capturedAt: new Date(),
               },
             });
-            webhookSubOutcome = await EntitlementService.activateProSubscription(tx, {
-              userId: paymentRecord.userId,
-              planId: paymentRecord.plan.id,
-              planCode: paymentRecord.plan.code,
-              billingPeriodDays: paymentRecord.plan.billingPeriodDays,
-              paymentId: updated.id,
-            });
+            if (claimed.count === 1 && paymentRecord.userId) {
+              const activation = await EntitlementService.activateProSubscription(tx, {
+                userId: paymentRecord.userId,
+                planId: paymentRecord.plan.id,
+                planCode: paymentRecord.plan.code,
+                billingPeriodDays: paymentRecord.plan.billingPeriodDays,
+                paymentId: paymentRecord.id,
+              });
+              if (!activation.alreadyActivated) {
+                webhookSubOutcome = {
+                  changeType: activation.changeType,
+                  subscriptionId: activation.subscriptionId,
+                  expiresAt: activation.expiresAt,
+                };
+              }
+            }
+          }
+        } else if (eventType === 'payment.failed' && paymentEntity) {
+          const orderId = String(paymentEntity.order_id || '');
+          await tx.payment.updateMany({
+            where: { razorpayOrderId: orderId, status: { in: ['created', 'pending'] } },
+            data: {
+              razorpayPaymentId: paymentEntity.id ? String(paymentEntity.id) : undefined,
+              status: 'failed',
+              failureReason: paymentEntity.error_description
+                ? String(paymentEntity.error_description)
+                : 'Payment failed at gateway.',
+            },
+          });
+        } else if (
+          (eventType === 'refund.processed' ||
+            eventType === 'payment.refunded' ||
+            (eventType === 'refund.created' && String(refundEntity?.status || '') === 'processed')) &&
+          (refundEntity || paymentEntity)
+        ) {
+          const paymentId = String(refundEntity?.payment_id || paymentEntity?.id || '');
+          const paymentRecord = paymentId
+            ? await tx.payment.findUnique({ where: { razorpayPaymentId: paymentId } })
+            : null;
+          if (paymentRecord && paymentRecord.status === 'captured') {
+            const refundAmount = Number(
+              refundEntity?.amount ?? paymentEntity?.amount_refunded ?? paymentRecord.amount
+            );
+            const isFullRefund = Number.isFinite(refundAmount) && refundAmount >= paymentRecord.amount;
+            if (isFullRefund) {
+              const claimedRefund = await tx.payment.updateMany({
+                where: { id: paymentRecord.id, status: 'captured' },
+                data: { status: 'refunded' },
+              });
+              if (claimedRefund.count === 1 && paymentRecord.userId) {
+                await EntitlementService.revokeProEntitlement(
+                  tx,
+                  paymentRecord.userId,
+                  'refunded',
+                  paymentRecord.id
+                );
+                refundedPaymentInfo = {
+                  id: paymentRecord.id,
+                  userId: paymentRecord.userId,
+                  amount: paymentRecord.amount,
+                  currency: paymentRecord.currency,
+                  orderId: paymentRecord.razorpayOrderId,
+                };
+              }
+            } else {
+              await tx.payment.update({
+                where: { id: paymentRecord.id },
+                data: {
+                  failureReason: `Partial refund processed (${refundAmount} ${paymentRecord.currency})`,
+                },
+              });
+            }
           }
         }
-      } else if (eventType === 'payment.failed' && paymentEntity) {
-        const orderId = String(paymentEntity.order_id || '');
-        await tx.payment.updateMany({
-          where: { razorpayOrderId: orderId, status: { not: 'captured' } },
-          data: {
-            razorpayPaymentId: paymentEntity.id ? String(paymentEntity.id) : undefined,
-            status: 'failed',
-            failureReason: paymentEntity.error_description
-              ? String(paymentEntity.error_description)
-              : 'Payment failed at gateway.',
-          },
-        });
-      } else if ((eventType === 'refund.created' || eventType === 'refund.processed') && refundEntity) {
-        const paymentId = String(refundEntity.payment_id || '');
-        const paymentRecord = await tx.payment.findUnique({
-          where: { razorpayPaymentId: paymentId },
-        });
-        if (paymentRecord) {
-          await tx.payment.update({
-            where: { id: paymentRecord.id },
-            data: { status: 'refunded' },
-          });
-          await EntitlementService.revokeProEntitlement(tx, paymentRecord.userId, 'refunded');
-          refundedPaymentInfo = {
-            id: paymentRecord.id,
-            userId: paymentRecord.userId,
-            amount: paymentRecord.amount,
-            currency: paymentRecord.currency,
-            orderId: paymentRecord.razorpayOrderId,
-          };
-        }
+      });
+    } catch (err: unknown) {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+        return { duplicate: true, eventId, eventType };
       }
-    });
+      throw err;
+    }
 
     if (eventType === 'payment.captured' && paymentEntity) {
       const orderId = String(paymentEntity.order_id || '');
@@ -461,7 +528,7 @@ export class RazorpayBillingService {
           action: 'captured',
           entityType: 'payment',
           entityId: paymentRow.id,
-          userId: paymentRow.userId,
+          userId: paymentRow.userId || undefined,
           title: 'Payment Captured',
           summary: `${paymentRow.plan.name} • ${paymentRow.currency} ${(paymentRow.amount / 100).toFixed(2)}`,
           data: {
@@ -485,7 +552,7 @@ export class RazorpayBillingService {
             action: outcome.changeType,
             entityType: 'subscription',
             entityId: outcome.subscriptionId,
-            userId: paymentRow.userId,
+            userId: paymentRow.userId || undefined,
             title: `Subscription ${outcome.changeType.charAt(0).toUpperCase() + outcome.changeType.slice(1)}`,
             summary: `${paymentRow.plan.name} active until ${outcome.expiresAt.toISOString().slice(0, 10)}`,
             data: {
@@ -497,29 +564,31 @@ export class RazorpayBillingService {
             },
           });
         }
-        const amountStr = `₹${(paymentRow.amount / 100).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`;
-        const invoiceNo = `CC-INV-${paymentRow.id.replace(/-/g, '').slice(0, 8).toUpperCase()}`;
-        void NotificationService.notify({
-          userId: paymentRow.userId,
-          eventId: `billing_captured_${paymentRow.id}`,
-          type: 'billing',
-          category: 'billing',
-          title: `${paymentRow.plan.name} Activated`,
-          content: `Payment of ${amountStr} confirmed (${invoiceNo}). Your Pro features are now active.`,
-          link: '/billing',
-          email: buildBillingEmail({
-            name: paymentRow.user.name,
-            subject: `CortexCode Receipt & Activation — ${paymentRow.plan.name}`,
-            title: 'Payment Confirmed & Plan Activated',
-            message: `Thank you! Your payment of ${amountStr} for ${paymentRow.plan.name} has been captured and your subscription is now active.`,
-            details: [
-              { label: 'Plan', value: paymentRow.plan.name },
-              { label: 'Amount Paid', value: amountStr },
-              { label: 'Invoice No', value: invoiceNo },
-              { label: 'Order ID', value: paymentRow.razorpayOrderId },
-            ],
-          }),
-        }).catch(() => {});
+        if (paymentRow.userId) {
+          const amountStr = `₹${(paymentRow.amount / 100).toLocaleString('en-IN', { minimumFractionDigits: 2 })}`;
+          const invoiceNo = `CC-INV-${paymentRow.id.replace(/-/g, '').slice(0, 8).toUpperCase()}`;
+          void NotificationService.notify({
+            userId: paymentRow.userId,
+            eventId: `billing_captured_${paymentRow.id}`,
+            type: 'billing',
+            category: 'billing',
+            title: `${paymentRow.plan.name} Activated`,
+            content: `Payment of ${amountStr} confirmed (${invoiceNo}). Your Pro features are now active.`,
+            link: '/billing',
+            email: buildBillingEmail({
+              name: paymentRow.user?.name || 'Developer',
+              subject: `CortexCode Receipt & Activation — ${paymentRow.plan.name}`,
+              title: 'Payment Confirmed & Plan Activated',
+              message: `Thank you! Your payment of ${amountStr} for ${paymentRow.plan.name} has been captured and your subscription is now active.`,
+              details: [
+                { label: 'Plan', value: paymentRow.plan.name },
+                { label: 'Amount Paid', value: amountStr },
+                { label: 'Invoice No', value: invoiceNo },
+                { label: 'Order ID', value: paymentRow.razorpayOrderId },
+              ],
+            }),
+          }).catch(() => {});
+        }
       }
     } else if (eventType === 'payment.failed' && paymentEntity) {
       const orderId = String(paymentEntity.order_id || '');
@@ -534,7 +603,7 @@ export class RazorpayBillingService {
           action: 'failed',
           entityType: 'payment',
           entityId: paymentRow.id,
-          userId: paymentRow.userId,
+          userId: paymentRow.userId || undefined,
           title: 'Payment Failed',
           summary: `${paymentRow.plan.name} payment failed (${paymentRow.currency} ${(paymentRow.amount / 100).toFixed(2)})`,
           data: {
@@ -546,26 +615,28 @@ export class RazorpayBillingService {
             status: 'failed',
           },
         });
-        void NotificationService.notify({
-          userId: paymentRow.userId,
-          eventId: `billing_failed_${paymentRow.id}`,
-          type: 'billing',
-          category: 'billing',
-          title: 'Payment Failed',
-          content: `Your payment for ${paymentRow.plan.name} could not be completed. ${paymentRow.failureReason || 'Please retry from Billing.'}`,
-          link: '/billing',
-          email: buildBillingEmail({
-            name: paymentRow.user.name,
-            subject: `CortexCode Payment Failed — ${paymentRow.plan.name}`,
-            title: 'Payment Could Not Be Completed',
-            message: `We could not process your payment for ${paymentRow.plan.name}. Reason: ${paymentRow.failureReason || 'Gateway failure'}.`,
-            details: [
-              { label: 'Plan', value: paymentRow.plan.name },
-              { label: 'Order ID', value: paymentRow.razorpayOrderId },
-            ],
-            ctaLabel: 'Retry Payment',
-          }),
-        }).catch(() => {});
+        if (paymentRow.userId) {
+          void NotificationService.notify({
+            userId: paymentRow.userId,
+            eventId: `billing_failed_${paymentRow.id}`,
+            type: 'billing',
+            category: 'billing',
+            title: 'Payment Failed',
+            content: `Your payment for ${paymentRow.plan.name} could not be completed. ${paymentRow.failureReason || 'Please retry from Billing.'}`,
+            link: '/billing',
+            email: buildBillingEmail({
+              name: paymentRow.user?.name || 'Developer',
+              subject: `CortexCode Payment Failed — ${paymentRow.plan.name}`,
+              title: 'Payment Could Not Be Completed',
+              message: `We could not process your payment for ${paymentRow.plan.name}. Reason: ${paymentRow.failureReason || 'Gateway failure'}.`,
+              details: [
+                { label: 'Plan', value: paymentRow.plan.name },
+                { label: 'Order ID', value: paymentRow.razorpayOrderId },
+              ],
+              ctaLabel: 'Retry Payment',
+            }),
+          }).catch(() => {});
+        }
       }
     } else if (refundedPaymentInfo) {
       const ref = refundedPaymentInfo as { id: string; userId: string; amount: number; currency: string; orderId: string };

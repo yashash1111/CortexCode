@@ -1,8 +1,9 @@
+import asyncio
 import json
-from typing import Optional
+from typing import Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, model_validator
 from app.main import verify_token
 from app.providers.provider import (
     get_llm_provider,
@@ -19,19 +20,25 @@ router = APIRouter(dependencies=[Depends(verify_token)])
 
 
 class ParseDocRequest(BaseModel):
-    file_type: str  # "pdf" | "markdown"
-    source_path: str
-    content_base64: Optional[str] = None
-    text: Optional[str] = None
-    chunk_size: int = 1200
-    chunk_overlap: int = 180
+    file_type: Literal["pdf", "md", "markdown"]
+    source_path: str = Field(..., min_length=1, max_length=512)
+    content_base64: Optional[str] = Field(default=None, max_length=28_000_000)
+    text: Optional[str] = Field(default=None, max_length=2_000_000)
+    chunk_size: int = Field(default=1200, ge=100, le=8000)
+    chunk_overlap: int = Field(default=180, ge=0, le=2000)
+
+    @model_validator(mode="after")
+    def validate_chunk_params(self):
+        if self.chunk_overlap >= self.chunk_size:
+            raise ValueError("chunk_overlap must be smaller than chunk_size")
+        return self
 
 
 class ParseCodeRequest(BaseModel):
-    file_path: str
-    content: str
-    language: Optional[str] = None
-    max_chunk_chars: int = 2000
+    file_path: str = Field(..., min_length=1, max_length=512)
+    content: str = Field(..., max_length=2_000_000)
+    language: Optional[str] = Field(default=None, max_length=64)
+    max_chunk_chars: int = Field(default=2000, ge=200, le=16000)
 
 
 @router.post("/code/parse-and-chunk")
@@ -43,8 +50,10 @@ async def parse_and_chunk_code_endpoint(request: ParseCodeRequest):
             language=request.language,
             max_chunk_chars=request.max_chunk_chars,
         )
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Code parsing failed: {exc}")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception:
+        raise HTTPException(status_code=500, detail="Code parsing failed")
 
 
 @router.post("/docs/parse-and-chunk")
@@ -72,8 +81,8 @@ async def parse_and_chunk_doc(request: ParseDocRequest):
         raise ValueError(f"Unsupported file_type: {request.file_type}")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Document parsing failed: {exc}")
+    except Exception:
+        raise HTTPException(status_code=500, detail="Document parsing failed")
 
 
 @router.post("/embed")
@@ -99,8 +108,17 @@ async def chat(request: ChatRequest):
                 async for token in provider.stream(request):
                     yield f"data: {json.dumps({'content': token})}\n\n"
                 yield "data: [DONE]\n\n"
-            except Exception as exc:
+            except asyncio.CancelledError:
+                return
+            except ProviderConfigurationError as exc:
                 yield f"data: {json.dumps({'error': str(exc)})}\n\n"
+                yield "data: [DONE]\n\n"
+            except ProviderExecutionError:
+                yield f"data: {json.dumps({'error': 'AI provider stream failed'})}\n\n"
+                yield "data: [DONE]\n\n"
+            except Exception:
+                yield f"data: {json.dumps({'error': 'Internal streaming error'})}\n\n"
+                yield "data: [DONE]\n\n"
 
         return StreamingResponse(event_generator(), media_type="text/event-stream")
 
@@ -119,6 +137,8 @@ async def explain(request: ChatRequest):
     provider = get_llm_provider(request.provider or settings.LLM_PROVIDER)
     try:
         return await provider.generate(request)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     except ProviderConfigurationError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
     except ProviderExecutionError as exc:
@@ -130,6 +150,8 @@ async def find_bugs(request: ChatRequest):
     provider = get_llm_provider(request.provider or settings.LLM_PROVIDER)
     try:
         return await provider.generate(request)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     except ProviderConfigurationError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
     except ProviderExecutionError as exc:

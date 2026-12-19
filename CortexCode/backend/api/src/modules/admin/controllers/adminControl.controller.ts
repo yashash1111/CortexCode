@@ -161,6 +161,7 @@ export class AdminControlController {
         sortOrder: (req.query.sortOrder as 'asc' | 'desc') || 'desc',
         page: req.query.page ? Number(req.query.page) : 1,
         limit: req.query.limit ? Number(req.query.limit) : 20,
+        includeMainSuperAdmin: Boolean(req.adminContext?.isMainSuperAdmin),
       });
       return res.json({ success: true, data });
     } catch {
@@ -170,12 +171,18 @@ export class AdminControlController {
 
   static async getUserDetail(req: Request, res: Response) {
     try {
-      const user = await AdminDashboardService.getUserDetail(req.params.userId);
+      const user = await AdminDashboardService.getUserDetail(
+        req.params.userId,
+        Boolean(req.adminContext?.isMainSuperAdmin)
+      );
       if (!user) {
         return res.status(404).json({ success: false, error: { message: 'User not found.' } });
       }
       return res.json({ success: true, data: user });
-    } catch {
+    } catch (err: any) {
+      if (err?.status === 403) {
+        return res.status(403).json({ success: false, error: { message: err.message } });
+      }
       return res.status(500).json({ success: false, error: { message: 'Failed to load user detail.' } });
     }
   }
@@ -207,9 +214,11 @@ export class AdminControlController {
     }
   }
 
-  static async getLiveSessions(_req: Request, res: Response) {
+  static async getLiveSessions(req: Request, res: Response) {
     try {
-      const data = await AdminDashboardService.getLivePresenceAndSessions();
+      const data = await AdminDashboardService.getLivePresenceAndSessions(
+        Boolean(req.adminContext?.isMainSuperAdmin)
+      );
       return res.json({ success: true, data });
     } catch {
       return res.status(500).json({ success: false, error: { message: 'Failed to load live sessions.' } });
@@ -291,7 +300,12 @@ export class AdminControlController {
       const page = req.query.page ? Number(req.query.page) : 1;
       const limit = req.query.limit ? Number(req.query.limit) : 30;
       const action = req.query.action ? String(req.query.action) : undefined;
-      const data = await AdminDashboardService.listAuditLogs(page, limit, action);
+      const data = await AdminDashboardService.listAuditLogs(
+        page,
+        limit,
+        action,
+        Boolean(req.adminContext?.isMainSuperAdmin)
+      );
       return res.json({ success: true, data });
     } catch {
       return res.status(500).json({ success: false, error: { message: 'Failed to load audit logs.' } });

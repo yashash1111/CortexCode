@@ -25,7 +25,7 @@ export async function enqueueResumeAnalysisJob(params: {
         storagePath,
       },
       {
-        jobId: `resume:${analysisId}`,
+        jobId: `resume_${analysisId}`,
         attempts: 2,
         backoff: { type: 'exponential', delay: 2000 },
         removeOnComplete: 50,

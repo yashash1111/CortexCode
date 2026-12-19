@@ -4,7 +4,7 @@ import { use, useState, useEffect } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { MessageSquare, Code2, ArrowLeft, RefreshCw, LogOut, CheckCircle2 } from 'lucide-react';
-import axios from 'axios';
+import { apiClient } from '@/lib/apiClient';
 import { ThemeSwitcher } from '@/components/ThemeSwitcher';
 
 export default function RepositoryLayout({
@@ -22,43 +22,37 @@ export default function RepositoryLayout({
   const [indexSuccess, setIndexSuccess] = useState(false);
 
   useEffect(() => {
+    const controller = new AbortController();
     const fetchRepoDetails = async () => {
       try {
-        const token = localStorage.getItem('accessToken');
-        // No token = demo mode, skip API call entirely
-        if (!token || token === 'null' || token === 'undefined') return;
-        const res = await axios.get(
-          `${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001'}/api/repositories/${unwrappedParams.repositoryId}`,
-          { headers: { Authorization: `Bearer ${token}` } }
+        const res = await apiClient.get(
+          `/api/repositories/${unwrappedParams.repositoryId}`,
+          { signal: controller.signal, timeout: 15000 }
         );
         if (res.data?.success) {
           setRepoName(res.data.data.name || 'Repository');
         }
       } catch {
-        // Silently ignore — demo workspace doesn't require auth
+        // Ignore if aborted or unauthenticated
       }
     };
     fetchRepoDetails();
+    return () => controller.abort();
   }, [unwrappedParams.repositoryId]);
 
   const handleIndexRepo = async () => {
     setIsIndexing(true);
     setIndexSuccess(false);
     try {
-      const token = localStorage.getItem('accessToken');
-      if (!token || token === 'null' || token === 'undefined') {
-        setIsIndexing(false);
-        return;
-      }
-      await axios.post(
-        `${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001'}/api/repositories/${unwrappedParams.repositoryId}/ai/index`,
+      await apiClient.post(
+        `/api/repositories/${unwrappedParams.repositoryId}/ai/index`,
         {},
-        { headers: { Authorization: `Bearer ${token}` } }
+        { timeout: 30000 }
       );
       setIndexSuccess(true);
       setTimeout(() => setIndexSuccess(false), 4000);
     } catch {
-      // Silently ignore in demo mode
+      // Surface failure via non-success state
     } finally {
       setIsIndexing(false);
     }

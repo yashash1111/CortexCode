@@ -8,8 +8,9 @@ import type {
   MockInterviewSession,
 } from './interview.types';
 
-function extractErr(err: any, fallback: string): Error {
-  const msg = err?.response?.data?.error?.message || err?.message || fallback;
+function extractErr(err: unknown, fallback: string): Error {
+  const apiErr = err as { response?: { data?: { error?: { message?: string } } }; message?: string };
+  const msg = apiErr?.response?.data?.error?.message || apiErr?.message || fallback;
   return new Error(msg);
 }
 
@@ -154,7 +155,10 @@ export async function streamInterviewAnswer(
   payload: { answer: string; code?: string; language?: string; action: 'answer' | 'clarification' },
   callbacks: StreamAnswerCallbacks
 ): Promise<void> {
-  const token = typeof window !== 'undefined' ? localStorage.getItem('accessToken') : null;
+  const token =
+    typeof window !== 'undefined'
+      ? sessionStorage.getItem('accessToken') || localStorage.getItem('accessToken')
+      : null;
   const url = `${getApiUrl().replace(/\/$/, '')}/api/mock-interviews/sessions/${sessionId}/answer/stream`;
 
   const res = await fetch(url, {
@@ -207,7 +211,7 @@ export async function streamInterviewAnswer(
           } else if (currentEvent === 'error') {
             throw new Error(parsed.message || 'Interview streaming failed.');
           }
-        } catch (parseErr: any) {
+        } catch (parseErr: unknown) {
           if (currentEvent === 'error') throw parseErr;
         }
       }

@@ -1,11 +1,12 @@
 import 'dotenv/config';
 import http from 'http';
-import app from './app';
+import app, { markServerDraining } from './app';
 import { closeRedisConnection } from './config/redis';
 import prisma from './config/prisma';
 import { validateAIConfigAtStartup } from './modules/ai/services/aiConfig';
+import { validateBackendEnvAtStartup } from './config/env';
 import { getOtpHmacSecretStatus } from './modules/auth/services/authChallenge.service';
-import { initSocketServer } from './modules/realtime/socket.service';
+import { closeSocketServer, initSocketServer } from './modules/realtime/socket.service';
 import {
   attachRedisWorkerLifecycle,
   initBackgroundWorkers,
@@ -15,6 +16,7 @@ import { refreshInfraHealthSnapshot } from './modules/admin/services/infraHealth
 
 const PORT = process.env.PORT || 3001;
 
+validateBackendEnvAtStartup();
 validateAIConfigAtStartup();
 const otpSecretStatus = getOtpHmacSecretStatus();
 if (process.env.NODE_ENV === 'production' && (!otpSecretStatus.configured || !otpSecretStatus.strong)) {
@@ -36,9 +38,12 @@ httpServer.listen(Number(PORT), '0.0.0.0', async () => {
 });
 
 async function gracefulShutdown(signal: string) {
-  console.log(`[Server] Received ${signal}. Closing workers, Redis, and HTTP server...`);
-  await shutdownBackgroundWorkers();
-  await closeRedisConnection();
+  markServerDraining();
+  console.log(`[Server] Received ${signal}. Draining readiness, closing workers, Socket.IO, Redis, Prisma, and HTTP server...`);
+  await shutdownBackgroundWorkers().catch(() => {});
+  await closeSocketServer().catch(() => {});
+  await closeRedisConnection().catch(() => {});
+  await prisma.$disconnect().catch(() => {});
   httpServer.close(() => {
     process.exit(0);
   });

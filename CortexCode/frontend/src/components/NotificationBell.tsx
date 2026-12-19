@@ -82,7 +82,19 @@ export default function NotificationBell({
         params: { page: targetPage, limit: 15 },
       });
       if (res.data?.success && res.data?.data) {
-        const rows = (res.data.data.notifications || []).map((n: any) => ({
+        const rows = (res.data.data.notifications || []).map(
+          (n: {
+            id: string;
+            type?: string;
+            category?: string;
+            title: string;
+            content: string;
+            createdAt: string;
+            read?: boolean;
+            link?: string;
+            emailStatus?: string;
+            pushStatus?: string;
+          }) => ({
           id: n.id,
           type: (n.type || 'system') as AppNotificationType,
           category: n.category,
@@ -118,29 +130,51 @@ export default function NotificationBell({
   }, []);
 
   useEffect(() => {
-    void fetchNotifications(1, false);
+    let disposed = false;
+    let ringTimer: number | null = null;
+    queueMicrotask(() => {
+      if (!disposed) void fetchNotifications(1, false);
+    });
     const interval = setInterval(() => {
-      void fetchNotifications(1, false);
+      if (!disposed) {
+        queueMicrotask(() => {
+      if (!disposed) void fetchNotifications(1, false);
+    });
+      }
     }, 30_000);
 
     let unsubscribePush = () => {};
     void subscribeForegroundPush(() => {
+      if (disposed) return;
       setRinging(true);
-      setTimeout(() => setRinging(false), 700);
-      void fetchNotifications(1, false);
+      if (ringTimer !== null) window.clearTimeout(ringTimer);
+      ringTimer = window.setTimeout(() => {
+        if (!disposed) setRinging(false);
+      }, 700);
+      queueMicrotask(() => {
+      if (!disposed) void fetchNotifications(1, false);
+    });
     }).then((unsub) => {
-      unsubscribePush = unsub;
+      if (disposed) {
+        unsub();
+      } else {
+        unsubscribePush = unsub;
+      }
     });
 
     return () => {
+      disposed = true;
       clearInterval(interval);
+      if (ringTimer !== null) window.clearTimeout(ringTimer);
       unsubscribePush();
     };
   }, [fetchNotifications]);
 
   useEffect(() => {
     if (isOpen && view === 'preferences' && !prefs) {
-      void fetchPreferences();
+      queueMicrotask(() => {
+        void fetchPreferences();
+      });
     }
   }, [isOpen, view, prefs, fetchPreferences]);
 
@@ -272,8 +306,9 @@ export default function NotificationBell({
             : 'bg-[var(--bg-card)] hover:bg-[var(--bg-secondary)] border-[var(--border-default)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
         }`}
         title="Notifications"
-        aria-label="Notifications"
+        aria-label={`Notifications${unreadCount > 0 ? ` (${unreadCount} unread)` : ''}`}
         aria-expanded={isOpen}
+        aria-haspopup="dialog"
       >
         <Bell size={18} className={ringing ? 'animate-bounce' : ''} />
         {unreadCount > 0 && (

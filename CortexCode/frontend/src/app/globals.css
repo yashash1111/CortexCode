@@ -713,16 +713,35 @@ body {
   -webkit-overflow-scrolling: touch;
 }
 
-/* Mobile & Tablet Viewport + Safe Area Ergonomics */
+/* Mobile & Tablet Viewport + Safe Area Ergonomics + Trackpad Back/Forward Swipe Guard */
 html,
 body {
   max-width: 100%;
-  overflow-x: hidden;
+  overflow-x: clip;
+  overscroll-behavior-x: none;
   -webkit-tap-highlight-color: transparent;
 }
 
 @supports (padding: max(0px)) {
   .safe-bottom-pad {
     padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+  }
+}
+
+/* Keyboard Focus Visibility */
+:where(button, a, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--focus-ring, #2563EB);
+  outline-offset: 2px;
+}
+
+/* Respect Reduced Motion Accessibility Preferences */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

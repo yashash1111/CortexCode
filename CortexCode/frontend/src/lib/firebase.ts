@@ -81,13 +81,10 @@ async function resolveGitHubEmail(
       }
     }
   } catch {
-    // Fall back to noreply address below
+    // Do not fabricate synthetic emails
   }
 
-  const fallbackHandle = (result.user.displayName || result.user.uid || "github-user")
-    .toLowerCase()
-    .replace(/[^a-z0-9-]/g, "");
-  return `${fallbackHandle || "github-user"}@users.noreply.github.com`;
+  return "";
 }
 
 async function formatOAuthResult(
@@ -159,7 +156,17 @@ export async function checkFirebaseRedirectResult(): Promise<FirebaseOAuthResult
     const isGitHub = result.providerId === "github.com" ||
       result.user.providerData.some((p) => p.providerId === "github.com");
     return await formatOAuthResult(result, isGitHub);
-  } catch {
+  } catch (err: unknown) {
+    const fbErr = err as { code?: string; message?: string };
+    if (fbErr?.code === "auth/account-exists-with-different-credential") {
+      throw new Error("An account already exists with the same email address using a different sign-in method.");
+    }
+    if (fbErr?.code === "auth/cancelled-popup-request" || fbErr?.code === "auth/popup-closed-by-user") {
+      throw new Error("OAuth sign-in was cancelled.");
+    }
+    if (fbErr?.message) {
+      throw new Error(fbErr.message);
+    }
     return null;
   }
 }

@@ -196,10 +196,10 @@ export function SupportFilePicker({
         </div>
       )}
 
-      {typeof uploadProgress === 'number' && uploadProgress > 0 && uploadProgress < 100 && (
+      {typeof uploadProgress === 'number' && uploadProgress > 0 && uploadProgress <= 100 && (
         <div className="space-y-1">
           <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-            <span>Uploading attachments...</span>
+            <span>{uploadProgress === 100 ? 'Finalizing attachment upload...' : 'Uploading attachments...'}</span>
             <span className="font-semibold text-[#2563EB]">{uploadProgress}%</span>
           </div>
           <div className="h-1.5 w-full rounded-full bg-[var(--bg-secondary)] overflow-hidden">

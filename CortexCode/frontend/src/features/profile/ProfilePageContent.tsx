@@ -41,6 +41,7 @@ import {
 import { apiClient } from '@/lib/apiClient';
 import { IndiaLocationSelector } from '@/components/IndiaLocationSelector';
 import { useToast } from '@/providers/ToastProvider';
+import { useAuth } from '@/providers/AuthProvider';
 import { UserAvatar, resolveAvatarUrl } from '@/components/UserAvatar';
 import { ActivityHeatmap } from './ActivityHeatmap';
 import {
@@ -121,8 +122,19 @@ const SKILL_LEVELS: ProfileSkill['level'][] = [
   'expert',
 ];
 
+function getApiErrMsg(err: unknown, fallback: string): string {
+  const apiErr = err as { response?: { data?: { error?: { message?: string }; message?: string } }; message?: string };
+  return (
+    apiErr?.response?.data?.error?.message ||
+    apiErr?.response?.data?.message ||
+    apiErr?.message ||
+    fallback
+  );
+}
+
 export function ProfilePageContent() {
   const globalToast = useToast();
+  const { setUserProfile } = useAuth();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const coverFileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -133,10 +145,14 @@ export function ProfilePageContent() {
   const [activity, setActivity] = useState<ActivityResponse | null>(null);
   const [comprehensive, setComprehensive] = useState<ComprehensiveActivityData | null>(null);
   const [connected, setConnected] = useState<ConnectedAccountsData | null>(null);
-  const [billing, setBilling] = useState<any | null>(null);
+  const [billing, setBilling] = useState<{
+    entitlement?: { isPro?: boolean; planCode?: string; activeUntil?: string | null };
+    subscription?: { status?: string; activeUntil?: string | null } | null;
+  } | null>(null);
 
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [showAvatarViewer, setShowAvatarViewer] = useState(false);
+  const [avatarViewerBroken, setAvatarViewerBroken] = useState(false);
   const [showCoverPicker, setShowCoverPicker] = useState(false);
   const [customCoverUrl, setCustomCoverUrl] = useState('');
 
@@ -247,15 +263,17 @@ export function ProfilePageContent() {
       setComprehensive(compRes);
       setConnected(connRes);
       setBilling(billRes);
-    } catch (err: any) {
-      setError(err?.response?.data?.message || err?.message || 'Failed to load profile.');
+    } catch (err: unknown) {
+      setError(getApiErrMsg(err, 'Failed to load profile.'));
     } finally {
       setLoading(false);
     }
   }, [hydrateFromUser]);
 
   useEffect(() => {
-    loadAll();
+    queueMicrotask(() => {
+      void loadAll();
+    });
   }, [loadAll]);
 
   const completion = useMemo(() => {
@@ -278,7 +296,10 @@ export function ProfilePageContent() {
   }, [profile, education, college, skills.length, githubUrl, websiteUrl, location]);
 
   const coverStyle = useMemo(() => {
-    const raw = (profile?.preferences as any)?.coverImageUrl || customCoverUrl || COVER_PRESETS[0].value;
+    const raw =
+      (profile?.preferences as { coverImageUrl?: string } | undefined)?.coverImageUrl ||
+      customCoverUrl ||
+      COVER_PRESETS[0].value;
     if (raw.startsWith('http://') || raw.startsWith('https://') || raw.startsWith('/') || raw.startsWith('data:image/')) {
       return {
         backgroundImage: `linear-gradient(to bottom, rgba(0,0,0,0.12), rgba(0,0,0,0.45)), url(${raw})`,
@@ -292,17 +313,19 @@ export function ProfilePageContent() {
   const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 5 * 1024 * 1024) {
-      showNotice('error', 'Avatar must be 5 MB or smaller.');
+    if (file.size > 2 * 1024 * 1024) {
+      showNotice('error', 'Avatar must be 2 MB or smaller.');
       return;
     }
     setUploadingAvatar(true);
     try {
       const updated = await uploadProfileAvatar(file);
       hydrateFromUser(updated);
+      setUserProfile({ avatarUrl: updated.avatarUrl ?? null });
+      setAvatarViewerBroken(false);
       showNotice('success', 'Profile photo updated.');
-    } catch (err: any) {
-      showNotice('error', err?.response?.data?.message || 'Failed to upload avatar.');
+    } catch (err: unknown) {
+      showNotice('error', getApiErrMsg(err, 'Failed to upload avatar.'));
     } finally {
       setUploadingAvatar(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -314,9 +337,11 @@ export function ProfilePageContent() {
     try {
       const updated = await removeProfileAvatar();
       hydrateFromUser(updated);
+      setUserProfile({ avatarUrl: null });
+      setShowAvatarViewer(false);
       showNotice('success', 'Profile photo removed.');
-    } catch (err: any) {
-      showNotice('error', err?.response?.data?.message || 'Failed to remove avatar.');
+    } catch (err: unknown) {
+      showNotice('error', getApiErrMsg(err, 'Failed to remove avatar.'));
     } finally {
       setUploadingAvatar(false);
     }
@@ -325,12 +350,12 @@ export function ProfilePageContent() {
   const handleSaveCover = async (coverValue: string) => {
     setSavingSection('cover');
     try {
-      const updated = await saveProfilePreferences({ coverImageUrl: coverValue } as any);
+      const updated = await saveProfilePreferences({ coverImageUrl: coverValue } as Partial<ProfilePreferences>);
       hydrateFromUser(updated);
       setShowCoverPicker(false);
       showNotice('success', 'Cover theme saved.');
-    } catch (err: any) {
-      showNotice('error', err?.response?.data?.message || 'Failed to save cover.');
+    } catch (err: unknown) {
+      showNotice('error', getApiErrMsg(err, 'Failed to save cover.'));
     } finally {
       setSavingSection(null);
     }
@@ -354,8 +379,8 @@ export function ProfilePageContent() {
       hydrateFromUser(updated);
       setEditingPersonal(false);
       showNotice('success', 'Personal details saved.');
-    } catch (err: any) {
-      showNotice('error', err?.response?.data?.message || 'Failed to update personal info.');
+    } catch (err: unknown) {
+      showNotice('error', getApiErrMsg(err, 'Failed to update personal info.'));
     } finally {
       setSavingSection(null);
     }
@@ -373,12 +398,12 @@ export function ProfilePageContent() {
         education: education.trim(),
         college: college.trim(),
         achievements,
-      } as any);
+      } as Partial<ProfilePreferences>);
       hydrateFromUser(updated);
       setEditingAcademic(false);
       showNotice('success', 'Academic & professional info saved.');
-    } catch (err: any) {
-      showNotice('error', err?.response?.data?.message || 'Failed to save academic & professional info.');
+    } catch (err: unknown) {
+      showNotice('error', getApiErrMsg(err, 'Failed to save academic & professional info.'));
     } finally {
       setSavingSection(null);
     }
@@ -396,8 +421,8 @@ export function ProfilePageContent() {
       hydrateFromUser(updated);
       setEditingSocials(false);
       showNotice('success', 'Links updated.');
-    } catch (err: any) {
-      showNotice('error', err?.response?.data?.message || 'Failed to update links (check URL format).');
+    } catch (err: unknown) {
+      showNotice('error', getApiErrMsg(err, 'Failed to update links (check URL format).'));
     } finally {
       setSavingSection(null);
     }
@@ -425,8 +450,8 @@ export function ProfilePageContent() {
       hydrateFromUser(updated);
       setNewSkillName('');
       showNotice('success', `Added ${trimmed}.`);
-    } catch (err: any) {
-      showNotice('error', err?.response?.data?.message || 'Failed to save skill.');
+    } catch (err: unknown) {
+      showNotice('error', getApiErrMsg(err, 'Failed to save skill.'));
     } finally {
       setSavingSection(null);
     }
@@ -439,8 +464,8 @@ export function ProfilePageContent() {
       const updated = await saveProfileSkills(next);
       hydrateFromUser(updated);
       showNotice('success', `Removed ${skillName}.`);
-    } catch (err: any) {
-      showNotice('error', err?.response?.data?.message || 'Failed to remove skill.');
+    } catch (err: unknown) {
+      showNotice('error', getApiErrMsg(err, 'Failed to remove skill.'));
     } finally {
       setSavingSection(null);
     }
@@ -453,8 +478,8 @@ export function ProfilePageContent() {
       const updated = await saveProfilePreferences({ profileVisibility: nextVis });
       hydrateFromUser(updated);
       showNotice('success', `Profile visibility set to ${nextVis}.`);
-    } catch (err: any) {
-      showNotice('error', err?.response?.data?.message || 'Failed to update visibility.');
+    } catch (err: unknown) {
+      showNotice('error', getApiErrMsg(err, 'Failed to update visibility.'));
     } finally {
       setSavingSection(null);
     }
@@ -465,11 +490,11 @@ export function ProfilePageContent() {
     setPublicFields(nextMap);
     setSavingSection('visibility');
     try {
-      const updated = await saveProfilePreferences({ publicFields: nextMap } as any);
+      const updated = await saveProfilePreferences({ publicFields: nextMap } as Partial<ProfilePreferences>);
       hydrateFromUser(updated);
       showNotice('success', 'Field visibility saved.');
-    } catch (err: any) {
-      showNotice('error', err?.response?.data?.message || 'Failed to save field visibility.');
+    } catch (err: unknown) {
+      showNotice('error', getApiErrMsg(err, 'Failed to save field visibility.'));
     } finally {
       setSavingSection(null);
     }
@@ -585,12 +610,19 @@ export function ProfilePageContent() {
               </button>
             </div>
             <div className="overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-secondary)]">
-              <img
-                src={resolveAvatarUrl(profile.avatarUrl) || ''}
-                alt=""
-                aria-label={profile.name || 'Profile photo'}
-                className="max-h-[60vh] w-full object-contain"
-              />
+              {avatarViewerBroken || !resolveAvatarUrl(profile.avatarUrl) ? (
+                <div className="flex h-48 items-center justify-center text-xs text-[var(--text-muted)]">
+                  Unable to load profile photo preview.
+                </div>
+              ) : (
+                <img
+                  src={resolveAvatarUrl(profile.avatarUrl) || ''}
+                  alt=""
+                  aria-label={profile.name || 'Profile photo'}
+                  onError={() => setAvatarViewerBroken(true)}
+                  className="max-h-[60vh] w-full object-contain"
+                />
+              )}
             </div>
             <div className="flex items-center justify-end gap-2">
               <button
@@ -763,7 +795,7 @@ export function ProfilePageContent() {
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="image/png,image/jpeg,image/webp"
+                accept="image/png,image/jpeg,image/webp,image/gif"
                 onChange={handleAvatarUpload}
                 className="hidden"
               />

@@ -70,6 +70,8 @@ class ParsedCodeFileResult(BaseModel):
     api_routes: List[str]
     db_models: List[str]
     chunks: List[ParsedCodeChunk]
+    parser_used: str = "tree-sitter"
+    parser_warning: Optional[str] = None
 
 
 def detect_language(file_path: str) -> Optional[str]:
@@ -116,6 +118,8 @@ def parse_and_chunk_code(
     imports: List[str] = []
     symbols: List[Dict[str, Any]] = []
     calls_set = set()
+    parser_used = "tree-sitter"
+    parser_warning: Optional[str] = None
 
     try:
         if get_parser is None:
@@ -124,7 +128,9 @@ def parse_and_chunk_code(
         tree = parser.parse(source_bytes)
         root = tree.root_node
 
-        def walk(node):
+        def walk(node, depth: int = 0):
+            if depth > 150:
+                return
             ntype = node.type
             if ntype in IMPORT_NODE_TYPES:
                 txt = _node_text(node, source_bytes).strip()
@@ -154,12 +160,12 @@ def parse_and_chunk_code(
                         break
 
             for child in node.children:
-                walk(child)
+                walk(child, depth + 1)
 
-        walk(root)
-    except Exception:
-        # Graceful fallback if grammar is unavailable
-        pass
+        walk(root, 0)
+    except Exception as exc:
+        parser_used = "line-fallback"
+        parser_warning = f"Tree-sitter parse fallback for {lang}: {type(exc).__name__}"
 
     # Extract API routes & DB models via static patterns
     api_routes = sorted(
@@ -282,4 +288,6 @@ def parse_and_chunk_code(
         api_routes=api_routes,
         db_models=db_models,
         chunks=chunks,
+        parser_used=parser_used,
+        parser_warning=parser_warning,
     )

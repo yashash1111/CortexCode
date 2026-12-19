@@ -15,22 +15,23 @@ export class WebhookController {
     const deliveryId = req.headers['x-github-delivery'] as string;
 
     if (!signature || !eventType || !deliveryId) {
-      return res.status(400).json({ error: 'Missing required GitHub webhook headers' });
+      return res.status(400).json({ success: false, error: { message: 'Missing required GitHub webhook headers' } });
     }
 
     const secret = process.env.GITHUB_WEBHOOK_SECRET;
     if (!secret) {
-      return res.status(503).json({ error: 'GITHUB_WEBHOOK_SECRET is not configured' });
+      return res.status(503).json({ success: false, error: { message: 'GITHUB_WEBHOOK_SECRET is not configured' } });
     }
 
-    const payloadStr = JSON.stringify(req.body);
+    const rawBody = (req as Request & { rawBody?: Buffer }).rawBody;
+    const payloadBuffer = rawBody && Buffer.isBuffer(rawBody) ? rawBody : Buffer.from(JSON.stringify(req.body ?? {}));
     const hmac = crypto.createHmac('sha256', secret);
-    const expectedDigest = 'sha256=' + hmac.update(payloadStr).digest('hex');
+    const expectedDigest = 'sha256=' + hmac.update(payloadBuffer).digest('hex');
 
     const sigBuf = Buffer.from(signature);
     const expBuf = Buffer.from(expectedDigest);
     if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
-      return res.status(401).json({ error: 'Invalid webhook signature' });
+      return res.status(401).json({ success: false, error: { message: 'Invalid webhook signature' } });
     }
 
     try {
@@ -52,7 +53,7 @@ export class WebhookController {
           githubDeliveryId: deliveryId,
           eventType,
           repositoryId: repoRecord?.id || null,
-          payloadHash: crypto.createHash('sha256').update(payloadStr).digest('hex'),
+          payloadHash: crypto.createHash('sha256').update(payloadBuffer).digest('hex'),
           status: 'received',
         },
       });

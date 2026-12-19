@@ -51,11 +51,19 @@ export const ALLOWED_SUPPORT_MIMES = new Set([
 const SUPPORT_UPLOADS_ROOT = path.resolve(process.cwd(), 'uploads', 'support');
 
 function getSigningSecret(): string {
-  return (
+  const secret = (
+    process.env.SUPPORT_ATTACHMENT_SECRET ||
     process.env.JWT_SECRET ||
     process.env.ENCRYPTION_KEY ||
-    'cortexcode-support-attachment-fallback-secret'
-  );
+    ''
+  ).trim();
+  if (secret) return secret;
+  if (process.env.NODE_ENV === 'production') {
+    const err: any = new Error('Support attachment signing secret is not configured in production.');
+    err.status = 503;
+    throw err;
+  }
+  return 'dev-only-support-attachment-secret-do-not-use-in-prod';
 }
 
 export function sanitizeFileName(originalName: string): string {
@@ -109,8 +117,15 @@ export function validateSupportFiles(files: Express.Multer.File[]): { valid: tru
 export async function savePrivateSupportFile(
   ticketId: string,
   file: Express.Multer.File
-): Promise<{ storagePath: string; sha256: string; safeFileName: string; fileData: Buffer }> {
+): Promise<{
+  storagePath: string;
+  sha256: string;
+  safeFileName: string;
+  originalFileName: string;
+  fileData: Buffer;
+}> {
   const safeFileName = sanitizeFileName(file.originalname);
+  const originalFileName = path.basename(file.originalname || safeFileName).slice(0, 255) || safeFileName;
   const storedName = `${uuidv4()}_${safeFileName}`;
   const sha256 = crypto.createHash('sha256').update(file.buffer).digest('hex');
   const storagePath = `db://support/${ticketId}/${storedName}`;
@@ -124,7 +139,7 @@ export async function savePrivateSupportFile(
     // Non-fatal on ephemeral/read-only container filesystems
   }
 
-  return { storagePath, sha256, safeFileName, fileData: file.buffer };
+  return { storagePath, sha256, safeFileName, originalFileName, fileData: file.buffer };
 }
 
 export function buildSignedAttachmentUrl(

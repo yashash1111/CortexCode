@@ -1,8 +1,12 @@
 import base64
+import binascii
 import re
 from typing import Any, Dict, List, Optional, Tuple
 import pymupdf
 from pydantic import BaseModel
+
+MAX_PDF_BYTES = 20 * 1024 * 1024
+MAX_PDF_PAGES = 200
 
 
 class DocChunkModel(BaseModel):
@@ -135,9 +139,14 @@ def parse_and_chunk_pdf(
     chunk_size: int = 1200,
     chunk_overlap: int = 180,
 ) -> ParsedDocumentResult:
-    raw_bytes = base64.b64decode(content_base64)
+    try:
+        raw_bytes = base64.b64decode(content_base64, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError(f"Invalid base64 PDF payload: {exc}")
     if not raw_bytes:
         raise ValueError("Uploaded PDF file is empty.")
+    if len(raw_bytes) > MAX_PDF_BYTES:
+        raise ValueError(f"PDF exceeds maximum allowed size ({MAX_PDF_BYTES // (1024 * 1024)} MB).")
 
     try:
         doc = pymupdf.open(stream=raw_bytes, filetype="pdf")
@@ -145,12 +154,17 @@ def parse_and_chunk_pdf(
         raise ValueError(f"Invalid or corrupted PDF file: {exc}")
 
     try:
+        if getattr(doc, "is_encrypted", False) or getattr(doc, "needs_pass", False):
+            raise ValueError("PDF document is encrypted or password-protected.")
         if doc.page_count == 0:
             raise ValueError("PDF has zero pages.")
+        if doc.page_count > MAX_PDF_PAGES:
+            raise ValueError(f"PDF exceeds maximum page limit ({MAX_PDF_PAGES} pages).")
 
         meta = doc.metadata or {}
         blocks: List[Tuple[Optional[int], Optional[str], str]] = []
         all_page_texts: List[str] = []
+        raw_text_chars = 0
         active_heading: Optional[str] = None
 
         for page_idx in range(doc.page_count):
@@ -189,6 +203,7 @@ def parse_and_chunk_pdf(
                 if not block_text:
                     continue
                 page_text_parts.append(block_text)
+                raw_text_chars += len(block_text)
 
                 is_heading = (
                     len(block_text) <= 140
@@ -201,7 +216,7 @@ def parse_and_chunk_pdf(
             all_page_texts.append(f"--- Page {page_num} ---\n" + "\n\n".join(page_text_parts))
 
         extracted_text = "\n\n".join(all_page_texts).strip()
-        if not blocks or len(extracted_text.replace("-", "").strip()) < 20:
+        if not blocks or raw_text_chars < 20:
             raise ValueError(
                 "PDF contains no extractable text (empty or scanned image-only document)."
             )

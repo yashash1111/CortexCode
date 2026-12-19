@@ -49,17 +49,19 @@ export const geminiAdapter: ProviderAdapter = {
   async generate(params: AdapterCallParams): Promise<AdapterCallResult> {
     const isOAuth = params.apiKey.startsWith('ya29.');
     const candidateModels = Array.from(
-      new Set([params.model, 'gemini-2.5-flash', 'gemini-3.5-flash-lite', 'gemini-3.8-flash'].filter(Boolean))
+      new Set([params.model, 'gemini-2.5-flash', 'gemini-flash-latest'].filter(Boolean))
     );
     let lastErr: unknown;
 
     for (const modelName of candidateModels) {
       const payload = buildGeminiPayload(params.messages, params.temperature, params.maxTokens, params.responseFormat, modelName);
-      const url = isOAuth
-        ? `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`
-        : `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${params.apiKey}`;
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent`;
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (isOAuth) headers['Authorization'] = `Bearer ${params.apiKey}`;
+      if (isOAuth) {
+        headers['Authorization'] = `Bearer ${params.apiKey}`;
+      } else {
+        headers['x-goog-api-key'] = params.apiKey;
+      }
 
       try {
         const res = await axios.post(url, payload, { headers, timeout: params.timeoutMs });
@@ -96,7 +98,7 @@ export const geminiAdapter: ProviderAdapter = {
 
   async *stream(params: AdapterCallParams): AsyncGenerator<string, AdapterCallResult, unknown> {
     const candidateModels = Array.from(
-      new Set([params.model, 'gemini-2.5-flash', 'gemini-3.5-flash-lite', 'gemini-3.8-flash'].filter(Boolean))
+      new Set([params.model, 'gemini-2.5-flash', 'gemini-flash-latest'].filter(Boolean))
     );
 
     let resp: globalThis.Response | null = null;
@@ -105,13 +107,19 @@ export const geminiAdapter: ProviderAdapter = {
 
     for (const modelName of candidateModels) {
       const payload = buildGeminiPayload(params.messages, params.temperature, params.maxTokens, params.responseFormat, modelName);
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:streamGenerateContent?alt=sse&key=${params.apiKey}`;
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:streamGenerateContent?alt=sse`;
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), params.timeoutMs);
       try {
+        const isOAuthToken = params.apiKey.startsWith('ya29.');
         const candidateResp = await fetch(url, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            ...(isOAuthToken
+              ? { Authorization: `Bearer ${params.apiKey}` }
+              : { 'x-goog-api-key': params.apiKey }),
+          },
           body: JSON.stringify(payload),
           signal: controller.signal,
         });
@@ -206,8 +214,13 @@ export const geminiAdapter: ProviderAdapter = {
     const start = Date.now();
     try {
       const res = await axios.get(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}?key=${apiKey}`,
-        { timeout: Math.min(timeoutMs, 10_000) }
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}`,
+        {
+          headers: apiKey.startsWith('ya29.')
+            ? { Authorization: `Bearer ${apiKey}` }
+            : { 'x-goog-api-key': apiKey },
+          timeout: Math.min(timeoutMs, 10_000),
+        }
       );
       return { ok: res.status === 200, latencyMs: Date.now() - start };
     } catch (err) {

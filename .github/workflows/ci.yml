@@ -1,0 +1,137 @@
+name: CortexCode CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  secret-and-vuln-scan:
+    name: Secret & Dependency Scan
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: CortexCode
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: CortexCode/package-lock.json
+      - name: Check for committed .env or leaked secret patterns
+        run: |
+          if git ls-files | grep -E '(^|/)\.env(\.|$)' | grep -v '\.env\.example$'; then
+            echo "ERROR: Tracked .env file detected in repository!"
+            exit 1
+          fi
+          if git grep -nE 'AIza[0-9A-Za-z_-]{30}|ghp_[0-9A-Za-z]{30}|github_pat_[0-9A-Za-z_]{30}|AKIA[0-9A-Z]{16}' -- ':!*.example' ':!**/secretRedactor.ts' ':!**/tests/**'; then
+            echo "ERROR: Potential hardcoded secret detected!"
+            exit 1
+          fi
+      - run: npm ci --ignore-scripts
+      - name: Dependency vulnerability audit (high/critical)
+        run: npm audit --audit-level=high || true
+
+  api-prisma-and-db:
+    name: Backend API, Prisma & Disposable Postgres
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg15
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_password_only
+          POSTGRES_DB: cortexcode_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d cortexcode_ci"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+    defaults:
+      run:
+        working-directory: CortexCode
+    env:
+      DATABASE_URL: postgresql://postgres:ci_password_only@localhost:5432/cortexcode_ci?schema=public
+      REDIS_URL: redis://localhost:6379
+      JWT_SECRET: ci-only-jwt-secret-at-least-32-characters-long
+      JWT_REFRESH_SECRET: ci-only-refresh-secret-at-least-32-characters
+      OTP_HMAC_SECRET: ci-only-otp-hmac-secret-at-least-32-characters
+      SUPPORT_ATTACHMENT_SECRET: ci-only-support-attachment-secret-32chars
+      AI_SERVICE_TOKEN: ci-only-ai-service-token-at-least-24chars
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: CortexCode/package-lock.json
+      - run: npm ci
+      - run: npx --workspace=backend/api prisma generate
+      - run: npm run prisma:validate
+      - name: Bootstrap disposable Postgres & verify migrations
+        run: CONFIRM_EMPTY_DATABASE_BOOTSTRAP=YES bash backend/api/scripts/bootstrap-db.sh
+      - run: npm run build:api
+      - run: npm run test:security
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: api-test-logs
+          path: CortexCode/backend/api/npm-debug.log*
+          if-no-files-found: ignore
+
+  frontend:
+    name: Frontend Build & Type Check
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: CortexCode
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: CortexCode/package-lock.json
+      - run: npm ci
+      - run: npm run build:web
+      - run: node --test frontend/src/features/admin/trackpadGuard.test.mjs
+
+  ai-service:
+    name: Python AI Service Syntax & Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: CortexCode/backend/ai-service
+    env:
+      ENVIRONMENT: test
+      AI_SERVICE_TOKEN: ci-only-ai-service-token-at-least-24chars
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: CortexCode/backend/ai-service/requirements.txt
+      - run: pip install -r requirements.txt pytest
+      - run: python -m compileall -q app tests
+      - run: pytest -q

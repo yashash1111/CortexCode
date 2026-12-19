@@ -27,3 +27,7 @@ export const resumeAnalysisWorker = new Worker<ResumeAnalysisJobData>(
 resumeAnalysisWorker.on('failed', (job, err) => {
   console.error(`[ResumeAnalysisWorker] Job ${job?.id} failed:`, err.message);
 });
+
+resumeAnalysisWorker.on('error', (err) => {
+  console.error('[ResumeAnalysisWorker] Worker error:', err.message);
+});

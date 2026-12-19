@@ -370,16 +370,20 @@ export const indexingWorker = new Worker(
 
       return { processed, skipped, chunks: totalChunks };
     } catch (error: any) {
-      console.error('[IndexingWorker] Job failed:', error.message);
+      const currentAttempt = job.attemptsMade + 1;
+      const maxAttempts = job.opts.attempts ?? 1;
+      const isFinalAttempt = currentAttempt >= maxAttempts;
+      console.error(`[IndexingWorker] Attempt ${currentAttempt}/${maxAttempts} failed:`, error.message);
+
       if (ingestionJobId) {
         await prisma.ingestionJob.update({
           where: { id: ingestionJobId },
           data: {
-            status: 'failed',
+            status: isFinalAttempt ? 'failed' : 'queued',
             error: error.message || 'Indexing failed',
-            attempts: job.attemptsMade + 1,
-            metadata: { stage: 'failed' },
-            completedAt: new Date(),
+            attempts: currentAttempt,
+            metadata: { stage: isFinalAttempt ? 'failed' : 'retrying' },
+            ...(isFinalAttempt ? { completedAt: new Date() } : {}),
           },
         }).catch(() => {});
       }

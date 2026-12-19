@@ -5,7 +5,7 @@ services:
     rootDir: CortexCode/backend/api
     buildCommand: npm install && npx prisma generate && npm run build
     startCommand: npx prisma migrate deploy && npm start
-    healthCheckPath: /health
+    healthCheckPath: /health/ready
     envVars:
       - key: NODE_ENV
         value: production
@@ -25,6 +25,10 @@ services:
       - key: JWT_REFRESH_SECRET
         generateValue: true
       - key: ENCRYPTION_KEY
+        generateValue: true
+      - key: OTP_HMAC_SECRET
+        generateValue: true
+      - key: SUPPORT_ATTACHMENT_SECRET
         generateValue: true
       - key: CLIENT_URL
         sync: false
@@ -71,31 +75,21 @@ services:
         value: production
       - key: NEXT_PUBLIC_API_URL
         sync: false
-      - key: GEMINI_API_KEY
-        sync: false
-      - key: RAZORPAY_KEY_ID
-        sync: false
-      - key: RAZORPAY_KEY_SECRET
-        sync: false
-      - key: RAZORPAY_WEBHOOK_SECRET
-        sync: false
 
   - type: web
     name: cortexcode-ai
     runtime: docker
     rootDir: CortexCode/backend/ai-service
     dockerfilePath: Dockerfile
-    healthCheckPath: /health
+    healthCheckPath: /health/live
     envVars:
+      - key: ENVIRONMENT
+        value: production
       - key: AI_SERVICE_TOKEN
         sync: false
       - key: GEMINI_API_KEY
         sync: false
-      - key: GROQ_API_KEY
-        sync: false
       - key: OPENAI_API_KEY
-        sync: false
-      - key: HUGGINGFACE_API_KEY
         sync: false
 
   - type: redis

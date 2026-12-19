@@ -21,7 +21,7 @@ export const connection = new Redis(REDIS_URL, {
   enableReadyCheck: true,
   connectTimeout: 5000,
   lazyConnect: !EXPLICIT_REDIS_URL,
-  ...(IS_TLS ? { tls: { rejectUnauthorized: false } } : {}),
+  ...(IS_TLS ? { tls: { rejectUnauthorized: true } } : {}),
   retryStrategy(times) {
     if (!EXPLICIT_REDIS_URL && times > 2) {
       return null;

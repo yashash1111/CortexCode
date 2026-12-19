@@ -8,8 +8,8 @@ WORKDIR /app
 # Copy package definitions
 COPY package*.json ./
 
-# Install dependencies
-RUN npm install
+# Install dependencies deterministically
+RUN npm ci
 
 # Copy source code and Prisma schema
 COPY . .
@@ -17,6 +17,9 @@ COPY . .
 # Generate Prisma client and build TypeScript
 RUN npx prisma generate
 RUN npm run build
+RUN chown -R node:node /app
+
+USER node
 
 EXPOSE 3001
 

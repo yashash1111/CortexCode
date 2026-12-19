@@ -108,6 +108,18 @@ export class EntitlementService {
       paymentId: string;
     }
   ) {
+    const alreadyActivated = await tx.subscription.findUnique({
+      where: { lastPaymentId: params.paymentId },
+    });
+    if (alreadyActivated) {
+      return {
+        expiresAt: alreadyActivated.expiresAt,
+        changeType: 'renewed' as const,
+        subscriptionId: alreadyActivated.id,
+        alreadyActivated: true,
+      };
+    }
+
     const existingActive = await tx.subscription.findFirst({
       where: { userId: params.userId, status: { in: ['active', 'cancelled'] }, expiresAt: { gt: new Date() } },
       orderBy: { expiresAt: 'desc' },
@@ -172,18 +184,32 @@ export class EntitlementService {
       },
     });
 
-    return { expiresAt, changeType, subscriptionId };
+    return { expiresAt, changeType, subscriptionId, alreadyActivated: false };
   }
 
   static async revokeProEntitlement(
     tx: Prisma.TransactionClient,
     userId: string,
-    reasonStatus: 'refunded' | 'expired' | 'cancelled' = 'refunded'
+    reasonStatus: 'refunded' | 'expired' | 'cancelled' = 'refunded',
+    paymentId?: string
   ) {
-    await tx.subscription.updateMany({
-      where: { userId, status: { in: ['active', 'pending'] } },
-      data: { status: reasonStatus, cancelledAt: new Date() },
-    });
+    if (paymentId) {
+      const matchingSub = await tx.subscription.findFirst({
+        where: { userId, lastPaymentId: paymentId, status: { in: ['active', 'pending'] } },
+      });
+      if (!matchingSub) {
+        return;
+      }
+      await tx.subscription.update({
+        where: { id: matchingSub.id },
+        data: { status: reasonStatus, cancelledAt: new Date() },
+      });
+    } else {
+      await tx.subscription.updateMany({
+        where: { userId, status: { in: ['active', 'pending'] } },
+        data: { status: reasonStatus, cancelledAt: new Date() },
+      });
+    }
 
     await tx.userEntitlement.upsert({
       where: { userId },

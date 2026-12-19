@@ -61,12 +61,25 @@ const TOAST_STYLES: Record<
 export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const recentKeysRef = useRef<Map<string, number>>(new Map());
+  const timersRef = useRef<Set<number>>(new Set());
+
+  React.useEffect(() => {
+    const timers = timersRef.current;
+    return () => {
+      for (const t of timers) {
+        window.clearTimeout(t);
+      }
+      timers.clear();
+    };
+  }, []);
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.map((t) => (t.id === id ? { ...t, exiting: true } : t)));
-    window.setTimeout(() => {
+    const timer = window.setTimeout(() => {
+      timersRef.current.delete(timer);
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 220);
+    timersRef.current.add(timer);
   }, []);
 
   const showToast = useCallback(
@@ -77,14 +90,21 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
       if (lastSeen && now - lastSeen < 2500) {
         return;
       }
+      if (recentKeysRef.current.size > 50) {
+        for (const [k, ts] of recentKeysRef.current.entries()) {
+          if (now - ts > 10_000) recentKeysRef.current.delete(k);
+        }
+      }
       recentKeysRef.current.set(dedupeKey, now);
 
       const id = `toast-${now}-${Math.random().toString(36).slice(2, 7)}`;
       setToasts((prev) => [...prev.slice(-4), { id, type, title, description, duration }]);
 
-      window.setTimeout(() => {
+      const timer = window.setTimeout(() => {
+        timersRef.current.delete(timer);
         dismissToast(id);
       }, duration);
+      timersRef.current.add(timer);
     },
     [dismissToast]
   );

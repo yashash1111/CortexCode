@@ -183,10 +183,11 @@ apiClient.interceptors.response.use(
       originalRequest._retry = true;
       try {
         const freshToken = await singleFlightRefresh();
-        const tokenToUse = freshToken || readValidAccessToken();
-        if (tokenToUse) {
-          originalRequest.headers = originalRequest.headers || {};
-          originalRequest.headers.Authorization = `Bearer ${tokenToUse}`;
+        originalRequest.headers = originalRequest.headers || {};
+        if (freshToken && isTrustedApiTarget(originalRequest.url, originalRequest.baseURL)) {
+          originalRequest.headers.Authorization = `Bearer ${freshToken}`;
+        } else {
+          delete originalRequest.headers.Authorization;
         }
         return apiClient(originalRequest);
       } catch (refreshError: unknown) {

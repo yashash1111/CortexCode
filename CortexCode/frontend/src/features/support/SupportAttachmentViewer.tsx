@@ -32,6 +32,13 @@ export function SupportAttachmentViewer({
   const [zoom, setZoom] = useState(1);
   const [textContent, setTextContent] = useState<string | null>(null);
   const [textLoading, setTextLoading] = useState(false);
+  const [imageError, setImageError] = useState(false);
+
+  useEffect(() => {
+    queueMicrotask(() => {
+      setIndex(Math.max(0, Math.min(initialIndex, attachments.length - 1)));
+    });
+  }, [initialIndex, attachments.length]);
 
   const current = attachments[index];
   const isImage = current?.mimeType?.startsWith('image/');
@@ -45,28 +52,40 @@ export function SupportAttachmentViewer({
   const downloadUrl = current ? resolveSupportAssetUrl(current.downloadUrl) : '';
 
   useEffect(() => {
-    setZoom(1);
-    setTextContent(null);
-    if (!current || !isText) return;
-    let cancelled = false;
-    setTextLoading(true);
-    fetch(previewUrl)
-      .then((r) => (r.ok ? r.text() : Promise.reject(new Error('Failed to load preview'))))
-      .then((txt) => {
-        if (!cancelled) setTextContent(txt.slice(0, 60000));
-      })
-      .catch(() => {
-        if (!cancelled) setTextContent('Preview unavailable. Use Download to open this file locally.');
-      })
-      .finally(() => {
-        if (!cancelled) setTextLoading(false);
-      });
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 15000);
+    queueMicrotask(() => {
+      if (controller.signal.aborted) return;
+      setZoom(1);
+      setTextContent(null);
+      setImageError(false);
+      if (!current || !isText) return;
+      setTextLoading(true);
+      fetch(previewUrl, { signal: controller.signal })
+        .then((r) => (r.ok ? r.text() : Promise.reject(new Error('Failed to load preview'))))
+        .then((txt) => {
+          if (!controller.signal.aborted) setTextContent(txt.slice(0, 60000));
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) {
+            setTextContent('Preview unavailable. Use Download to open this file locally.');
+          }
+        })
+        .finally(() => {
+          window.clearTimeout(timeoutId);
+          if (!controller.signal.aborted) setTextLoading(false);
+        });
+    });
     return () => {
-      cancelled = true;
+      window.clearTimeout(timeoutId);
+      controller.abort();
     };
   }, [current?.id, isText, previewUrl]);
 
   useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    const previousFocus = document.activeElement as HTMLElement | null;
+    document.body.style.overflow = 'hidden';
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
       if (e.key === 'ArrowLeft' && index > 0) setIndex((i) => i - 1);
@@ -75,7 +94,11 @@ export function SupportAttachmentViewer({
       if (e.key === '-') setZoom((z) => Math.max(0.5, +(z - 0.25).toFixed(2)));
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKey);
+      previousFocus?.focus?.();
+    };
   }, [attachments.length, index, onClose]);
 
   if (!current) return null;
@@ -170,12 +193,19 @@ export function SupportAttachmentViewer({
         )}
 
         {isImage ? (
-          <img
-            src={previewUrl}
-            alt={current.fileName}
-            style={{ transform: `scale(${zoom})`, transformOrigin: 'center center' }}
-            className="max-w-full max-h-[82vh] object-contain rounded-lg shadow-2xl transition-transform duration-150"
-          />
+          imageError ? (
+            <div className="rounded-xl bg-zinc-900 border border-white/15 p-6 text-center text-sm text-zinc-300">
+              Image preview unavailable or expired. Use Download to open this file.
+            </div>
+          ) : (
+            <img
+              src={previewUrl}
+              alt={current.fileName}
+              onError={() => setImageError(true)}
+              style={{ transform: `scale(${zoom})`, transformOrigin: 'center center' }}
+              className="max-w-full max-h-[82vh] object-contain rounded-lg shadow-2xl transition-transform duration-150"
+            />
+          )
         ) : isPdf ? (
           <iframe
             src={previewUrl}

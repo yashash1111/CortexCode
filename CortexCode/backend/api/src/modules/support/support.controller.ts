@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import fs from 'fs';
 import { Request, Response } from 'express';
 import prisma from '../../config/prisma';
@@ -138,6 +139,7 @@ export class SupportController {
         const authHeader = req.headers.authorization;
         const rawToken =
           (authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null) ||
+          (req as any).cookies?.accessToken ||
           (req as any).cookies?.access_token ||
           null;
         if (rawToken) {
@@ -155,7 +157,16 @@ export class SupportController {
 
       const attachment = await prisma.supportTicketAttachment.findUnique({
         where: { id: attachmentId },
-        include: { ticket: { select: { userId: true } } },
+        select: {
+          id: true,
+          fileName: true,
+          originalFileName: true,
+          mimeType: true,
+          sizeBytes: true,
+          storagePath: true,
+          sha256: true,
+          ticket: { select: { userId: true } },
+        },
       });
 
       if (!attachment) {
@@ -169,7 +180,7 @@ export class SupportController {
       let isAdmin = false;
       if (!isOwner) {
         const adminCtx = await resolveAdminContext(viewerUserId);
-        isAdmin = Boolean(adminCtx);
+        isAdmin = Boolean(adminCtx && !adminCtx.isLocked);
       }
 
       if (!isOwner && !isAdmin) {
@@ -179,17 +190,32 @@ export class SupportController {
         });
       }
 
+      const displayFileName = attachment.originalFileName || attachment.fileName;
       const disposition = !download && isInlinePreviewableMime(attachment.mimeType) ? 'inline' : 'attachment';
-      const asciiName = attachment.fileName.replace(/["\\\r\n]/g, '');
-      const utf8Name = encodeURIComponent(attachment.fileName);
+      const asciiName = displayFileName.replace(/["\\\r\n]/g, '');
+      const utf8Name = encodeURIComponent(displayFileName);
       res.setHeader('Content-Type', attachment.mimeType || 'application/octet-stream');
       res.setHeader('Content-Disposition', `${disposition}; filename="${asciiName}"; filename*=UTF-8''${utf8Name}`);
       res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Cache-Control', 'private, max-age=300');
 
-      if (attachment.fileData && attachment.fileData.length > 0) {
-        const buf = Buffer.from(attachment.fileData);
+      const binaryRow = await prisma.supportTicketAttachment.findUnique({
+        where: { id: attachment.id },
+        select: { fileData: true },
+      });
+
+      if (binaryRow?.fileData && binaryRow.fileData.length > 0) {
+        const buf = Buffer.from(binaryRow.fileData);
+        if (/^[a-f0-9]{64}$/i.test(attachment.sha256)) {
+          const actualHash = crypto.createHash('sha256').update(buf).digest('hex');
+          if (actualHash !== attachment.sha256) {
+            return res.status(500).json({
+              success: false,
+              error: { code: 'INTEGRITY_ERROR', message: 'Attachment integrity check failed.' },
+            });
+          }
+        }
         res.setHeader('Content-Length', String(buf.length));
         return res.send(buf);
       }
@@ -202,6 +228,15 @@ export class SupportController {
       }
 
       const diskBuffer = await fs.promises.readFile(attachment.storagePath);
+      if (/^[a-f0-9]{64}$/i.test(attachment.sha256)) {
+        const actualHash = crypto.createHash('sha256').update(diskBuffer).digest('hex');
+        if (actualHash !== attachment.sha256) {
+          return res.status(500).json({
+            success: false,
+            error: { code: 'INTEGRITY_ERROR', message: 'Attachment integrity check failed.' },
+          });
+        }
+      }
       // Backfill durable DB storage if recovered from disk
       void prisma.supportTicketAttachment
         .update({

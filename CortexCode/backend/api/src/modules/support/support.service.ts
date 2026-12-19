@@ -94,9 +94,15 @@ function generateTicketCode(): string {
 async function getNotifiableAdminUsers(): Promise<Array<{ id: string; name: string; email: string }>> {
   const admins = await prisma.user.findMany({
     where: {
-      email: { equals: MAIN_ADMIN_EMAIL, mode: 'insensitive' },
       emailVerified: true,
       accountStatus: 'active',
+      OR: [
+        { email: { equals: MAIN_ADMIN_EMAIL, mode: 'insensitive' } },
+        {
+          role: { in: ['SUPER_ADMIN', 'ADMIN'] },
+          adminRole: { is: { status: 'active' } },
+        },
+      ],
     },
     select: { id: true, name: true, email: true },
   });
@@ -108,6 +114,7 @@ function attachSignedUrlsToMessages<
     attachments: Array<{
       id: string;
       fileName: string;
+      originalFileName?: string | null;
       mimeType: string;
       sizeBytes: number;
       createdAt: Date;
@@ -121,7 +128,7 @@ function attachSignedUrlsToMessages<
       const signed = buildSignedAttachmentUrl(att.id, viewerUserId);
       return {
         id: att.id,
-        fileName: att.fileName,
+        fileName: att.originalFileName || att.fileName,
         mimeType: att.mimeType,
         sizeBytes: att.sizeBytes,
         createdAt: att.createdAt,
@@ -257,6 +264,7 @@ export class SupportService {
           messageId: created.msg.id,
           uploaderId: userId,
           fileName: saved.safeFileName,
+          originalFileName: saved.originalFileName,
           mimeType: file.mimetype || 'application/octet-stream',
           sizeBytes: file.size,
           storagePath: saved.storagePath,
@@ -536,6 +544,7 @@ export class SupportService {
           messageId: msg.id,
           uploaderId: userId,
           fileName: saved.safeFileName,
+          originalFileName: saved.originalFileName,
           mimeType: file.mimetype || 'application/octet-stream',
           sizeBytes: file.size,
           storagePath: saved.storagePath,
@@ -553,7 +562,7 @@ export class SupportService {
       entityId: ticket.id,
       userId,
       title: `User Reply on ${ticket.ticketCode}`,
-      summary: `${ticket.user.name}: ${(body || 'Sent attachment').slice(0, 100)}`,
+      summary: `${ticket.user?.name || 'User'}: ${(body || 'Sent attachment').slice(0, 100)}`,
       data: {
         ticketId: ticket.id,
         ticketCode: ticket.ticketCode,
@@ -573,13 +582,13 @@ export class SupportService {
               type: 'system',
               category: 'admin',
               title: `Reply on ${ticket.ticketCode}`,
-              content: `${ticket.user.name} replied on "${ticket.subject}".`,
+              content: `${ticket.user?.name || 'User'} replied on "${ticket.subject}".`,
               link: `/admin?tab=support&ticket=${ticket.id}`,
               email: buildSupportTicketEmail({
                 recipientName: admin.name,
                 subject: `[Admin] New Reply on ${ticket.ticketCode} — ${ticket.subject}`,
                 title: 'New User Reply',
-                message: `${ticket.user.name} (${ticket.user.email}) sent a new message: "${(body || 'Sent file attachment(s)').slice(0, 260)}"`,
+                message: `${ticket.user?.name || 'User'} (${ticket.user?.email || 'deleted-account'}) sent a new message: "${(body || 'Sent file attachment(s)').slice(0, 260)}"`,
                 ticketCode: ticket.ticketCode,
                 ticketSubject: ticket.subject,
                 status: nextStatus,
@@ -646,7 +655,7 @@ export class SupportService {
       entityId: ticket.id,
       userId,
       title: `Ticket ${ticket.ticketCode} ${nextStatus === 'resolved' ? 'Resolved' : 'Reopened'}`,
-      summary: `${ticket.user.name} marked "${ticket.subject}" as ${nextStatus}`,
+      summary: `${ticket.user?.name || 'User'} marked "${ticket.subject}" as ${nextStatus}`,
       data: {
         ticketId: ticket.id,
         ticketCode: ticket.ticketCode,
@@ -665,13 +674,13 @@ export class SupportService {
               type: 'system',
               category: 'admin',
               title: `Ticket ${ticket.ticketCode} ${nextStatus === 'resolved' ? 'Resolved' : 'Reopened'}`,
-              content: `${ticket.user.name} changed ticket status to ${nextStatus}.`,
+              content: `${ticket.user?.name || 'User'} changed ticket status to ${nextStatus}.`,
               link: `/admin?tab=support&ticket=${ticket.id}`,
               email: buildSupportTicketEmail({
                 recipientName: admin.name,
                 subject: `[Admin] Ticket ${ticket.ticketCode} ${nextStatus.toUpperCase()} — ${ticket.subject}`,
                 title: `Ticket ${nextStatus === 'resolved' ? 'Resolved' : 'Reopened'} by User`,
-                message: `${ticket.user.name} (${ticket.user.email}) changed the ticket status from ${ticket.status} to ${nextStatus}.${cleanNote ? ` Note: ${cleanNote}` : ''}`,
+                message: `${ticket.user?.name || 'User'} (${ticket.user?.email || 'deleted-account'}) changed the ticket status from ${ticket.status} to ${nextStatus}.${cleanNote ? ` Note: ${cleanNote}` : ''}`,
                 ticketCode: ticket.ticketCode,
                 ticketSubject: ticket.subject,
                 status: nextStatus,
@@ -957,7 +966,7 @@ export class SupportService {
       action: 'admin_reply',
       entityType: 'support_ticket',
       entityId: ticket.id,
-      userId: ticket.userId,
+      userId: ticket.userId || undefined,
       title: `Support Reply on ${ticket.ticketCode}`,
       summary: `Admin replied on "${ticket.subject}"`,
       data: {
@@ -969,27 +978,29 @@ export class SupportService {
       },
     });
 
-    void NotificationService.notify({
-      userId: ticket.user.id,
-      eventId: `support_user_reply_${msg.id}`,
-      type: 'system',
-      category: 'system',
-      title: `Support Reply on ${ticket.ticketCode}`,
-      content: `CortexCode Support replied: "${(body || 'Sent an attachment').slice(0, 140)}"`,
-      link: `/support?ticket=${ticket.id}`,
-      email: buildSupportTicketEmail({
-        recipientName: ticket.user.name,
-        subject: `[${ticket.ticketCode}] New Reply from CortexCode Support — ${ticket.subject}`,
-        title: 'New Support Reply',
-        message: `CortexCode Support replied to your ticket: "${(body || 'Attached supporting files for your request.').slice(0, 320)}"`,
-        ticketCode: ticket.ticketCode,
-        ticketSubject: ticket.subject,
-        status: nextStatus,
-        priority: ticket.priority,
-        ctaLabel: 'View Reply & Respond',
-        ctaPath: `/support?ticket=${ticket.id}`,
-      }),
-    }).catch(() => {});
+    if (ticket.user) {
+      void NotificationService.notify({
+        userId: ticket.user.id,
+        eventId: `support_user_reply_${msg.id}`,
+        type: 'system',
+        category: 'system',
+        title: `Support Reply on ${ticket.ticketCode}`,
+        content: `CortexCode Support replied: "${(body || 'Sent an attachment').slice(0, 140)}"`,
+        link: `/support?ticket=${ticket.id}`,
+        email: buildSupportTicketEmail({
+          recipientName: ticket.user.name,
+          subject: `[${ticket.ticketCode}] New Reply from CortexCode Support — ${ticket.subject}`,
+          title: 'New Support Reply',
+          message: `CortexCode Support replied to your ticket: "${(body || 'Attached supporting files for your request.').slice(0, 320)}"`,
+          ticketCode: ticket.ticketCode,
+          ticketSubject: ticket.subject,
+          status: nextStatus,
+          priority: ticket.priority,
+          ctaLabel: 'View Reply & Respond',
+          ctaPath: `/support?ticket=${ticket.id}`,
+        }),
+      }).catch(() => {});
+    }
 
     return this.getAdminTicketDetail(adminCtx.userId, ticket.id);
   }
@@ -1143,7 +1154,7 @@ export class SupportService {
       action: statusChanged ? 'status_changed' : etaChanged ? 'eta_updated' : 'ticket_updated',
       entityType: 'support_ticket',
       entityId: ticket.id,
-      userId: ticket.userId,
+      userId: ticket.userId || undefined,
       title: `Ticket ${ticket.ticketCode} Updated`,
       summary: statusChanged
         ? `Status changed from ${ticket.status} to ${nextStatus}`
@@ -1161,7 +1172,7 @@ export class SupportService {
 
     const categoryLabel = SUPPORT_CATEGORY_LABELS[ticket.category] || ticket.category.replace(/_/g, ' ');
 
-    if (statusChanged || etaChanged) {
+    if ((statusChanged || etaChanged) && ticket.user) {
       const eventSuffix = etaChanged
         ? `eta_${nextEta ? nextEta.toISOString() : 'cleared'}_${nextStatus}`
         : `status_${nextStatus}`;

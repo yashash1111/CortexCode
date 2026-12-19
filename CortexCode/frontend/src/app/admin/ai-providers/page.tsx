@@ -75,7 +75,7 @@ export default function AdminAIProvidersPage() {
   }, []);
 
   useEffect(() => {
-    if (!authLoading && user?.role === 'ADMIN') {
+    if (!authLoading && (user?.role === 'ADMIN' || user?.role === 'SUPER_ADMIN')) {
       queueMicrotask(() => {
         void loadData();
       });

@@ -113,7 +113,7 @@ export function AdminShell({
   const [lockedAt, setLockedAt] = useState<string | null>(adminMe.lockedAt || null);
   const [locking, setLocking] = useState(false);
   const [idleMinutes, setIdleMinutes] = useState<number>(60);
-  const lastActivityRef = useRef<number>(Date.now());
+  const lastActivityRef = useRef<number>(0);
   const lockingRef = useRef(false);
   const shellRef = useRef<HTMLDivElement>(null);
 
@@ -121,23 +121,32 @@ export function AdminShell({
 
   useEffect(() => {
     if (!mobileNavOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setMobileNavOpen(false);
     };
     document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      document.removeEventListener('keydown', onKeyDown);
+    };
   }, [mobileNavOpen]);
 
   useEffect(() => {
-    setIsLocked(Boolean(adminMe.isLocked));
-    setLockedAt(adminMe.lockedAt || null);
+    queueMicrotask(() => {
+      setIsLocked(Boolean(adminMe.isLocked));
+      setLockedAt(adminMe.lockedAt || null);
+    });
   }, [adminMe.isLocked, adminMe.lockedAt]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const savedMin = Number(localStorage.getItem(ADMIN_IDLE_MINUTES_KEY) || 60);
     if ([15, 30, 60, 120].includes(savedMin)) {
-      setIdleMinutes(savedMin);
+      queueMicrotask(() => {
+        setIdleMinutes(savedMin);
+      });
     }
   }, []);
 
@@ -164,7 +173,9 @@ export function AdminShell({
     const now = Date.now();
     const stored = Number(localStorage.getItem(ADMIN_LAST_ACTIVITY_KEY) || 0);
     if (stored > 0 && now - stored >= timeoutMs) {
-      void triggerLockSession();
+      queueMicrotask(() => {
+        void triggerLockSession();
+      });
       return;
     }
 

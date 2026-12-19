@@ -218,37 +218,45 @@ export class ProfileController {
   }
 
   static async serveAvatar(req: Request, res: Response) {
-    const filename = path.basename(String(req.params.filename || ''));
-    if (!/^[a-zA-Z0-9_-]+\.(png|jpg|jpeg|webp|gif)$/i.test(filename)) {
-      return res.status(400).json({
+    try {
+      const filename = path.basename(String(req.params.filename || ''));
+      if (!/^[a-zA-Z0-9_-]+\.(png|jpg|jpeg|webp|gif)$/i.test(filename)) {
+        return res.status(400).json({
+          success: false,
+          error: { message: 'Invalid avatar filename.' },
+        });
+      }
+
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+
+      const durable = await prisma.userAvatar.findUnique({
+        where: { fileName: filename },
+        select: { mimeType: true, data: true },
+      });
+      if (durable?.data) {
+        res.setHeader('Content-Type', durable.mimeType || 'image/png');
+        res.setHeader('Content-Length', String(durable.data.length));
+        return res.send(Buffer.from(durable.data));
+      }
+
+      const filePath = path.join(AVATAR_UPLOAD_DIR, filename);
+      if (!fs.existsSync(filePath)) {
+        return res.status(404).json({
+          success: false,
+          error: { message: 'Avatar not found.' },
+        });
+      }
+
+      return res.sendFile(filePath);
+    } catch (error) {
+      console.error('[ProfileController.serveAvatar] Error:', error);
+      return res.status(500).json({
         success: false,
-        error: { message: 'Invalid avatar filename.' },
+        error: { message: 'Failed to serve avatar.' },
       });
     }
-
-    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Cache-Control', 'public, max-age=86400');
-
-    const durable = await prisma.userAvatar.findUnique({
-      where: { fileName: filename },
-      select: { mimeType: true, data: true },
-    });
-    if (durable?.data) {
-      res.setHeader('Content-Type', durable.mimeType || 'image/png');
-      res.setHeader('Content-Length', String(durable.data.length));
-      return res.send(Buffer.from(durable.data));
-    }
-
-    const filePath = path.join(AVATAR_UPLOAD_DIR, filename);
-    if (!fs.existsSync(filePath)) {
-      return res.status(404).json({
-        success: false,
-        error: { message: 'Avatar not found.' },
-      });
-    }
-
-    return res.sendFile(filePath);
   }
 
   static async updatePreferences(req: Request, res: Response) {

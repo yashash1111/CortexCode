@@ -100,7 +100,9 @@ export interface SupportTicketDetail extends SupportTicketSummary {
 
 export const SUPPORT_CATEGORY_LABELS: Record<string, string> = {
   account_login: 'Account / Login Issues',
+  account: 'Account / Login Issues',
   technical_error: 'Technical Errors',
+  error: 'Technical Errors',
   billing: 'Billing & Payments',
   ai_features: 'AI Features',
   coding_assessment: 'Coding / Assessment Issues',

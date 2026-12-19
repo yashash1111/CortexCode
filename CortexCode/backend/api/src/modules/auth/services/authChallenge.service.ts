@@ -104,30 +104,32 @@ export class AuthChallengeService {
     const otpHash = hmacSha256Hex(`otp:${params.purpose}:${normalizedEmail}`, otpCode);
     const resetTokenHash = resetToken ? hmacSha256Hex('reset', resetToken) : null;
 
-    // Atomically invalidate any prior unconsumed challenges for this email & purpose
-    await prisma.authChallenge.updateMany({
-      where: {
-        email: normalizedEmail,
-        purpose: params.purpose,
-        consumedAt: null,
-        invalidatedAt: null,
-      },
-      data: { invalidatedAt: now },
-    });
+    // Atomically invalidate any prior unconsumed challenges and create the new one
+    const created = await prisma.$transaction(async (tx) => {
+      await tx.authChallenge.updateMany({
+        where: {
+          email: normalizedEmail,
+          purpose: params.purpose,
+          consumedAt: null,
+          invalidatedAt: null,
+        },
+        data: { invalidatedAt: now },
+      });
 
-    const created = await prisma.authChallenge.create({
-      data: {
-        userId: params.userId || null,
-        email: normalizedEmail,
-        purpose: params.purpose,
-        challengeTokenHash,
-        otpHash,
-        resetTokenHash,
-        attempts: 0,
-        maxAttempts: DEFAULT_MAX_ATTEMPTS,
-        expiresAt,
-        ipAddress: params.ipAddress || null,
-      },
+      return tx.authChallenge.create({
+        data: {
+          userId: params.userId || null,
+          email: normalizedEmail,
+          purpose: params.purpose,
+          challengeTokenHash,
+          otpHash,
+          resetTokenHash,
+          attempts: 0,
+          maxAttempts: DEFAULT_MAX_ATTEMPTS,
+          expiresAt,
+          ipAddress: params.ipAddress || null,
+        },
+      });
     });
 
     return {
@@ -220,21 +222,22 @@ export class AuthChallengeService {
 
     const candidateHash = hmacSha256Hex(`otp:ADMIN_LOGIN_OTP:${challenge.email}`, trimmedOtp);
     if (!timingSafeEqualHex(candidateHash, challenge.otpHash)) {
-      const updated = await prisma.authChallenge.update({
-        where: { id: challenge.id },
+      const inc = await prisma.authChallenge.updateMany({
+        where: { id: challenge.id, attempts: { lt: challenge.maxAttempts }, invalidatedAt: null },
         data: { attempts: { increment: 1 } },
       });
-      const remaining = Math.max(0, challenge.maxAttempts - updated.attempts);
+      const updatedAttempts = inc.count === 1 ? challenge.attempts + 1 : challenge.maxAttempts;
+      const remaining = Math.max(0, challenge.maxAttempts - updatedAttempts);
       if (remaining === 0) {
-        await prisma.authChallenge.update({
-          where: { id: challenge.id },
+        await prisma.authChallenge.updateMany({
+          where: { id: challenge.id, invalidatedAt: null },
           data: { invalidatedAt: now },
         });
       }
       return {
         ok: false,
-        status: 401,
-        code: 'INVALID_OTP',
+        status: remaining === 0 ? 429 : 401,
+        code: remaining === 0 ? 'MAX_ATTEMPTS' : 'INVALID_OTP',
         message:
           remaining > 0
             ? `Invalid 6-digit OTP code. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`
@@ -331,21 +334,22 @@ export class AuthChallengeService {
 
     const candidateHash = hmacSha256Hex(`otp:PASSWORD_RESET:${normalizedEmail}`, trimmedOtp);
     if (!timingSafeEqualHex(candidateHash, challenge.otpHash)) {
-      const updated = await prisma.authChallenge.update({
-        where: { id: challenge.id },
+      const inc = await prisma.authChallenge.updateMany({
+        where: { id: challenge.id, attempts: { lt: challenge.maxAttempts }, invalidatedAt: null },
         data: { attempts: { increment: 1 } },
       });
-      const remaining = Math.max(0, challenge.maxAttempts - updated.attempts);
+      const updatedAttempts = inc.count === 1 ? challenge.attempts + 1 : challenge.maxAttempts;
+      const remaining = Math.max(0, challenge.maxAttempts - updatedAttempts);
       if (remaining === 0) {
-        await prisma.authChallenge.update({
-          where: { id: challenge.id },
+        await prisma.authChallenge.updateMany({
+          where: { id: challenge.id, invalidatedAt: null },
           data: { invalidatedAt: now },
         });
       }
       return {
         ok: false,
-        status: 400,
-        code: 'INVALID_OTP',
+        status: remaining === 0 ? 429 : 400,
+        code: remaining === 0 ? 'MAX_ATTEMPTS' : 'INVALID_OTP',
         message:
           remaining > 0
             ? `Invalid 6-digit verification code. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`
@@ -353,10 +357,23 @@ export class AuthChallengeService {
       };
     }
 
-    await prisma.authChallenge.update({
-      where: { id: challenge.id },
+    const marked = await prisma.authChallenge.updateMany({
+      where: {
+        id: challenge.id,
+        consumedAt: null,
+        invalidatedAt: null,
+        expiresAt: { gt: now },
+      },
       data: { verifiedAt: now },
     });
+    if (marked.count !== 1) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'OTP_EXPIRED',
+        message: 'Verification code is no longer valid. Please request a new code.',
+      };
+    }
 
     return { ok: true, challengeId: challenge.id };
   }
@@ -439,10 +456,18 @@ export class AuthChallengeService {
     }
 
     if (!timingSafeEqualHex(hmacSha256Hex(`otp:PASSWORD_RESET:${normalizedEmail}`, trimmedOtp), challenge.otpHash)) {
-      await prisma.authChallenge.update({
-        where: { id: challenge.id },
+      const inc = await prisma.authChallenge.updateMany({
+        where: { id: challenge.id, attempts: { lt: challenge.maxAttempts }, invalidatedAt: null },
         data: { attempts: { increment: 1 } },
       });
+      const updatedAttempts = inc.count === 1 ? challenge.attempts + 1 : challenge.maxAttempts;
+      if (updatedAttempts >= challenge.maxAttempts) {
+        await prisma.authChallenge.updateMany({
+          where: { id: challenge.id, invalidatedAt: null },
+          data: { invalidatedAt: now },
+        });
+        return { ok: false, status: 429, message: 'Too many invalid attempts. Please request a new code.' };
+      }
       return { ok: false, status: 400, message: 'Invalid 6-digit verification code.' };
     }
 

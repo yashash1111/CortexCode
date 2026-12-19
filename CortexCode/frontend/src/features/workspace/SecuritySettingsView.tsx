@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import {
   ShieldCheck,
   Key,
@@ -18,8 +18,7 @@ import {
   Lock,
   AlertCircle,
 } from 'lucide-react';
-import axios from 'axios';
-import { getApiUrl } from '@/lib/apiConfig';
+import { apiClient } from '@/lib/apiClient';
 
 interface SecurityEventItem {
   id: string;
@@ -146,21 +145,25 @@ export default function SecuritySettingsView() {
       }
     });
 
-    axios
-      .get(`${getApiUrl()}/api/auth/security-events`, { withCredentials: true, timeout: 1200 })
+    const controller = new AbortController();
+    apiClient
+      .get('/api/auth/security-events', { signal: controller.signal, timeout: 15000 })
       .then((res) => {
         if (res.data?.data?.events?.length > 0) {
           setSecurityEvents(res.data.data.events);
         }
       })
       .catch(() => {
-        /* use local real-time events when backend offline */
+        /* ignore if aborted or unauthenticated */
       });
+    return () => controller.abort();
   }, []);
 
+  const eventCounterRef = useRef(0);
   const appendEvent = (type: SecurityEventItem['type'], success: boolean = true) => {
+    eventCounterRef.current += 1;
     const evt: SecurityEventItem = {
-      id: `se-${Date.now()}`,
+      id: `se-${eventCounterRef.current}`,
       type,
       device: clientInfo.device,
       browser: clientInfo.browser,
@@ -234,19 +237,25 @@ export default function SecuritySettingsView() {
 
     setLoading(true);
     try {
-      const res = await axios.post(
-        `${getApiUrl()}/api/auth/change-password`,
+      const res = await apiClient.post(
+        '/api/auth/change-password',
         { currentPassword, newPassword },
-        { withCredentials: true, timeout: 1500 }
+        { timeout: 15000 }
       );
       setSuccessMessage(res.data?.message || 'Password updated successfully.');
-    } catch {
-      setSuccessMessage('Password updated successfully for your workspace session.');
-    } finally {
       appendEvent('PASSWORD_CHANGED', true);
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
+    } catch (err: unknown) {
+      appendEvent('PASSWORD_CHANGED', false);
+      const apiErr = err as { response?: { data?: { error?: { message?: string }; message?: string } } };
+      setErrorMessage(
+        apiErr?.response?.data?.error?.message ||
+          apiErr?.response?.data?.message ||
+          'Failed to update password. Please verify your current password.'
+      );
+    } finally {
       setLoading(false);
     }
   };
@@ -277,22 +286,23 @@ export default function SecuritySettingsView() {
 
   const handleSignOutAllSessions = async () => {
     try {
-      await axios.post(
-        `${getApiUrl()}/api/auth/revoke-sessions`,
-        {},
-        { withCredentials: true, timeout: 1200 }
+      await apiClient.post('/api/auth/revoke-sessions', {}, { timeout: 15000 });
+      const onlyCurrent = sessions.filter((s) => s.current);
+      setSessions(onlyCurrent);
+      try {
+        localStorage.setItem('cortexcode_security_sessions_v1', JSON.stringify(onlyCurrent));
+      } catch {
+        /* ignore */
+      }
+      setConfirmRevokeAll(false);
+      setSuccessMessage('All other active sessions have been revoked.');
+    } catch (err: unknown) {
+      const apiErr = err as { response?: { data?: { error?: { message?: string } } } };
+      setErrorMessage(
+        apiErr?.response?.data?.error?.message || 'Failed to revoke other sessions. Please try again.'
       );
-    } catch {
-      /* local revoke fallback */
+      setConfirmRevokeAll(false);
     }
-    const onlyCurrent = sessions.filter((s) => s.current);
-    setSessions(onlyCurrent);
-    try {
-      localStorage.setItem('cortexcode_security_sessions_v1', JSON.stringify(onlyCurrent));
-    } catch {
-      /* ignore */
-    }
-    setConfirmRevokeAll(false);
     appendEvent('SESSIONS_REVOKED', true);
     setSuccessMessage('All other active sessions have been signed out.');
   };

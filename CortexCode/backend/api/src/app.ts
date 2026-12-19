@@ -5,6 +5,7 @@ import helmet from 'helmet';
 import cookieParser from 'cookie-parser';
 import prisma from './config/prisma';
 import { checkRedisHealth } from './config/redis';
+import { isOriginAllowed } from './config/cors';
 import { AIClient } from './modules/ai/services/ai.client';
 import { AIGateway } from './modules/ai/services/aiGateway';
 import { apiRateLimiter } from './middleware/rateLimit.middleware';
@@ -37,6 +38,12 @@ import { NotificationController } from './modules/notifications/controllers/noti
 import supportRoutes from './modules/support/support.routes';
 
 const app: Application = express();
+app.set('trust proxy', 1);
+
+let isDraining = false;
+export function markServerDraining() {
+  isDraining = true;
+}
 
 // Security Middleware (allow cross-origin <img>/<object> embedding for Vercel -> Render API assets)
 app.use(
@@ -87,25 +94,20 @@ app.use((req: Request, res: Response, next: NextFunction) => {
 // Razorpay & Resend webhooks MUST receive raw body for HMAC-SHA256 signature verification
 app.post('/api/billing/webhook', express.raw({ type: 'application/json' }), BillingController.handleWebhook);
 app.post('/api/notifications/webhooks/resend', express.raw({ type: 'application/json' }), NotificationController.handleResendWebhook);
-app.use(express.json({ limit: '10mb' }));
+app.use(
+  express.json({
+    limit: '10mb',
+    verify: (req, _res, buf) => {
+      (req as Request & { rawBody?: Buffer }).rawBody = buf;
+    },
+  })
+);
 
-// Strict CORS configuration
-const allowedOrigins = [
-  process.env.CLIENT_URL,
-  'https://cortexcode-frontend.vercel.app',
-  'https://cortexcode-web.onrender.com',
-  'http://localhost:3000',
-].filter(Boolean) as string[];
-
+// Strict CORS configuration (no wildcard origins with credentials)
 app.use(
   cors({
     origin: (origin, callback) => {
-      // Allow requests with no origin (e.g. curl, server-to-server), explicitly allowed origins, or Vercel preview URLs
-      if (
-        !origin ||
-        allowedOrigins.includes(origin) ||
-        /^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(origin)
-      ) {
+      if (isOriginAllowed(origin)) {
         callback(null, true);
       } else {
         callback(new Error(`CORS policy blocked origin: ${origin}`));
@@ -146,9 +148,41 @@ app.use('/api/billing', billingRoutes);
 app.use('/api/memories', memoryRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/support', supportRoutes);
-app.use('/api/profile', profileRoutes);
 
-// Real Health Check
+// Liveness Health Check (process alive, no external dependency checks)
+app.get('/health/live', (_req: Request, res: Response) => {
+  res.status(200).json({ status: 'alive', service: 'api', uptimeSeconds: Math.floor(process.uptime()) });
+});
+
+// Readiness & Deep Health Check
+app.get('/health/ready', async (_req: Request, res: Response) => {
+  if (isDraining) {
+    return res.status(503).json({
+      status: 'draining',
+      services: { api: 'draining', database: 'unknown', redis: 'unknown', aiService: 'unknown' },
+    });
+  }
+  const [dbOk, redisOk, aiServiceOk] = await Promise.all([
+    prisma.$queryRaw`SELECT 1`.then(() => true).catch(() => false),
+    checkRedisHealth(),
+    AIClient.health(),
+  ]);
+
+  const allHealthy = dbOk && redisOk;
+
+  res.status(allHealthy ? 200 : 503).json({
+    status: allHealthy ? 'ready' : 'not_ready',
+    providers: AIGateway.getConfiguredProviders(),
+    services: {
+      api: 'healthy',
+      database: dbOk ? 'healthy' : 'unhealthy',
+      redis: redisOk ? 'healthy' : 'unhealthy',
+      aiService: aiServiceOk ? 'healthy' : 'unreachable',
+    },
+  });
+});
+
+// Backward-compatible Health Check (readiness)
 app.get('/health', async (req: Request, res: Response) => {
   const [dbOk, redisOk, aiServiceOk] = await Promise.all([
     prisma.$queryRaw`SELECT 1`.then(() => true).catch(() => false),

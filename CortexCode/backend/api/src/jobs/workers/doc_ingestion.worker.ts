@@ -178,20 +178,24 @@ export const docIngestionWorker = new Worker(
 
       return { documentId, chunks: chunks.length };
     } catch (error: any) {
-      console.error('[DocIngestionWorker] Failed:', error.message);
+      const currentAttempt = job.attemptsMade + 1;
+      const maxAttempts = job.opts.attempts ?? 1;
+      const isFinalAttempt = currentAttempt >= maxAttempts;
+      console.error(`[DocIngestionWorker] Attempt ${currentAttempt}/${maxAttempts} failed:`, error.message);
+
       if (ingestionJobId) {
         await prisma.ingestionJob.update({
           where: { id: ingestionJobId },
           data: {
-            status: 'failed',
+            status: isFinalAttempt ? 'failed' : 'queued',
             error: error.message || 'Document ingestion failed',
-            attempts: job.attemptsMade + 1,
-            metadata: { stage: 'failed' },
-            completedAt: new Date(),
+            attempts: currentAttempt,
+            metadata: { stage: isFinalAttempt ? 'failed' : 'retrying' },
+            ...(isFinalAttempt ? { completedAt: new Date() } : {}),
           },
         }).catch(() => {});
       }
-      if (documentId) {
+      if (isFinalAttempt && documentId) {
         await prisma.document.update({
           where: { id: documentId },
           data: { status: 'FAILED' },

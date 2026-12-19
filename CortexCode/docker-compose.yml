@@ -8,9 +8,16 @@ services:
     ports:
       - "3000:3000"
     depends_on:
-      - api
+      api:
+        condition: service_healthy
     environment:
-      - NEXT_PUBLIC_API_URL=http://localhost:3001
+      - NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL:-http://localhost:3001}
+      - INTERNAL_API_URL=http://api:3001
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3000/ >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
 
   api:
     build:
@@ -19,14 +26,24 @@ services:
     ports:
       - "3001:3001"
     depends_on:
-      - postgres
-      - redis
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     environment:
-      - DATABASE_URL=postgresql://postgres:password@postgres:5432/devlens?schema=public
-      - REDIS_URL=redis://redis:6379
-      - JWT_SECRET=development_secret
-      - JWT_REFRESH_SECRET=development_refresh_secret
+      - DATABASE_URL=${DATABASE_URL:-postgresql://postgres:password@postgres:5432/devlens?schema=public}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379}
+      - JWT_SECRET=${JWT_SECRET:-development_secret_change_in_prod_32chars}
+      - JWT_REFRESH_SECRET=${JWT_REFRESH_SECRET:-development_refresh_secret_change_in_prod}
+      - OTP_HMAC_SECRET=${OTP_HMAC_SECRET:-development_otp_hmac_secret_32_characters_min}
+      - ENCRYPTION_KEY=${ENCRYPTION_KEY:-0123456789abcdef0123456789abcdef}
       - AI_SERVICE_URL=http://ai-service:8000
+      - AI_SERVICE_TOKEN=${AI_SERVICE_TOKEN:-dev-ai-service-token}
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3001/health/live >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
 
   ai-service:
     build:
@@ -36,6 +53,15 @@ services:
       - "8000:8000"
     environment:
       - PORT=8000
+      - ENVIRONMENT=${ENVIRONMENT:-development}
+      - AI_SERVICE_TOKEN=${AI_SERVICE_TOKEN:-dev-ai-service-token}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/health/live')\" || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
 
   postgres:
     image: pgvector/pgvector:pg15
@@ -43,10 +69,15 @@ services:
       - "5432:5432"
     environment:
       - POSTGRES_USER=postgres
-      - POSTGRES_PASSWORD=password
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-password}
       - POSTGRES_DB=devlens
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d devlens"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
   redis:
     image: redis:7-alpine
@@ -54,6 +85,11 @@ services:
       - "6379:6379"
     volumes:
       - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
 volumes:
   postgres_data:

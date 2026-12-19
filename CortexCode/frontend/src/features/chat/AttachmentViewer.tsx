@@ -19,9 +19,12 @@ export default function AttachmentViewer({ attachments, isUser = false }: Attach
   const [selectedFileText, setSelectedFileText] = useState<{ name: string; content: string } | null>(null);
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({});
   const [copiedFile, setCopiedFile] = useState(false);
+  const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     if (!selectedImage && !selectedFileText) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setSelectedImage(null);
@@ -29,7 +32,10 @@ export default function AttachmentViewer({ attachments, isUser = false }: Attach
       }
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKey);
+    };
   }, [selectedImage, selectedFileText]);
 
   if (!attachments || attachments.length === 0) return null;
@@ -61,7 +67,7 @@ export default function AttachmentViewer({ attachments, isUser = false }: Attach
               key={img.id || img.name}
               className="group relative overflow-hidden rounded-2xl border border-white/15 bg-black/40 shadow-lg transition-all hover:border-purple-500/50 hover:shadow-purple-500/10"
             >
-              {img.preview ? (
+              {img.preview && !brokenImages[img.id || img.name] ? (
                 <div
                   onClick={() => setSelectedImage(img.preview!)}
                   className="cursor-pointer relative aspect-video w-full overflow-hidden bg-zinc-950 flex items-center justify-center"
@@ -69,6 +75,7 @@ export default function AttachmentViewer({ attachments, isUser = false }: Attach
                   <img
                     src={img.preview}
                     alt={img.name}
+                    onError={() => setBrokenImages((prev) => ({ ...prev, [img.id || img.name]: true }))}
                     className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
                   />
                   <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2">
@@ -233,11 +240,18 @@ export default function AttachmentViewer({ attachments, isUser = false }: Attach
             onClick={e => e.stopPropagation()}
             className="flex-1 p-4 sm:p-8 flex items-center justify-center overflow-auto"
           >
-            <img
-              src={selectedImage}
-              alt="Enlarged Attachment"
-              className="max-w-[95vw] max-h-[86vh] w-auto h-auto object-contain rounded-xl shadow-2xl"
-            />
+            {brokenImages[selectedImage] ? (
+              <div className="rounded-xl bg-zinc-900 border border-white/15 p-6 text-sm text-zinc-300">
+                Image preview unavailable. Use Download to open this file.
+              </div>
+            ) : (
+              <img
+                src={selectedImage}
+                alt="Enlarged Attachment"
+                onError={() => setBrokenImages((prev) => ({ ...prev, [selectedImage]: true }))}
+                className="max-w-[95vw] max-h-[86vh] w-auto h-auto object-contain rounded-xl shadow-2xl"
+              />
+            )}
           </div>
         </div>,
         document.body

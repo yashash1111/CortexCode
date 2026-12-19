@@ -92,6 +92,14 @@ router.get('/repos', async (req: Request, res: Response) => {
         userId,
         ...(workspaceId ? { workspaceId } : {}),
       },
+      include: {
+        _count: {
+          select: {
+            codeChunks: true,
+            files: true,
+          },
+        },
+      },
       orderBy: { updatedAt: 'desc' },
     });
 
@@ -105,18 +113,12 @@ router.get('/repos', async (req: Request, res: Response) => {
       if (j.sourceId && !latestByRepo.has(j.sourceId)) latestByRepo.set(j.sourceId, j);
     }
 
-    const enriched = await Promise.all(
-      repos.map(async (r) => {
-        const chunkCount = await prisma.codeChunk.count({ where: { repositoryId: r.id } });
-        const fileCount = await prisma.repositoryFile.count({ where: { repositoryId: r.id } });
-        return {
-          ...r,
-          chunkCount,
-          fileCount,
-          latestJob: latestByRepo.get(r.id) || null,
-        };
-      })
-    );
+    const enriched = repos.map(({ _count, ...r }) => ({
+      ...r,
+      chunkCount: _count.codeChunks,
+      fileCount: _count.files,
+      latestJob: latestByRepo.get(r.id) || null,
+    }));
 
     return res.json({ success: true, data: enriched });
   } catch {

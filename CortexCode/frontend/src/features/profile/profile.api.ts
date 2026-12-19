@@ -218,7 +218,7 @@ function buildLocalStatsAndActivity(): {
 
 export async function fetchProfile(): Promise<{ user: ProfileUser; stats: ProfileStats }> {
   try {
-    const res = await apiClient.get('/api/profile', { timeout: 1800 });
+    const res = await apiClient.get('/api/profile', { timeout: 15000 });
     const user = res.data.data.user ?? res.data.data.profile;
     saveLocalUser(user);
     return {
@@ -246,13 +246,8 @@ export async function updateProfileDetails(payload: {
   linkedinUrl?: string | null;
   careerInterests?: string[];
 }): Promise<ProfileUser> {
-  try {
-    const res = await apiClient.patch('/api/profile', payload, { timeout: 2500 });
-    return saveLocalUser(res.data.data.user ?? res.data.data.profile);
-  } catch {
-    const current = getLocalBaseUser();
-    return saveLocalUser({ ...current, ...payload });
-  }
+  const res = await apiClient.patch('/api/profile', payload, { timeout: 15000 });
+  return saveLocalUser(res.data.data.user ?? res.data.data.profile);
 }
 
 export async function uploadProfileAvatar(file: File): Promise<ProfileUser> {
@@ -263,77 +258,42 @@ export async function uploadProfileAvatar(file: File): Promise<ProfileUser> {
     throw new Error('Avatar image must be smaller than 2 MB.');
   }
 
-  try {
-    const formData = new FormData();
-    formData.append('avatar', file);
-    const res = await apiClient.post('/api/profile/avatar', formData, {
-      headers: { 'Content-Type': 'multipart/form-data' },
-      timeout: 4000,
-    });
-    return saveLocalUser(res.data.data.user ?? res.data.data.profile);
-  } catch {
-    const dataUrl = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || ''));
-      reader.onerror = () => reject(new Error('Failed to read image file.'));
-      reader.readAsDataURL(file);
-    });
-    const current = getLocalBaseUser();
-    return saveLocalUser({ ...current, avatarUrl: dataUrl });
-  }
+  const formData = new FormData();
+  formData.append('avatar', file);
+  const res = await apiClient.post('/api/profile/avatar', formData, {
+    timeout: 20000,
+  });
+  return saveLocalUser(res.data.data.user ?? res.data.data.profile);
 }
 
 export async function removeProfileAvatar(): Promise<ProfileUser> {
-  try {
-    const res = await apiClient.delete('/api/profile/avatar', { timeout: 2000 });
-    return saveLocalUser(res.data.data.user ?? res.data.data.profile);
-  } catch {
-    const current = getLocalBaseUser();
-    return saveLocalUser({ ...current, avatarUrl: null });
-  }
+  const res = await apiClient.delete('/api/profile/avatar', { timeout: 15000 });
+  return saveLocalUser(res.data.data.user ?? res.data.data.profile);
 }
 
 export async function saveProfileSkills(skills: ProfileSkill[]): Promise<ProfileUser> {
-  try {
-    const res = await apiClient.put('/api/profile/skills', { skills }, { timeout: 2500 });
-    return saveLocalUser(res.data.data.user ?? res.data.data.profile);
-  } catch {
-    const current = getLocalBaseUser();
-    return saveLocalUser({ ...current, skills });
-  }
+  const res = await apiClient.put('/api/profile/skills', { skills }, { timeout: 15000 });
+  return saveLocalUser(res.data.data.user ?? res.data.data.profile);
 }
 
 export async function saveProfilePreferences(preferences: Partial<ProfilePreferences>): Promise<ProfileUser> {
-  try {
-    const res = await apiClient.patch('/api/profile/preferences', preferences, { timeout: 2500 });
-    return saveLocalUser(res.data.data.user ?? res.data.data.profile);
-  } catch {
-    const current = getLocalBaseUser();
-    return saveLocalUser({
-      ...current,
-      preferences: { ...(current.preferences || {}), ...preferences } as ProfilePreferences,
-    });
-  }
+  const res = await apiClient.patch('/api/profile/preferences', preferences, { timeout: 15000 });
+  return saveLocalUser(res.data.data.user ?? res.data.data.profile);
 }
 
 export async function updateAccountEmail(payload: {
   newEmail: string;
   currentPassword?: string;
 }): Promise<ProfileUser> {
-  try {
-    const res = await apiClient.patch('/api/profile/email', payload, { timeout: 2500 });
-    return saveLocalUser(res.data.data.user ?? res.data.data.profile);
-  } catch {
-    const current = getLocalBaseUser();
-    return saveLocalUser({ ...current, email: payload.newEmail.trim().toLowerCase(), emailVerified: false });
-  }
+  const res = await apiClient.patch('/api/profile/email', payload, { timeout: 15000 });
+  return saveLocalUser(res.data.data.user ?? res.data.data.profile);
 }
 
 export async function fetchProfileActivity(days: number = 365): Promise<ActivityResponse> {
   try {
     const [heatmapRes, recentRes] = await Promise.all([
-      apiClient.get(`/api/profile/activity/heatmap?days=${days}`, { timeout: 1800 }),
-      apiClient.get('/api/profile/activity/recent?limit=25', { timeout: 1800 }),
+      apiClient.get(`/api/profile/activity/heatmap?days=${days}`, { timeout: 15000 }),
+      apiClient.get('/api/profile/activity/recent?limit=25', { timeout: 15000 }),
     ]);
     return {
       ...heatmapRes.data.data,
@@ -346,7 +306,7 @@ export async function fetchProfileActivity(days: number = 365): Promise<Activity
 
 export async function fetchComprehensiveActivity(): Promise<ComprehensiveActivityData> {
   try {
-    const res = await apiClient.get('/api/profile/overview-activity', { timeout: 1800 });
+    const res = await apiClient.get('/api/profile/overview-activity', { timeout: 15000 });
     return res.data.data;
   } catch {
     return buildLocalStatsAndActivity().comprehensive;
@@ -355,7 +315,7 @@ export async function fetchComprehensiveActivity(): Promise<ComprehensiveActivit
 
 export async function fetchProfileSessions(): Promise<ProfileSessionItem[]> {
   try {
-    const res = await apiClient.get('/api/profile/sessions', { timeout: 1800 });
+    const res = await apiClient.get('/api/profile/sessions', { timeout: 15000 });
     return res.data.data.sessions || [];
   } catch {
     const localSessions = readLocalJson<ProfileSessionItem[]>('cortexcode_security_sessions_v1', []);
@@ -375,7 +335,7 @@ export async function fetchProfileSessions(): Promise<ProfileSessionItem[]> {
 
 export async function revokeSingleSession(sessionId: string): Promise<void> {
   try {
-    await apiClient.delete(`/api/profile/sessions/${sessionId}`, { timeout: 1800 });
+    await apiClient.delete(`/api/profile/sessions/${sessionId}`, { timeout: 15000 });
   } catch {
     const localSessions = readLocalJson<ProfileSessionItem[]>('cortexcode_security_sessions_v1', []);
     const next = localSessions.filter((s) => s.id !== sessionId);
@@ -387,7 +347,7 @@ export async function revokeSingleSession(sessionId: string): Promise<void> {
 
 export async function revokeAllOtherSessions(): Promise<void> {
   try {
-    await apiClient.post('/api/auth/revoke-sessions', {}, { timeout: 1800 });
+    await apiClient.post('/api/auth/revoke-sessions', {}, { timeout: 15000 });
   } catch {
     const localSessions = readLocalJson<ProfileSessionItem[]>('cortexcode_security_sessions_v1', []);
     const currentOnly = localSessions.filter((s) => s.isCurrent);
@@ -399,11 +359,11 @@ export async function revokeAllOtherSessions(): Promise<void> {
 
 export async function fetchConnectedAccounts(): Promise<ConnectedAccountsData> {
   try {
-    const res = await apiClient.get('/api/profile/connected-accounts', { timeout: 1800 });
+    const res = await apiClient.get('/api/profile/connected-accounts', { timeout: 15000 });
     const data = res.data.data;
     return {
       github: data.github || { connected: false },
-      google: { connected: false },
+      google: data.google || { connected: false },
       emailPassword: data.emailPassword || { connected: true },
     };
   } catch {

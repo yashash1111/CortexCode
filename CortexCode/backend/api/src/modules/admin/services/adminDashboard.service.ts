@@ -7,11 +7,21 @@ import { AIClient } from '../../ai/services/ai.client';
 import { AIGateway } from '../../ai/services/aiGateway';
 import { buildPaymentReceiptPdf } from '../../billing/receiptPdf';
 import { revokeUserSessions } from '../../users/services/securityService';
-import { assertNotTargetingMainSuperAdmin, type AdminAuthContext } from './adminHierarchy';
+import {
+  assertNotTargetingMainSuperAdmin,
+  isMainSuperAdminEmail,
+  MAIN_SUPER_ADMIN_EMAIL,
+  type AdminAuthContext,
+} from './adminHierarchy';
 import { recordAdminAuditLog } from './adminManagement.service';
 import { NotificationService } from '../../notifications/services/notification.service';
 import { buildSecurityEventEmail } from '../../notifications/services/emailTemplates';
-import { emitRealtimeEvent, getActiveSocketCountForUser, registerRealtimeCacheInvalidator } from '../../realtime/socket.service';
+import {
+  disconnectUserSockets,
+  emitRealtimeEvent,
+  getActiveSocketCountForUser,
+  registerRealtimeCacheInvalidator,
+} from '../../realtime/socket.service';
 
 export type OverviewDateRange = 'all' | 'today' | 'yesterday' | '7d' | '30d' | 'custom';
 
@@ -750,12 +760,16 @@ export class AdminDashboardService {
     sortOrder?: 'asc' | 'desc';
     page?: number;
     limit?: number;
+    includeMainSuperAdmin?: boolean;
   }) {
     const page = Math.max(1, Number(params.page || 1));
     const limit = Math.min(50, Math.max(1, Number(params.limit || 20)));
     const skip = (page - 1) * limit;
 
     const filters: Prisma.UserWhereInput[] = [buildGenuineUserWhere()];
+    if (!params.includeMainSuperAdmin) {
+      filters.push({ NOT: { email: { equals: MAIN_SUPER_ADMIN_EMAIL, mode: 'insensitive' } } });
+    }
 
     if (params.status && params.status !== 'all') {
       filters.push({ accountStatus: params.status });
@@ -837,7 +851,7 @@ export class AdminDashboardService {
     return { users, total, page, limit };
   }
 
-  static async getUserDetail(userId: string) {
+  static async getUserDetail(userId: string, includeMainSuperAdmin = true) {
     const user = await prisma.user.findUnique({
       where: { id: userId },
       select: {
@@ -1041,6 +1055,11 @@ export class AdminDashboardService {
     });
 
     if (!user) return null;
+    if (!includeMainSuperAdmin && isMainSuperAdminEmail(user.email)) {
+      const err: any = new Error('Forbidden: Main Super Admin profile is protected.');
+      err.status = 403;
+      throw err;
+    }
 
     const usageAgg = await prisma.usageLog.aggregate({
       where: { userId },
@@ -1134,6 +1153,7 @@ export class AdminDashboardService {
 
     if (status === 'suspended') {
       await revokeUserSessions(targetUserId);
+      disconnectUserSockets(targetUserId, 'account_suspended');
     }
 
     await recordAdminAuditLog({
@@ -1174,6 +1194,7 @@ export class AdminDashboardService {
   static async revokeTargetUserSessions(actor: AdminAuthContext, targetUserId: string, ipAddress?: string) {
     await assertNotTargetingMainSuperAdmin(targetUserId);
     await revokeUserSessions(targetUserId);
+    disconnectUserSockets(targetUserId, 'admin_revoked_sessions');
     await recordAdminAuditLog({
       actorId: actor.userId,
       actorEmail: actor.email,
@@ -1185,11 +1206,14 @@ export class AdminDashboardService {
     });
   }
 
-  static async getLivePresenceAndSessions() {
+  static async getLivePresenceAndSessions(includeMainSuperAdmin = true) {
     const now = Date.now();
     const onlineCutoff = new Date(now - 2 * 60 * 1000); // Online: heartbeat within 2 minutes
     const idleCutoff = new Date(now - 10 * 60 * 1000); // Idle: 2–10 minutes; >10 minutes -> offline
-    const genuineWhere = buildGenuineUserWhere();
+    const baseGenuine = buildGenuineUserWhere();
+    const genuineWhere: Prisma.UserWhereInput = includeMainSuperAdmin
+      ? baseGenuine
+      : { AND: [baseGenuine, { NOT: { email: { equals: MAIN_SUPER_ADMIN_EMAIL, mode: 'insensitive' } } }] };
 
     // Expire stale non-offline presence records in background (status is already computed from lastHeartbeatAt below)
     void prisma.userPresence
@@ -1706,10 +1730,22 @@ export class AdminDashboardService {
     };
   }
 
-  static async listAuditLogs(page = 1, limit = 30, action?: string) {
+  static async listAuditLogs(page = 1, limit = 30, action?: string, includeMainSuperAdmin = true) {
     const safeLimit = Math.min(100, Math.max(1, limit));
     const skip = (Math.max(1, page) - 1) * safeLimit;
-    const where = action && action.trim() ? { action: { contains: action.trim(), mode: 'insensitive' as const } } : {};
+    const where: Prisma.AdminAuditLogWhereInput = {
+      ...(action && action.trim() ? { action: { contains: action.trim(), mode: 'insensitive' as const } } : {}),
+      ...(!includeMainSuperAdmin
+        ? {
+            NOT: {
+              OR: [
+                { actorLevel: 'MAIN_SUPER_ADMIN' },
+                { actorEmail: { equals: MAIN_SUPER_ADMIN_EMAIL, mode: 'insensitive' as const } },
+              ],
+            },
+          }
+        : {}),
+    };
     const [total, logs] = await Promise.all([
       prisma.adminAuditLog.count({ where }),
       prisma.adminAuditLog.findMany({

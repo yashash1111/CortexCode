@@ -21,18 +21,42 @@ let cachedWorkerHealth: { detail: AIWorkerHealthDetail; expiresAt: number } | nu
 
 export class AIClient {
   private static readonly BASE_URL = normalizeAiServiceUrl(process.env.AI_SERVICE_URL);
-  private static readonly TOKEN = process.env.AI_SERVICE_TOKEN || 'internal-service-token';
+  private static readonly TOKEN = (process.env.AI_SERVICE_TOKEN || '').trim();
 
-  private static getHeaders() {
+  private static assertTokenConfigured(): string {
+    if (!this.TOKEN || this.TOKEN === 'internal-service-token') {
+      const err: any = new Error('AI_SERVICE_TOKEN is not configured or uses a forbidden placeholder.');
+      err.status = 503;
+      throw err;
+    }
+    return this.TOKEN;
+  }
+
+  private static getHeaders(requestId?: string) {
+    const token = this.assertTokenConfigured();
     return {
       'Content-Type': 'application/json',
-      'X-AI-Service-Token': this.TOKEN,
+      'X-AI-Service-Token': token,
+      ...(requestId ? { 'X-Request-ID': requestId } : {}),
     };
   }
 
   static async healthDetailed(): Promise<AIWorkerHealthDetail> {
     const startedAt = Date.now();
     try {
+      if (!this.TOKEN || this.TOKEN === 'internal-service-token') {
+        const healthRes = await fetch(`${this.BASE_URL}/health`, { signal: AbortSignal.timeout(2500) }).catch(() => null);
+        return {
+          healthy: false,
+          reachable: Boolean(healthRes?.ok),
+          authenticated: false,
+          latencyMs: healthRes ? Date.now() - startedAt : null,
+          version: null,
+          providers: {},
+          lastSuccessAt: null,
+          error: 'AI_SERVICE_TOKEN is not configured',
+        };
+      }
       const [healthOutcome, authOutcome] = await Promise.all([
         fetch(`${this.BASE_URL}/health`, { signal: AbortSignal.timeout(2500) }).catch((e) => e),
         fetch(`${this.BASE_URL}/secure-ping`, {
@@ -118,17 +142,30 @@ export class AIClient {
     return response.json();
   }
 
-  static async chat(messages: any[], stream = false, options?: { model?: string; responseFormat?: 'text' | 'json' }) {
+  static async chat(
+    messages: any[],
+    stream = false,
+    options?: {
+      model?: string;
+      responseFormat?: 'text' | 'json';
+      requestId?: string;
+      signal?: AbortSignal;
+      timeoutMs?: number;
+    }
+  ) {
+    const signal =
+      options?.signal ??
+      (stream ? undefined : AbortSignal.timeout(options?.timeoutMs ?? 45_000));
     const response = await fetch(`${this.BASE_URL}/ai/chat`, {
       method: 'POST',
-      headers: this.getHeaders(),
+      headers: this.getHeaders(options?.requestId),
       body: JSON.stringify({
         messages,
         stream,
         model: options?.model,
         response_format: options?.responseFormat,
       }),
-      signal: AbortSignal.timeout(30_000),
+      ...(signal ? { signal } : {}),
     });
     if (!response.ok) {
       const detail = await response.text().catch(() => '');

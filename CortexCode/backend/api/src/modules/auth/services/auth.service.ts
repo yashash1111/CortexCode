@@ -11,6 +11,34 @@ function hashRefreshToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
 }
 
+const FAILED_LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const FAILED_LOGIN_MAX_ATTEMPTS = 8;
+const failedLoginByEmail = new Map<string, { count: number; windowStart: number }>();
+
+function assertLoginNotThrottled(email: string) {
+  const entry = failedLoginByEmail.get(email);
+  if (!entry) return;
+  if (Date.now() - entry.windowStart > FAILED_LOGIN_WINDOW_MS) {
+    failedLoginByEmail.delete(email);
+    return;
+  }
+  if (entry.count >= FAILED_LOGIN_MAX_ATTEMPTS) {
+    const err: any = new Error('Too many failed login attempts for this account. Please try again later.');
+    err.statusCode = 429;
+    throw err;
+  }
+}
+
+function recordFailedLoginAttempt(email: string) {
+  const now = Date.now();
+  const entry = failedLoginByEmail.get(email);
+  if (!entry || now - entry.windowStart > FAILED_LOGIN_WINDOW_MS) {
+    failedLoginByEmail.set(email, { count: 1, windowStart: now });
+  } else {
+    entry.count += 1;
+  }
+}
+
 export class AuthService {
   static async isAdminAccount(user: { email: string; role?: string | null }): Promise<boolean> {
     return (
@@ -94,9 +122,12 @@ export class AuthService {
       throw new Error('Invalid email or password.');
     }
 
+    assertLoginNotThrottled(normalizedEmail);
+
     const user = await prisma.user.findUnique({ where: { email: normalizedEmail } });
 
     if (!user || !user.passwordHash || !user.passwordHash.startsWith('$2')) {
+      recordFailedLoginAttempt(normalizedEmail);
       throw new Error('Invalid email or password.');
     }
 
@@ -106,6 +137,7 @@ export class AuthService {
 
     const isValidPassword = await verifyPassword(data.password, user.passwordHash);
     if (!isValidPassword) {
+      recordFailedLoginAttempt(normalizedEmail);
       if (await this.isAdminAccount(user)) {
         await prisma.adminAuditLog
           .create({
@@ -123,6 +155,8 @@ export class AuthService {
       }
       throw new Error('Invalid email or password.');
     }
+
+    failedLoginByEmail.delete(normalizedEmail);
 
     const requiresAdminOtp = await this.isAdminAccount(user);
     if (requiresAdminOtp) {
@@ -174,34 +208,28 @@ export class AuthService {
   }
 
   static async demoLogin() {
-    const demoEmail = 'demo@cortexcode.ai';
-    let user = await prisma.user.findUnique({ where: { email: demoEmail } });
-
-    if (!user) {
-      const randomSecret = crypto.randomBytes(32).toString('hex');
-      const passwordHash = await hashPassword(randomSecret);
-      user = await prisma.user.create({
-        data: {
-          name: 'Demo Developer',
-          email: demoEmail,
-          passwordHash,
-          emailVerified: true,
-          role: 'USER',
-          accountStatus: 'active',
-        },
-      });
-    } else {
-      if (user.role !== 'USER' || isMainSuperAdminEmail(user.email)) {
-        throw new Error('Demo account configuration is invalid.');
-      }
-      if (user.accountStatus === 'suspended') {
-        throw new Error('Demo account is currently unavailable.');
-      }
-      await prisma.user.update({
-        where: { id: user.id },
-        data: { lastLoginAt: new Date() },
-      }).catch(() => {});
+    if (process.env.NODE_ENV === 'production' && process.env.ALLOW_DEMO_LOGIN !== 'true') {
+      const err: any = new Error('Demo login is disabled in production.');
+      err.statusCode = 403;
+      throw err;
     }
+
+    // Create an isolated ephemeral demo user per session so concurrent demo users never share data
+    const suffix = crypto.randomUUID();
+    const demoEmail = `demo_${suffix}@demo.cortexcode.local`;
+    const randomSecret = crypto.randomBytes(32).toString('hex');
+    const passwordHash = await hashPassword(randomSecret);
+    const user = await prisma.user.create({
+      data: {
+        name: 'Demo Developer',
+        email: demoEmail,
+        passwordHash,
+        emailVerified: true,
+        role: 'USER',
+        accountStatus: 'active',
+        lastLoginAt: new Date(),
+      },
+    });
 
     return this.issueSession(user);
   }
@@ -293,13 +321,18 @@ export class AuthService {
     const user = await this.getUserById(payload.userId);
     if (!user) throw new Error('User not found');
 
+    if (user.accountStatus !== 'active') {
+      const err: any = new Error('Your account is suspended or inactive.');
+      err.statusCode = 403;
+      throw err;
+    }
+
     const tokenHash = hashRefreshToken(token);
+    const now = new Date();
     const matched = await prisma.refreshToken.findFirst({
       where: {
         userId: user.id,
         tokenHash,
-        revokedAt: null,
-        expiresAt: { gt: new Date() },
       },
     });
 
@@ -307,11 +340,26 @@ export class AuthService {
       throw new Error('Invalid or revoked refresh token.');
     }
 
-    // Rotate refresh token
-    await prisma.refreshToken.update({
-      where: { id: matched.id },
-      data: { revokedAt: new Date() },
-    });
+    // Detect replay of an already-rotated/revoked refresh token and revoke all active sessions for safety
+    if (matched.revokedAt !== null) {
+      await prisma.refreshToken.updateMany({
+        where: { userId: user.id, revokedAt: null },
+        data: { revokedAt: now },
+      });
+      await prisma.adminSession.updateMany({
+        where: { userId: user.id, revokedAt: null },
+        data: { revokedAt: now },
+      });
+      disconnectUserSockets(user.id, 'refresh_token_reuse_detected');
+      invalidateAuthSessionCache(user.id);
+      const err: any = new Error('Session token reuse detected. Please log in again.');
+      err.statusCode = 401;
+      throw err;
+    }
+
+    if (matched.expiresAt <= now) {
+      throw new Error('Refresh token expired.');
+    }
 
     const isMainAdmin = isMainSuperAdminEmail(user.email);
     const newRefreshToken = generateRefreshToken(user.id);
@@ -323,12 +371,41 @@ export class AuthService {
       expiresAt.setDate(expiresAt.getDate() + 7);
     }
 
-    const createdSession = await prisma.refreshToken.create({
-      data: {
-        userId: user.id,
-        tokenHash: hashRefreshToken(newRefreshToken),
-        expiresAt,
-      },
+    // Atomically claim the current refresh token and issue its replacement
+    const createdSession = await prisma.$transaction(async (tx) => {
+      const claim = await tx.refreshToken.updateMany({
+        where: {
+          id: matched.id,
+          revokedAt: null,
+          expiresAt: { gt: now },
+        },
+        data: { revokedAt: now },
+      });
+
+      if (claim.count !== 1) {
+        const err: any = new Error('Refresh token already used.');
+        err.statusCode = 401;
+        throw err;
+      }
+
+      if (isMainAdmin) {
+        await tx.refreshToken.updateMany({
+          where: { userId: user.id, revokedAt: null, id: { not: matched.id } },
+          data: { revokedAt: now },
+        });
+        await tx.adminSession.updateMany({
+          where: { userId: user.id, revokedAt: null },
+          data: { revokedAt: now },
+        });
+      }
+
+      return tx.refreshToken.create({
+        data: {
+          userId: user.id,
+          tokenHash: hashRefreshToken(newRefreshToken),
+          expiresAt,
+        },
+      });
     });
 
     const newAccessToken = generateAccessToken(user.id, createdSession.id);
@@ -341,10 +418,29 @@ export class AuthService {
     if (refreshToken) {
       const tokenHash = hashRefreshToken(refreshToken);
       await prisma.refreshToken.updateMany({
-        where: { tokenHash, revokedAt: null },
+        where: {
+          tokenHash,
+          revokedAt: null,
+          ...(userId ? { userId } : {}),
+        },
         data: { revokedAt: now },
       });
+      if (userId) {
+        const remaining = await prisma.refreshToken.count({
+          where: { userId, revokedAt: null, expiresAt: { gt: now } },
+        });
+        if (remaining === 0) {
+          await prisma.adminSession.updateMany({
+            where: { userId, revokedAt: null },
+            data: { revokedAt: now },
+          });
+          disconnectUserSockets(userId, 'logout');
+        }
+        invalidateAuthSessionCache(userId);
+      }
+      return;
     }
+
     if (userId) {
       await prisma.refreshToken.updateMany({
         where: { userId, revokedAt: null },

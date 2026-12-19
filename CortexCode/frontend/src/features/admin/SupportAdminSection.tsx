@@ -20,6 +20,7 @@ import {
 import { apiClient } from '@/lib/apiClient';
 import {
   getRealtimeSocket,
+  isDuplicateRealtimeEvent,
   type RealtimeAdminEvent,
 } from '@/lib/socketClient';
 import { UserAvatar } from '@/components/UserAvatar';
@@ -108,15 +109,27 @@ export function SupportAdminSection({
   const [viewerState, setViewerState] = useState<{ attachments: SupportAttachment[]; index: number } | null>(null);
   const [failedThumbIds, setFailedThumbIds] = useState<Record<string, boolean>>({});
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const detailAbortRef = useRef<AbortController | null>(null);
+  const detailReqSeqRef = useRef(0);
+  const hasConnectedOnceRef = useRef(false);
   const onRefreshListRef = useRef(onRefreshList);
   useEffect(() => {
     onRefreshListRef.current = onRefreshList;
   }, [onRefreshList]);
 
   const loadTicketDetail = useCallback(async (ticketId: string) => {
+    detailAbortRef.current?.abort();
+    const controller = new AbortController();
+    detailAbortRef.current = controller;
+    const seq = ++detailReqSeqRef.current;
+
     setLoadingDetail(true);
+    setFailedThumbIds({});
     try {
-      const res = await apiClient.get(`/api/support/admin/tickets/${ticketId}`);
+      const res = await apiClient.get(`/api/support/admin/tickets/${ticketId}`, {
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted || seq !== detailReqSeqRef.current) return;
       if (res.data?.success) {
         const d: SupportTicketDetail = res.data.data;
         setDetail(d);
@@ -136,23 +149,39 @@ export function SupportAdminSection({
           setEtaInput('');
         }
       }
-    } catch (err: any) {
-      toast.showError('Failed to Load Ticket', err?.response?.data?.error?.message || 'Could not load ticket details.');
+    } catch (err: unknown) {
+      const apiErr = err as { name?: string; code?: string; response?: { data?: { error?: { message?: string } } } };
+      if (apiErr?.name === 'CanceledError' || apiErr?.code === 'ERR_CANCELED' || controller.signal.aborted) {
+        return;
+      }
+      toast.showError('Failed to Load Ticket', apiErr?.response?.data?.error?.message || 'Could not load ticket details.');
     } finally {
-      setLoadingDetail(false);
+      if (!controller.signal.aborted && seq === detailReqSeqRef.current) {
+        setLoadingDetail(false);
+      }
     }
   }, [toast]);
 
   useEffect(() => {
-    if (initialTicketId) setSelectedTicketId(initialTicketId);
+    if (initialTicketId) {
+      queueMicrotask(() => {
+        setSelectedTicketId(initialTicketId);
+      });
+    }
   }, [initialTicketId]);
 
   useEffect(() => {
-    if (selectedTicketId) {
-      void loadTicketDetail(selectedTicketId);
-    } else {
-      setDetail(null);
-    }
+    queueMicrotask(() => {
+      if (selectedTicketId) {
+        void loadTicketDetail(selectedTicketId);
+      } else {
+        detailAbortRef.current?.abort();
+        setDetail(null);
+      }
+    });
+    return () => {
+      detailAbortRef.current?.abort();
+    };
   }, [selectedTicketId, loadTicketDetail]);
 
   useEffect(() => {
@@ -163,14 +192,22 @@ export function SupportAdminSection({
   useEffect(() => {
     const socket = getRealtimeSocket();
     if (!socket) return;
+    if (socket.connected) {
+      hasConnectedOnceRef.current = true;
+    }
     const onAdminEvent = (evt: RealtimeAdminEvent) => {
       if (evt?.type !== 'support_ticket') return;
+      if (evt.eventId && isDuplicateRealtimeEvent(evt.eventId)) return;
       const evtTicketId = String(evt?.data?.ticketId || evt?.entityId || '');
       if (selectedTicketId && evtTicketId === selectedTicketId) {
         void loadTicketDetail(selectedTicketId);
       }
     };
     const onReconnect = () => {
+      if (!hasConnectedOnceRef.current) {
+        hasConnectedOnceRef.current = true;
+        return;
+      }
       if (selectedTicketId) {
         void loadTicketDetail(selectedTicketId);
       }
@@ -211,8 +248,9 @@ export function SupportAdminSection({
         toast.showSuccess('Reply Sent', `User notified via email & in-app alert for ${detail.ticketCode}.`);
         onRefreshList();
       }
-    } catch (err: any) {
-      toast.showError('Reply Failed', err?.response?.data?.error?.message || 'Failed to send reply.');
+    } catch (err: unknown) {
+      const apiErr = err as { response?: { data?: { error?: { message?: string } } } };
+      toast.showError('Reply Failed', apiErr?.response?.data?.error?.message || 'Failed to send reply.');
     } finally {
       setSendingReply(false);
       setUploadProgress(null);
@@ -235,8 +273,9 @@ export function SupportAdminSection({
         toast.showSuccess('Ticket Updated', `Updated ${detail.ticketCode} and recorded audit log.`);
         onRefreshList();
       }
-    } catch (err: any) {
-      toast.showError('Update Failed', err?.response?.data?.error?.message || 'Could not update ticket.');
+    } catch (err: unknown) {
+      const apiErr = err as { response?: { data?: { error?: { message?: string } } } };
+      toast.showError('Update Failed', apiErr?.response?.data?.error?.message || 'Could not update ticket.');
     } finally {
       setUpdatingMeta(false);
     }
@@ -357,7 +396,7 @@ export function SupportAdminSection({
                         {msg.attachments && msg.attachments.length > 0 && (
                           <div className="flex flex-wrap gap-2 pt-1">
                             {msg.attachments.map((att, idx) => {
-                              const isImg = att.mimeType.startsWith('image/');
+                              const isImg = Boolean(att.mimeType?.startsWith('image/'));
                               return (
                                 <button
                                   key={att.id}

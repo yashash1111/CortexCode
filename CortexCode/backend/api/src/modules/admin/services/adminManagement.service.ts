@@ -218,16 +218,26 @@ export class AdminManagementService {
 
     const user = await prisma.$transaction(async (tx) => {
       const existing = await tx.user.findUnique({ where: { email: invitation.email } });
+      if (existing) {
+        if (isMainSuperAdminEmail(existing.email)) {
+          const err: any = new Error('Main Super Admin cannot be modified via invitation.');
+          err.status = 403;
+          throw err;
+        }
+        if (existing.accountStatus !== 'active') {
+          const err: any = new Error('Cannot promote a suspended or inactive account.');
+          err.status = 409;
+          throw err;
+        }
+      }
+
+      // Preserve existing user's passwordHash and profile data; only promote role
       const targetUser = existing
         ? await tx.user.update({
             where: { id: existing.id },
             data: {
-              name: invitation.name,
-              passwordHash,
               emailVerified: true,
               role: 'ADMIN',
-              accountStatus: 'active',
-              mustChangePassword: false,
             },
           })
         : await tx.user.create({
@@ -240,6 +250,13 @@ export class AdminManagementService {
               accountStatus: 'active',
             },
           });
+
+      if (existing) {
+        await tx.refreshToken.updateMany({
+          where: { userId: existing.id, revokedAt: null },
+          data: { revokedAt: new Date() },
+        });
+      }
 
       const adminRole = await tx.adminRole.upsert({
         where: { userId: targetUser.id },
@@ -322,6 +339,9 @@ export class AdminManagementService {
           ]
         : []),
     ]);
+
+    invalidateAuthSessionCache(targetUserId);
+    disconnectUserSockets(targetUserId, 'admin_permissions_updated');
 
     await recordAdminAuditLog({
       actorId: actor.userId,
@@ -408,6 +428,7 @@ export class AdminManagementService {
         }),
       ]);
       for (const id of ids) {
+        invalidateAuthSessionCache(id);
         disconnectUserSockets(id, 'admin_session_revoked');
       }
     }
@@ -515,20 +536,23 @@ export class AdminManagementService {
       new Set((payload.permissions || []).filter((p) => allowedSet.has(p)))
     );
 
+    const existingUser = await prisma.user.findUnique({
+      where: { email: targetEmail },
+      select: { id: true },
+    });
+    if (existingUser) {
+      const err: any = new Error(
+        'An account with this email already exists. Use explicit admin promotion instead of direct creation.'
+      );
+      err.status = 409;
+      throw err;
+    }
+
     const generatedPassword = AdminManagementService.generateStrongPassword(18);
     const passwordHash = await hashPassword(generatedPassword);
 
-    const user = await prisma.user.upsert({
-      where: { email: targetEmail },
-      update: {
-        name: payload.name.trim(),
-        passwordHash,
-        role: 'ADMIN',
-        accountStatus: 'active',
-        emailVerified: true,
-        mustChangePassword: true,
-      },
-      create: {
+    const user = await prisma.user.create({
+      data: {
         name: payload.name.trim(),
         email: targetEmail,
         passwordHash,
@@ -716,6 +740,9 @@ export class AdminManagementService {
         sessionLockedAt: lockedAt,
       },
     });
+
+    invalidateAuthSessionCache(actor.userId);
+    disconnectUserSockets(actor.userId, 'admin_session_locked');
 
     await recordAdminAuditLog({
       actorId: actor.userId,

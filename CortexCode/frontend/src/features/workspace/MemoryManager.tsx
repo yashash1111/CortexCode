@@ -54,8 +54,9 @@ export default function MemoryManager() {
         if (enabled !== null) setMemoryEnabled(enabled === 'true');
       } catch { /* ignore */ }
     });
+    const controller = new AbortController();
     apiClient
-      .get('/api/memories')
+      .get('/api/memories', { signal: controller.signal, timeout: 15000 })
       .then((res) => {
         if (!active) return;
         const remote = res.data?.data?.memories;
@@ -67,7 +68,10 @@ export default function MemoryManager() {
         }
       })
       .catch(() => { /* Keep local cache when unauthenticated/offline */ });
-    return () => { active = false; };
+    return () => {
+      active = false;
+      controller.abort();
+    };
   }, [MEMORIES_KEY, MEMORIES_ENABLED_KEY, user?.email]);
 
   const saveMemories = (updated: MemoryItem[]) => {
@@ -105,31 +109,55 @@ export default function MemoryManager() {
     setShowAddModal(false);
 
     try {
-      const res = await apiClient.post('/api/memories', {
-        category: item.category,
-        key: item.key,
-        value: item.value,
-      });
+      const res = await apiClient.post(
+        '/api/memories',
+        {
+          category: item.category,
+          key: item.key,
+          value: item.value,
+        },
+        { timeout: 15000 }
+      );
       const saved = res.data?.data?.memory as MemoryItem | undefined;
       if (saved) {
-        saveMemories([saved, ...memories.filter((m) => m.id !== tempId && m.key !== saved.key)]);
+        setMemories((prev) => {
+          const next = [saved, ...prev.filter((m) => m.id !== tempId && m.key !== saved.key)];
+          try {
+            localStorage.setItem(MEMORIES_KEY, JSON.stringify(next));
+          } catch { /* ignore */ }
+          return next;
+        });
       }
-    } catch { /* Keep local cache */ }
+    } catch { /* Keep local cache if offline */ }
   };
 
   const handleDelete = async (id: string) => {
-    const updated = memories.filter(m => m.id !== id);
-    saveMemories(updated);
-    await apiClient.delete(`/api/memories/${encodeURIComponent(id)}`).catch(() => {});
+    setMemories((prev) => {
+      const next = prev.filter((m) => m.id !== id);
+      try {
+        localStorage.setItem(MEMORIES_KEY, JSON.stringify(next));
+      } catch { /* ignore */ }
+      return next;
+    });
+    await apiClient.delete(`/api/memories/${encodeURIComponent(id)}`, { timeout: 15000 }).catch(() => {});
   };
 
   const handleSaveEdit = async (id: string) => {
-    const updated = memories.map(m =>
-      m.id === id ? { ...m, value: editValue, updatedAt: new Date().toLocaleDateString() } : m
-    );
-    saveMemories(updated);
+    const trimmed = editValue.trim();
+    if (!trimmed) return;
+    setMemories((prev) => {
+      const next = prev.map((m) =>
+        m.id === id ? { ...m, value: trimmed, updatedAt: new Date().toLocaleDateString() } : m
+      );
+      try {
+        localStorage.setItem(MEMORIES_KEY, JSON.stringify(next));
+      } catch { /* ignore */ }
+      return next;
+    });
     setEditingId(null);
-    await apiClient.patch(`/api/memories/${encodeURIComponent(id)}`, { value: editValue }).catch(() => {});
+    await apiClient
+      .patch(`/api/memories/${encodeURIComponent(id)}`, { value: trimmed }, { timeout: 15000 })
+      .catch(() => {});
   };
 
   const handleClearAll = async () => {

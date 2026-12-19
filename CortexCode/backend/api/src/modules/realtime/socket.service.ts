@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import { Server as SocketIOServer, type Socket } from 'socket.io';
 import { verifyAccessToken } from '../../shared/utils/jwt';
 import prisma from '../../config/prisma';
+import { isOriginAllowed } from '../../config/cors';
 
 export type RealtimeEventType =
   | 'user_registered'
@@ -183,22 +184,6 @@ function parseCookieHeader(cookieHeader?: string): Record<string, string> {
   return out;
 }
 
-function isOriginAllowed(origin?: string): boolean {
-  if (!origin) return true;
-  const allowedOrigins = [
-    process.env.CLIENT_URL,
-    process.env.FRONTEND_URL,
-    'https://cortexcode-frontend.vercel.app',
-    'https://cortexcode-web.onrender.com',
-    'http://localhost:3000',
-    'http://127.0.0.1:3000',
-  ].filter(Boolean) as string[];
-  return (
-    allowedOrigins.includes(origin) ||
-    /^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(origin)
-  );
-}
-
 export function initSocketServer(httpServer: http.Server): SocketIOServer {
   if (ioInstance) return ioInstance;
 
@@ -299,6 +284,7 @@ export function initSocketServer(httpServer: http.Server): SocketIOServer {
       const requiresActiveSessionRecord =
         user.email.trim().toLowerCase() === ADMIN_EMAIL ||
         user.role === 'SUPER_ADMIN' ||
+        user.role === 'ADMIN' ||
         Boolean(payload.sid);
 
       if (requiresActiveSessionRecord) {
@@ -482,6 +468,7 @@ export function emitRealtimeEvent(input: {
   title?: string;
   summary?: string;
   data?: Record<string, unknown>;
+  adminVisible?: boolean;
 }): boolean {
   if (!input.eventId || !VALID_EVENT_TYPES.has(input.type)) {
     console.warn('[SocketIO] Rejected invalid realtime event:', input?.type, input?.eventId);
@@ -512,18 +499,37 @@ export function emitRealtimeEvent(input: {
     createdAt: new Date().toISOString(),
   };
 
-  recentAdminEvents.push(payload);
-  if (recentAdminEvents.length > MAX_RECENT_ADMIN_EVENTS) {
-    recentAdminEvents.shift();
+  const isPrivateUserNotification =
+    input.type === 'notification' && Boolean(input.userId) && input.adminVisible !== true;
+
+  if (!isPrivateUserNotification) {
+    recentAdminEvents.push(payload);
+    if (recentAdminEvents.length > MAX_RECENT_ADMIN_EVENTS) {
+      recentAdminEvents.shift();
+    }
   }
 
   if (!ioInstance) return true;
 
-  ioInstance.to('admin:realtime').emit('admin:event', payload);
-  ioInstance.to('admin:realtime').emit(`admin:${input.type}`, payload);
+  if (!isPrivateUserNotification) {
+    ioInstance.to('admin:realtime').emit('admin:event', payload);
+  }
 
   if (input.userId) {
     ioInstance.to(`user:${input.userId}`).emit('user:event', payload);
   }
   return true;
+}
+
+export async function closeSocketServer(): Promise<void> {
+  for (const timer of offlineGraceTimers.values()) {
+    clearTimeout(timer);
+  }
+  offlineGraceTimers.clear();
+  if (!ioInstance) return;
+  const io = ioInstance;
+  ioInstance = null;
+  await new Promise<void>((resolve) => {
+    io.close(() => resolve());
+  });
 }

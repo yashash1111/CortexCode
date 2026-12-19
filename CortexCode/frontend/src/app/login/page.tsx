@@ -50,20 +50,26 @@ function LoginContent() {
   useEffect(() => {
     let active = true;
 
-    checkFirebaseRedirectResult().then(async (res) => {
-      if (!active || !res?.token) return;
-      setLoading(true);
-      setError('');
-      try {
-        await loginWithFirebase(res.token);
-        router.replace(redirectTarget);
-      } catch (err: unknown) {
-        const apiErr = err as { response?: { data?: { error?: { message?: string } } }; message?: string };
-        setError(apiErr.response?.data?.error?.message || apiErr.message || 'OAuth sign-in failed.');
-      } finally {
-        if (active) setLoading(false);
-      }
-    });
+    checkFirebaseRedirectResult()
+      .then(async (res) => {
+        if (!active || !res?.token) return;
+        setLoading(true);
+        setError('');
+        try {
+          await loginWithFirebase(res.token);
+          router.replace(redirectTarget);
+        } catch (err: unknown) {
+          const apiErr = err as { response?: { data?: { error?: { message?: string } } }; message?: string };
+          setError(apiErr.response?.data?.error?.message || apiErr.message || 'OAuth sign-in failed.');
+        } finally {
+          if (active) setLoading(false);
+        }
+      })
+      .catch((err: unknown) => {
+        if (!active) return;
+        const msg = err instanceof Error ? err.message : 'OAuth sign-in failed.';
+        setError(msg);
+      });
 
     return () => { active = false; };
   }, [redirectTarget, router, loginWithFirebase]);
@@ -371,14 +377,16 @@ function LoginContent() {
         </form>
 
         <div className="mt-5 pt-4 border-t border-white/10 flex flex-col gap-3">
-          <button
-            type="button"
-            onClick={handleQuickDemoLogin}
-            disabled={loading}
-            className="w-full py-3 bg-zinc-900/80 hover:bg-zinc-800 border border-white/15 text-zinc-200 hover:text-white rounded-xl font-bold text-xs transition-all backdrop-blur-md flex items-center justify-center gap-2"
-          >
-            <Zap size={14} className="text-amber-400" /> Quick Demo (1-Click Login)
-          </button>
+          {(process.env.NODE_ENV !== 'production' || process.env.NEXT_PUBLIC_ALLOW_DEMO_LOGIN === 'true') && (
+            <button
+              type="button"
+              onClick={handleQuickDemoLogin}
+              disabled={loading}
+              className="w-full py-3 bg-zinc-900/80 hover:bg-zinc-800 border border-white/15 text-zinc-200 hover:text-white rounded-xl font-bold text-xs transition-all backdrop-blur-md flex items-center justify-center gap-2"
+            >
+              <Zap size={14} className="text-amber-400" /> Quick Demo (1-Click Login)
+            </button>
+          )}
 
           <div className="text-center text-xs text-zinc-400">
             Don&apos;t have an account?{' '}

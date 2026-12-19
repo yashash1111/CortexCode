@@ -7,7 +7,9 @@ import { verifyPassword } from '../../../shared/utils/password';
 import { revokeUserSessions } from '../../users/services/securityService';
 import { ActivityService } from './activity.service';
 import { EntitlementService } from '../../billing/entitlement.service';
-import { emitRealtimeEvent } from '../../realtime/socket.service';
+import { emitRealtimeEvent, disconnectUserSockets } from '../../realtime/socket.service';
+import { isMainSuperAdminEmail } from '../../admin/services/adminHierarchy';
+import { invalidateAuthSessionCache } from '../../../middleware/auth.middleware';
 import { validateIndianLocation } from '../data/indiaLocations';
 
 async function recordProfileActivity(params: {
@@ -725,7 +727,7 @@ export class ProfileService {
   }
 
   static async deleteAccount(userId: string, currentPassword?: string, confirmation?: string) {
-    if (confirmation !== undefined && confirmation !== 'DELETE') {
+    if (confirmation !== 'DELETE') {
       const err = new Error('Please type DELETE to confirm account deletion.');
       (err as any).status = 400;
       throw err;
@@ -735,6 +737,12 @@ export class ProfileService {
     if (!user) {
       const err = new Error('User account not found.');
       (err as any).status = 404;
+      throw err;
+    }
+
+    if (isMainSuperAdminEmail(user.email)) {
+      const err = new Error('The Main Super Admin account cannot be deleted.');
+      (err as any).status = 403;
       throw err;
     }
 
@@ -752,9 +760,35 @@ export class ProfileService {
       }
     }
 
+    await prisma.$transaction(async (tx) => {
+      const now = new Date();
+      await tx.refreshToken.updateMany({
+        where: { userId, revokedAt: null },
+        data: { revokedAt: now },
+      });
+      await tx.adminSession.updateMany({
+        where: { userId, revokedAt: null },
+        data: { revokedAt: now },
+      });
+      await tx.auditLog.create({
+        data: {
+          actorId: null,
+          action: 'account.deleted',
+          targetType: 'user',
+          targetId: userId,
+          metadata: {
+            retainedBillingAndSupport: true,
+            deletedAt: now.toISOString(),
+          },
+        },
+      });
+      await tx.user.delete({ where: { id: userId } });
+    });
+
+    await revokeUserSessions(userId).catch(() => {});
+    invalidateAuthSessionCache(userId);
+    disconnectUserSockets(userId, 'account_deleted');
     deleteLocalAvatarFile(user.avatarUrl);
-    await revokeUserSessions(userId);
-    await prisma.user.delete({ where: { id: userId } });
   }
 
   static async updateEmail(userId: string, rawInput: unknown) {

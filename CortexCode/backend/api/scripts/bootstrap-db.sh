@@ -68,19 +68,23 @@ const { PrismaClient } = require("@prisma/client");
       "SELECT schemaname, matviewname FROM pg_matviews WHERE schemaname NOT IN (\x27pg_catalog\x27, \x27information_schema\x27)"
     );
     const types = await p.$queryRawUnsafe(
-      "SELECT n.nspname, t.typname FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE n.nspname NOT IN (\x27pg_catalog\x27, \x27information_schema\x27) AND n.nspname NOT LIKE \x27pg_toast%\x27 AND t.typtype IN (\x27e\x27, \x27d\x27)"
+      "SELECT n.nspname, t.typname FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE n.nspname NOT IN (\x27pg_catalog\x27, \x27information_schema\x27) AND n.nspname NOT LIKE \x27pg_toast%\x27 AND t.typtype IN (\x27e\x27, \x27d\x27, \x27c\x27, \x27r\x27, \x27m\x27)"
+    );
+    const sequences = await p.$queryRawUnsafe(
+      "SELECT sequence_schema, sequence_name FROM information_schema.sequences WHERE sequence_schema NOT IN (\x27pg_catalog\x27, \x27information_schema\x27)"
     );
     const migTable = await p.$queryRawUnsafe(
       "SELECT to_regclass(\x27public.\"_prisma_migrations\"\x27)::text AS m"
     );
 
-    if (tables.length > 0 || matviews.length > 0 || types.length > 0 || migTable?.[0]?.m) {
+    if (tables.length > 0 || matviews.length > 0 || types.length > 0 || sequences.length > 0 || migTable?.[0]?.m) {
       console.log(JSON.stringify({
         empty: false,
         dbName,
         tableCount: tables.length,
         matviewCount: matviews.length,
         typeCount: types.length,
+        sequenceCount: sequences.length,
         hasMigrationsTable: Boolean(migTable?.[0]?.m)
       }));
     } else {
@@ -115,6 +119,10 @@ MIGRATIONS=(
   "20261210010500_add_razorpay_subscriptions"
   "20261210011500_add_super_admin_control_center"
   "20261217143500_add_submission_lease_fields"
+  "20261219_auth_challenge_2fa_and_reset"
+  "20261219_durable_storage_avatars_attachments"
+  "20261219_support_ticket_eta_and_custom_reason"
+  "20261219_phase3_billing_retention_indexes"
 )
 
 for m in "${MIGRATIONS[@]}"; do
