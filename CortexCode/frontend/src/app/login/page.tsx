@@ -71,6 +71,8 @@ function LoginContent() {
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setAdminChallenge(null);
+    setAdminOtp('');
     setLoading(true);
 
     try {

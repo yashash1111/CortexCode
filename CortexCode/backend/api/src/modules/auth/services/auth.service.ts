@@ -89,10 +89,14 @@ export class AuthService {
   }
 
   static async login(data: { email: string; password: string }) {
-    const normalizedEmail = data.email.trim().toLowerCase();
+    const normalizedEmail = (data.email || '').trim().toLowerCase();
+    if (!normalizedEmail || typeof data.password !== 'string' || data.password.length === 0) {
+      throw new Error('Invalid email or password.');
+    }
+
     const user = await prisma.user.findUnique({ where: { email: normalizedEmail } });
 
-    if (!user || !user.passwordHash) {
+    if (!user || !user.passwordHash || !user.passwordHash.startsWith('$2')) {
       throw new Error('Invalid email or password.');
     }
 
@@ -102,6 +106,21 @@ export class AuthService {
 
     const isValidPassword = await verifyPassword(data.password, user.passwordHash);
     if (!isValidPassword) {
+      if (await this.isAdminAccount(user)) {
+        await prisma.adminAuditLog
+          .create({
+            data: {
+              actorId: user.id,
+              actorEmail: user.email,
+              actorLevel: isMainSuperAdminEmail(user.email) ? 'MAIN_SUPER_ADMIN' : 'SECONDARY_ADMIN',
+              action: 'ADMIN_LOGIN_PASSWORD_FAILED',
+              targetType: 'auth_login',
+              targetId: user.id,
+              outcome: 'failure',
+            },
+          })
+          .catch(() => {});
+      }
       throw new Error('Invalid email or password.');
     }
 
