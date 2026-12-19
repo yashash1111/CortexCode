@@ -29,6 +29,7 @@ import { ThemeSwitcher } from '@/components/ThemeSwitcher';
 import UserAvatarDropdown from '@/components/UserAvatarDropdown';
 import NotificationBell from '@/components/NotificationBell';
 import { AdminLockScreen } from './AdminLockScreen';
+import { usePreventHorizontalSwipeNavigation } from './trackpadGuard';
 import type { AdminMe, AdminTab, DateRangeKey } from './types';
 
 interface NavItem {
@@ -112,6 +113,18 @@ export function AdminShell({
   const [idleMinutes, setIdleMinutes] = useState<number>(60);
   const lastActivityRef = useRef<number>(Date.now());
   const lockingRef = useRef(false);
+  const shellRef = useRef<HTMLDivElement>(null);
+
+  usePreventHorizontalSwipeNavigation(shellRef);
+
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileNavOpen(false);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [mobileNavOpen]);
 
   useEffect(() => {
     setIsLocked(Boolean(adminMe.isLocked));
@@ -326,7 +339,7 @@ export function AdminShell({
   };
 
   return (
-    <div className="min-h-screen bg-[var(--bg-primary)] text-[var(--text-primary)] flex">
+    <div ref={shellRef} className="admin-shell-root min-h-screen bg-[var(--bg-primary)] text-[var(--text-primary)] flex">
       {/* Desktop Collapsible Sidebar */}
       <aside
         className={`hidden lg:block shrink-0 sticky top-0 h-screen transition-all duration-200 ${

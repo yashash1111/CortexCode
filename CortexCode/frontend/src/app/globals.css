@@ -702,3 +702,13 @@ body {
   --focus-ring: #FBBF24;
   --sidebar-item-active: rgba(217, 119, 6, 0.22);
 }
+
+/* Admin Dashboard Trackpad & Cross-Platform Overscroll Guard */
+.admin-shell-root {
+  overscroll-behavior-x: none;
+  overscroll-behavior-y: auto;
+}
+.admin-shell-root .overflow-x-auto {
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+}

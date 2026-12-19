@@ -1,9 +1,10 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { RefreshCw, Shield, CheckCircle2, AlertTriangle, Play, Power } from 'lucide-react';
 import { DashboardShell } from '@/components/layout/DashboardShell';
 import { EmptyState, ErrorState, LoadingState, MetricCard, StatusBadge } from '@/components/layout/StateCards';
+import { usePreventHorizontalSwipeNavigation } from '@/features/admin/trackpadGuard';
 import { apiClient } from '@/lib/apiClient';
 import { getErrorMessage } from '@/lib/errorUtils';
 import { useAuth } from '@/providers/AuthProvider';
@@ -52,6 +53,8 @@ interface AdminDashboardData {
 
 export default function AdminAIProvidersPage() {
   const { user, loading: authLoading } = useAuth();
+  const rootRef = useRef<HTMLDivElement>(null);
+  usePreventHorizontalSwipeNavigation(rootRef);
   const [data, setData] = useState<AdminDashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -113,6 +116,7 @@ export default function AdminAIProvidersPage() {
   };
 
   return (
+    <div ref={rootRef} className="admin-shell-root">
     <DashboardShell
       title="Central AI Providers"
       subtitle="Administrator-only provider health, model routing, fallback activity, and fair-use telemetry"
@@ -128,7 +132,7 @@ export default function AdminAIProvidersPage() {
     >
       {authLoading || loading ? (
         <LoadingState label="Loading centralized AI provider controls..." />
-      ) : user?.role !== 'ADMIN' ? (
+      ) : user?.role !== 'ADMIN' && user?.role !== 'SUPER_ADMIN' ? (
         <EmptyState
           icon={Shield}
           title="Administrator Access Required"
@@ -272,5 +276,6 @@ export default function AdminAIProvidersPage() {
         </div>
       ) : null}
     </DashboardShell>
+    </div>
   );
 }
