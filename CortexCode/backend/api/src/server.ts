@@ -4,6 +4,7 @@ import app from './app';
 import { closeRedisConnection } from './config/redis';
 import prisma from './config/prisma';
 import { validateAIConfigAtStartup } from './modules/ai/services/aiConfig';
+import { getOtpHmacSecretStatus } from './modules/auth/services/authChallenge.service';
 import { initSocketServer } from './modules/realtime/socket.service';
 import {
   attachRedisWorkerLifecycle,
@@ -15,6 +16,10 @@ import { refreshInfraHealthSnapshot } from './modules/admin/services/infraHealth
 const PORT = process.env.PORT || 3001;
 
 validateAIConfigAtStartup();
+const otpSecretStatus = getOtpHmacSecretStatus();
+if (process.env.NODE_ENV === 'production' && (!otpSecretStatus.configured || !otpSecretStatus.strong)) {
+  console.warn('[Security] OTP_HMAC_SECRET is missing or shorter than 32 characters; OTP verification will fail closed until configured.');
+}
 
 const httpServer = http.createServer(app);
 initSocketServer(httpServer);

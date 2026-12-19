@@ -273,3 +273,36 @@ test('AuthChallengeService password reset OTP and single-use reset token work en
     prisma.authChallenge.update = origUpdate;
   }
 });
+
+test('Production mode rejects missing or short OTP_HMAC_SECRET without falling back to JWT_SECRET', async () => {
+  const origNodeEnv = process.env.NODE_ENV;
+  const origOtpSecret = process.env.OTP_HMAC_SECRET;
+  try {
+    process.env.NODE_ENV = 'production';
+    delete process.env.OTP_HMAC_SECRET;
+    await assert.rejects(
+      () =>
+        AuthChallengeService.issueChallenge({
+          userId: 'u-1',
+          email: 'a@b.com',
+          purpose: 'ADMIN_LOGIN_OTP',
+        }),
+      /OTP_HMAC_SECRET/i
+    );
+
+    process.env.OTP_HMAC_SECRET = 'too-short';
+    await assert.rejects(
+      () =>
+        AuthChallengeService.issueChallenge({
+          userId: 'u-1',
+          email: 'a@b.com',
+          purpose: 'ADMIN_LOGIN_OTP',
+        }),
+      /at least 32 characters/i
+    );
+  } finally {
+    process.env.NODE_ENV = origNodeEnv;
+    if (origOtpSecret === undefined) delete process.env.OTP_HMAC_SECRET;
+    else process.env.OTP_HMAC_SECRET = origOtpSecret;
+  }
+});

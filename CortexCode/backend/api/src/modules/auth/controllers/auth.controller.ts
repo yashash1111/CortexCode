@@ -168,8 +168,9 @@ export class AuthController {
         data: { user, accessToken, refreshToken }
       });
     } catch (error: any) {
+      const status = typeof error?.status === 'number' ? error.status : 401;
       const message = AuthController.parseErrorMessage(error);
-      return res.status(401).json({ success: false, error: { message } });
+      return res.status(status).json({ success: false, error: { message } });
     }
   }
 
@@ -501,8 +502,9 @@ export class AuthController {
         },
       });
     } catch (error: any) {
+      const status = typeof error?.status === 'number' ? error.status : 400;
       const message = AuthController.parseErrorMessage(error);
-      return res.status(400).json({ success: false, error: { message } });
+      return res.status(status).json({ success: false, error: { message } });
     }
   }
 

@@ -9,11 +9,28 @@ const RESET_LINK_VALIDITY_MS = 15 * 60 * 1000; // 15 minutes for email link toke
 const VERIFIED_RESET_GRACE_MS = 5 * 60 * 1000; // 5 minutes to submit new password after 30s OTP is verified
 const DEFAULT_MAX_ATTEMPTS = 5;
 
+export function getOtpHmacSecretStatus(): { configured: boolean; strong: boolean } {
+  const secret = (process.env.OTP_HMAC_SECRET || '').trim();
+  return {
+    configured: Boolean(secret),
+    strong: secret.length >= 32,
+  };
+}
+
 function getOtpHmacSecret(): string {
-  const secret = (process.env.OTP_HMAC_SECRET || process.env.JWT_SECRET || '').trim();
-  if (secret) return secret;
+  const secret = (process.env.OTP_HMAC_SECRET || '').trim();
+  if (secret) {
+    if (process.env.NODE_ENV === 'production' && secret.length < 32) {
+      const err: any = new Error('OTP verification service is misconfigured (OTP_HMAC_SECRET must be at least 32 characters).');
+      err.status = 503;
+      throw err;
+    }
+    return secret;
+  }
   if (process.env.NODE_ENV === 'production') {
-    throw new Error('Server OTP HMAC secret is not configured.');
+    const err: any = new Error('OTP verification service is not configured on the server (missing OTP_HMAC_SECRET).');
+    err.status = 503;
+    throw err;
   }
   return 'dev-only-otp-hmac-secret-do-not-use-in-prod';
 }
@@ -82,6 +99,11 @@ export class AuthChallengeService {
     const challengeToken = generateOpaqueChallengeToken();
     const resetToken = params.includeResetToken ? generateOpaqueChallengeToken() : null;
 
+    // Compute HMAC hashes before mutating DB so missing OTP_HMAC_SECRET fails closed without touching prior challenges
+    const challengeTokenHash = hmacSha256Hex('challenge', challengeToken);
+    const otpHash = hmacSha256Hex(`otp:${params.purpose}:${normalizedEmail}`, otpCode);
+    const resetTokenHash = resetToken ? hmacSha256Hex('reset', resetToken) : null;
+
     // Atomically invalidate any prior unconsumed challenges for this email & purpose
     await prisma.authChallenge.updateMany({
       where: {
@@ -98,9 +120,9 @@ export class AuthChallengeService {
         userId: params.userId || null,
         email: normalizedEmail,
         purpose: params.purpose,
-        challengeTokenHash: hmacSha256Hex('challenge', challengeToken),
-        otpHash: hmacSha256Hex(`otp:${params.purpose}:${normalizedEmail}`, otpCode),
-        resetTokenHash: resetToken ? hmacSha256Hex('reset', resetToken) : null,
+        challengeTokenHash,
+        otpHash,
+        resetTokenHash,
         attempts: 0,
         maxAttempts: DEFAULT_MAX_ATTEMPTS,
         expiresAt,

@@ -223,7 +223,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [user?.email]);
 
-  const applyAuthResponse = (response: any, fallbackUser?: { name: string; email: string }, failureMsg = 'Authentication failed.') => {
+  const applyAuthResponse = (
+    response: { data?: { success?: boolean; error?: { message?: string }; data?: { user?: User; accessToken?: string; refreshToken?: string } } },
+    fallbackUser?: { name: string; email: string },
+    failureMsg = 'Authentication failed.'
+  ) => {
     if (response.data?.success && response.data?.data?.user) {
       const authenticatedUser = response.data.data.user || fallbackUser;
       const token =

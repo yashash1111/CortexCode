@@ -27,6 +27,12 @@ export default function ForgotPasswordPage() {
   const [resetting, setResetting] = useState(false);
   const [resetSuccess, setResetSuccess] = useState(false);
 
+  const getApiErrMsg = (err: unknown, fallback: string) =>
+    (err as { response?: { data?: { error?: { message?: string } } }; message?: string })?.response?.data?.error
+      ?.message ||
+    (err as { message?: string })?.message ||
+    fallback;
+
   const requestResetOtp = async () => {
     try {
       const res = await apiClient.post('/api/auth/forgot-password', { email });
@@ -34,8 +40,8 @@ export default function ForgotPasswordPage() {
       if (expiresAt) setOtpExpiresAt(expiresAt);
       toast.showSuccess('Reset Code Sent', `Check ${email} for your 6-digit OTP (valid 30s).`);
       return { ok: true, expiresAt, cooldownSeconds: 30 };
-    } catch (err: any) {
-      const msg = err?.response?.data?.error?.message || 'Failed to send reset code.';
+    } catch (err: unknown) {
+      const msg = getApiErrMsg(err, 'Failed to send reset code.');
       toast.showError('Request Failed', msg);
       return { ok: false, error: msg };
     }
@@ -54,11 +60,8 @@ export default function ForgotPasswordPage() {
       if (expiresAt) setOtpExpiresAt(expiresAt);
       setSubmitted(true);
       toast.showSuccess('Reset Instructions Sent', `Check ${email} for your 6-digit OTP (valid 30s).`);
-    } catch (err: any) {
-      const msg =
-        err?.response?.data?.error?.message ||
-        err?.message ||
-        'Unable to send reset instructions right now. Please try again.';
+    } catch (err: unknown) {
+      const msg = getApiErrMsg(err, 'Unable to send reset instructions right now. Please try again.');
       setError(msg);
       toast.showError('Request Failed', msg);
     } finally {
@@ -72,9 +75,9 @@ export default function ForgotPasswordPage() {
       setOtpVerified(true);
       toast.showSuccess('OTP Verified', 'Enter your new password below.');
       return { ok: true, message: 'Code verified. Set your new password below.' };
-    } catch (err: any) {
+    } catch (err: unknown) {
       setOtpVerified(false);
-      const msg = err?.response?.data?.error?.message || 'Invalid or expired 6-digit OTP.';
+      const msg = getApiErrMsg(err, 'Invalid or expired 6-digit OTP.');
       toast.showError('Invalid OTP', msg);
       return { ok: false, message: msg };
     }
@@ -105,8 +108,8 @@ export default function ForgotPasswordPage() {
       setResetSuccess(true);
       toast.showSuccess('Password Reset', 'Redirecting you to login...');
       setTimeout(() => router.push('/login'), 1500);
-    } catch (err: any) {
-      const msg = err?.response?.data?.error?.message || 'Failed to reset password.';
+    } catch (err: unknown) {
+      const msg = getApiErrMsg(err, 'Failed to reset password.');
       setError(msg);
       toast.showError('Reset Failed', msg);
     } finally {

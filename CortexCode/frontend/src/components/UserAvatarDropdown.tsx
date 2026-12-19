@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { useRouter } from 'next/navigation';
 import {
@@ -37,15 +37,15 @@ export default function UserAvatarDropdown({
   const { user, logout, loading } = useAuth();
   const { theme, setTheme } = useTheme();
   const [open, setOpen] = useState(false);
-  const [mounted, setMounted] = useState(false);
+  const mounted = useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false
+  );
   const [showSignOutModal, setShowSignOutModal] = useState(false);
   const [menuPos, setMenuPos] = useState<{ top: number; right: number }>({ top: 64, right: 16 });
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    setMounted(true);
-  }, []);
 
   const updateMenuPosition = useCallback(() => {
     const trigger = triggerRef.current;
