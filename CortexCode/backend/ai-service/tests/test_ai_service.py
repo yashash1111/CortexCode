@@ -68,10 +68,11 @@ def test_embed_rejects_empty_inputs():
 
 def test_mocked_chat_and_embed():
     mock_chat = AsyncMock()
-    mock_chat.generate_chat.return_value = {
+    mock_chat.generate.return_value = {
         "content": "PONG",
         "model": "gemini-2.5-flash",
         "provider": "gemini",
+        "latency_ms": 12,
         "usage": {"total_tokens": 12},
     }
     with patch("app.api.endpoints.get_llm_provider", return_value=mock_chat):
@@ -137,10 +138,15 @@ def test_real_chat_live():
 
 
 def test_parse_and_chunk_markdown():
-    md = "# Auth Spec\n\nJWT tokens are used for API auth.\n\n## Refresh Flow\n\nRefresh tokens rotate on every use.\n"
+    md = (
+        "# Auth Spec\n\n"
+        "JWT tokens are used for API authentication and session management across all backend services.\n\n"
+        "## Refresh Flow\n\n"
+        "Refresh tokens rotate atomically on every use and revoke the token family upon replay detection.\n"
+    )
     resp = client.post(
         "/ai/docs/parse-and-chunk",
-        json={"file_type": "markdown", "source_path": "auth.md", "text": md, "chunk_size": 80, "chunk_overlap": 20},
+        json={"file_type": "markdown", "source_path": "auth.md", "text": md, "chunk_size": 100, "chunk_overlap": 20},
         headers=AUTH_HEADERS,
     )
     assert resp.status_code == 200, resp.text
