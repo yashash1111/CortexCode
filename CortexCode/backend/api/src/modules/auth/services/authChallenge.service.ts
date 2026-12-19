@@ -9,8 +9,20 @@ const RESET_LINK_VALIDITY_MS = 15 * 60 * 1000; // 15 minutes for email link toke
 const VERIFIED_RESET_GRACE_MS = 5 * 60 * 1000; // 5 minutes to submit new password after 30s OTP is verified
 const DEFAULT_MAX_ATTEMPTS = 5;
 
-export function sha256Hex(value: string): string {
-  return crypto.createHash('sha256').update(value).digest('hex');
+function getOtpHmacSecret(): string {
+  const secret = (process.env.OTP_HMAC_SECRET || process.env.JWT_SECRET || '').trim();
+  if (secret) return secret;
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('Server OTP HMAC secret is not configured.');
+  }
+  return 'dev-only-otp-hmac-secret-do-not-use-in-prod';
+}
+
+export function hmacSha256Hex(scope: string, value: string): string {
+  return crypto
+    .createHmac('sha256', getOtpHmacSecret())
+    .update(`${scope}:${value}`)
+    .digest('hex');
 }
 
 export function generateCryptographicOtp(): string {
@@ -86,9 +98,9 @@ export class AuthChallengeService {
         userId: params.userId || null,
         email: normalizedEmail,
         purpose: params.purpose,
-        challengeTokenHash: sha256Hex(challengeToken),
-        otpHash: sha256Hex(otpCode),
-        resetTokenHash: resetToken ? sha256Hex(resetToken) : null,
+        challengeTokenHash: hmacSha256Hex('challenge', challengeToken),
+        otpHash: hmacSha256Hex(`otp:${params.purpose}:${normalizedEmail}`, otpCode),
+        resetTokenHash: resetToken ? hmacSha256Hex('reset', resetToken) : null,
         attempts: 0,
         maxAttempts: DEFAULT_MAX_ATTEMPTS,
         expiresAt,
@@ -111,7 +123,7 @@ export class AuthChallengeService {
     const trimmed = (challengeToken || '').trim();
     if (!trimmed) return null;
     return prisma.authChallenge.findUnique({
-      where: { challengeTokenHash: sha256Hex(trimmed) },
+      where: { challengeTokenHash: hmacSha256Hex('challenge', trimmed) },
     });
   }
 
@@ -134,7 +146,7 @@ export class AuthChallengeService {
     }
 
     const challenge = await prisma.authChallenge.findUnique({
-      where: { challengeTokenHash: sha256Hex(trimmedToken) },
+      where: { challengeTokenHash: hmacSha256Hex('challenge', trimmedToken) },
     });
 
     if (!challenge || challenge.purpose !== 'ADMIN_LOGIN_OTP') {
@@ -184,7 +196,7 @@ export class AuthChallengeService {
       };
     }
 
-    const candidateHash = sha256Hex(trimmedOtp);
+    const candidateHash = hmacSha256Hex(`otp:ADMIN_LOGIN_OTP:${challenge.email}`, trimmedOtp);
     if (!timingSafeEqualHex(candidateHash, challenge.otpHash)) {
       const updated = await prisma.authChallenge.update({
         where: { id: challenge.id },
@@ -295,7 +307,7 @@ export class AuthChallengeService {
       };
     }
 
-    const candidateHash = sha256Hex(trimmedOtp);
+    const candidateHash = hmacSha256Hex(`otp:PASSWORD_RESET:${normalizedEmail}`, trimmedOtp);
     if (!timingSafeEqualHex(candidateHash, challenge.otpHash)) {
       const updated = await prisma.authChallenge.update({
         where: { id: challenge.id },
@@ -335,7 +347,7 @@ export class AuthChallengeService {
     const now = new Date();
 
     if (params.token && params.token.trim()) {
-      const tokenHash = sha256Hex(params.token.trim());
+      const tokenHash = hmacSha256Hex('reset', params.token.trim());
       const challenge = await prisma.authChallenge.findUnique({
         where: { resetTokenHash: tokenHash },
       });
@@ -404,7 +416,7 @@ export class AuthChallengeService {
       };
     }
 
-    if (!timingSafeEqualHex(sha256Hex(trimmedOtp), challenge.otpHash)) {
+    if (!timingSafeEqualHex(hmacSha256Hex(`otp:PASSWORD_RESET:${normalizedEmail}`, trimmedOtp), challenge.otpHash)) {
       await prisma.authChallenge.update({
         where: { id: challenge.id },
         data: { attempts: { increment: 1 } },

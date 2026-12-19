@@ -9,7 +9,7 @@ const { AuthService } = require('../dist/modules/auth/services/auth.service');
 const {
   AuthChallengeService,
   OTP_VALIDITY_SECONDS,
-  sha256Hex,
+  hmacSha256Hex,
   validatePasswordStrength,
 } = require('../dist/modules/auth/services/authChallenge.service');
 const { hashPassword } = require('../dist/shared/utils/password');
@@ -105,7 +105,8 @@ test('AuthChallengeService enforces 30s expiry, hash-only storage, single-use co
     });
     const stored1 = [...store.values()][0];
     assert.notEqual(stored1.otpHash, c1.otpCode);
-    assert.equal(stored1.otpHash, sha256Hex(c1.otpCode));
+    assert.equal(stored1.otpHash, hmacSha256Hex('otp:ADMIN_LOGIN_OTP:yashashyashash1@gmail.com', c1.otpCode));
+    assert.notEqual(stored1.otpHash, hmacSha256Hex('otp:PASSWORD_RESET:yashashyashash1@gmail.com', c1.otpCode));
     assert.equal(Math.round((c1.expiresAt.getTime() - Date.now()) / 1000) <= 30, true);
 
     // 2. Resend invalidates previous challenge
@@ -150,17 +151,18 @@ test('AuthChallengeService enforces 30s expiry, hash-only storage, single-use co
     assert.equal(expiredRes.ok, false);
     assert.equal(expiredRes.code, 'OTP_EXPIRED');
 
-    // 5. Valid OTP succeeds once and blocks replay
+    // 5. Concurrent verification race: only one succeeds, replay is blocked
     const c4 = await AuthChallengeService.issueChallenge({
       userId: 'admin-1',
       email: 'yashashyashash1@gmail.com',
       purpose: 'ADMIN_LOGIN_OTP',
     });
-    const okRes = await AuthChallengeService.verifyAdminLoginOtp({
-      challengeToken: c4.challengeToken,
-      otp: c4.otpCode,
-    });
-    assert.equal(okRes.ok, true);
+    const [raceA, raceB] = await Promise.all([
+      AuthChallengeService.verifyAdminLoginOtp({ challengeToken: c4.challengeToken, otp: c4.otpCode }),
+      AuthChallengeService.verifyAdminLoginOtp({ challengeToken: c4.challengeToken, otp: c4.otpCode }),
+    ]);
+    const okCount = [raceA, raceB].filter((r) => r.ok).length;
+    assert.equal(okCount, 1);
     const replayRes = await AuthChallengeService.verifyAdminLoginOtp({
       challengeToken: c4.challengeToken,
       otp: c4.otpCode,
@@ -180,4 +182,94 @@ test('validatePasswordStrength enforces 8+ chars, upper, lower, and number', () 
   assert.equal(validatePasswordStrength('ALLUPPERCASE1').valid, false);
   assert.equal(validatePasswordStrength('NoNumbersHere').valid, false);
   assert.equal(validatePasswordStrength('StrongPass1').valid, true);
+});
+
+test('AuthChallengeService password reset OTP and single-use reset token work end to end', async () => {
+  const origUpdateMany = prisma.authChallenge.updateMany;
+  const origCreate = prisma.authChallenge.create;
+  const origFindFirst = prisma.authChallenge.findFirst;
+  const origFindUnique = prisma.authChallenge.findUnique;
+  const origUpdate = prisma.authChallenge.update;
+
+  const store = new Map();
+
+  try {
+    prisma.authChallenge.updateMany = async ({ where, data }) => {
+      let count = 0;
+      for (const row of store.values()) {
+        if (where.id && row.id !== where.id) continue;
+        if (where.email && row.email !== where.email) continue;
+        if (where.purpose && row.purpose !== where.purpose) continue;
+        if (where.consumedAt === null && row.consumedAt !== null) continue;
+        if (where.invalidatedAt === null && row.invalidatedAt !== null) continue;
+        Object.assign(row, data);
+        count += 1;
+      }
+      return { count };
+    };
+    prisma.authChallenge.create = async ({ data }) => {
+      const row = {
+        id: `rst-${store.size + 1}`,
+        ...data,
+        verifiedAt: null,
+        consumedAt: null,
+        invalidatedAt: null,
+        createdAt: new Date(),
+      };
+      store.set(row.id, row);
+      return row;
+    };
+    prisma.authChallenge.findFirst = async ({ where }) => {
+      const matches = [...store.values()].filter(
+        (r) =>
+          r.email === where.email &&
+          r.purpose === where.purpose &&
+          r.consumedAt === null &&
+          r.invalidatedAt === null
+      );
+      return matches[matches.length - 1] || null;
+    };
+    prisma.authChallenge.findUnique = async ({ where }) => {
+      for (const row of store.values()) {
+        if (where.resetTokenHash && row.resetTokenHash === where.resetTokenHash) return row;
+      }
+      return null;
+    };
+    prisma.authChallenge.update = async ({ where, data }) => {
+      const row = store.get(where.id);
+      Object.assign(row, data);
+      return row;
+    };
+
+    const issued = await AuthChallengeService.issueChallenge({
+      userId: 'u-reset-1',
+      email: 'user@example.com',
+      purpose: 'PASSWORD_RESET',
+      includeResetToken: true,
+    });
+
+    const verified = await AuthChallengeService.verifyPasswordResetOtp({
+      email: 'user@example.com',
+      otp: issued.otpCode,
+    });
+    assert.equal(verified.ok, true);
+
+    const consumed = await AuthChallengeService.consumePasswordReset({
+      token: issued.resetToken,
+    });
+    assert.equal(consumed.ok, true);
+    assert.equal(consumed.email, 'user@example.com');
+
+    // Replay of consumed reset token fails
+    const replay = await AuthChallengeService.consumePasswordReset({
+      token: issued.resetToken,
+    });
+    assert.equal(replay.ok, false);
+  } finally {
+    prisma.authChallenge.updateMany = origUpdateMany;
+    prisma.authChallenge.create = origCreate;
+    prisma.authChallenge.findFirst = origFindFirst;
+    prisma.authChallenge.findUnique = origFindUnique;
+    prisma.authChallenge.update = origUpdate;
+  }
 });
