@@ -8,7 +8,18 @@
     "esModuleInterop": true,
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,
-    "resolveJsonModule": true
+    "resolveJsonModule": true,
+    "baseUrl": ".",
+    "paths": {
+      "express-serve-static-core": [
+        "./node_modules/@types/express-serve-static-core",
+        "../../node_modules/@types/express-serve-static-core"
+      ],
+      "express": [
+        "./node_modules/@types/express",
+        "../../node_modules/@types/express"
+      ]
+    }
   },
   "include": ["src/**/*", "prisma/**/*", "tests/**/*"],
   "exclude": ["node_modules", "dist"]

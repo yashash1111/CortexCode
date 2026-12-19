@@ -20,5 +20,9 @@
     "test:integration": "node --test backend/api/tests/phase4_frontend_backend_integration.test.cjs",
     "test:api": "node --test backend/api/tests/security_and_stability.test.cjs backend/api/tests/phase2_auth_admin_hardening.test.cjs backend/api/tests/phase3_database_billing_integrity.test.cjs backend/api/tests/phase4_frontend_backend_integration.test.cjs backend/api/tests/phase5_ai_rag_hardening.test.cjs backend/api/tests/phase6_ui_a11y_cross_platform.test.cjs backend/api/tests/phase7_infra_ci_resilience.test.cjs",
     "test": "npm run prisma:validate && npm run build:api && npm run test:security && npm run build:web"
+  },
+  "overrides": {
+    "@types/express": "^4.17.21",
+    "@types/express-serve-static-core": "^4.19.6"
   }
 }
