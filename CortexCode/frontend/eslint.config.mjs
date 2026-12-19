@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Intentionally excluded legacy duplicate (also excluded in tsconfig.json)
+    "web/**",
   ]),
 ]);
 
