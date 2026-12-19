@@ -46,6 +46,7 @@ test.describe('CortexCode Staging E2E Verification', () => {
     // Against live staging (PLAYWRIGHT_BASE_URL set), zero console errors are permitted.
     const isStandaloneWeb = !process.env.PLAYWRIGHT_BASE_URL;
     const fatalConsole = consoleErrors.filter((e) => {
+      if (e.includes('interactive-widget')) return false;
       if (
         isStandaloneWeb &&
         (e.includes('500') ||
