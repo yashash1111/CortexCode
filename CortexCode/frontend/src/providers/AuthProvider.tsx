@@ -40,12 +40,21 @@ export interface User {
 
 export type AuthStatus = 'initializing' | 'authenticated' | 'unauthenticated';
 
+export interface AdminOtpChallenge {
+  requiresOtp: true;
+  challengeToken: string;
+  expiresAt: string;
+  expiresInSeconds: number;
+  emailMasked: string;
+}
+
 interface AuthContextType {
   user: User | null;
   loading: boolean;
   authStatus: AuthStatus;
   isAuthenticated: boolean;
-  login: (email: string, password: string) => Promise<void>;
+  login: (email: string, password: string) => Promise<AdminOtpChallenge | void>;
+  verifyAdminLoginOtp: (challengeToken: string, otp: string) => Promise<void>;
   loginWithFirebase: (idToken: string) => Promise<void>;
   loginDemo: () => Promise<void>;
   register: (name: string, email: string, password: string) => Promise<void>;
@@ -240,11 +249,35 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const login = async (email: string, password: string) => {
+  const login = async (email: string, password: string): Promise<AdminOtpChallenge | void> => {
     setAuthStatus('initializing');
     try {
       const response = await apiClient.post('/api/auth/login', { email, password });
+      if (response.data?.success && response.data?.data?.requiresOtp) {
+        setAuthStatus('unauthenticated');
+        return {
+          requiresOtp: true,
+          challengeToken: response.data.data.challengeToken,
+          expiresAt: response.data.data.expiresAt,
+          expiresInSeconds: response.data.data.expiresInSeconds || 30,
+          emailMasked: response.data.data.emailMasked || email,
+        };
+      }
       applyAuthResponse(response, { name: email.split('@')[0], email }, 'Login failed.');
+    } catch (err) {
+      setAuthStatus('unauthenticated');
+      throw err;
+    }
+  };
+
+  const verifyAdminLoginOtp = async (challengeToken: string, otp: string) => {
+    setAuthStatus('initializing');
+    try {
+      const response = await apiClient.post('/api/auth/admin-login/verify-otp', {
+        challengeToken,
+        otp,
+      });
+      applyAuthResponse(response, undefined, 'Admin 2FA verification failed.');
     } catch (err) {
       setAuthStatus('unauthenticated');
       throw err;
@@ -323,6 +356,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         authStatus,
         isAuthenticated: authStatus === 'authenticated',
         login,
+        verifyAdminLoginOtp,
         loginWithFirebase,
         loginDemo,
         register,

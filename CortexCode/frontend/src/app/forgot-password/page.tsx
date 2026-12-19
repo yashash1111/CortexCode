@@ -3,9 +3,10 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { ArrowLeft, KeyRound, CheckCircle2, RefreshCw, Send, Lock, Loader2 } from 'lucide-react';
+import { ArrowLeft, KeyRound, CheckCircle2, RefreshCw, Send, Loader2 } from 'lucide-react';
 import BackgroundVideo from '@/components/BackgroundVideo';
 import { SixDigitOtpInput } from '@/features/admin/SixDigitOtpInput';
+import { PasswordPairFields, evaluatePasswordStrength } from '@/components/PasswordFields';
 import { useToast } from '@/providers/ToastProvider';
 import { apiClient } from '@/lib/apiClient';
 
@@ -19,16 +20,20 @@ export default function ForgotPasswordPage() {
   const [error, setError] = useState('');
 
   const [otpCode, setOtpCode] = useState('');
+  const [otpExpiresAt, setOtpExpiresAt] = useState<string | null>(null);
   const [otpVerified, setOtpVerified] = useState(false);
   const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
   const [resetting, setResetting] = useState(false);
   const [resetSuccess, setResetSuccess] = useState(false);
 
   const requestResetOtp = async () => {
     try {
-      await apiClient.post('/api/auth/forgot-password', { email });
-      toast.showSuccess('Reset Code Sent', `Check ${email} for your 6-digit OTP.`);
-      return { ok: true, cooldownSeconds: 60 };
+      const res = await apiClient.post('/api/auth/forgot-password', { email });
+      const expiresAt = res.data?.data?.expiresAt as string | undefined;
+      if (expiresAt) setOtpExpiresAt(expiresAt);
+      toast.showSuccess('Reset Code Sent', `Check ${email} for your 6-digit OTP (valid 30s).`);
+      return { ok: true, expiresAt, cooldownSeconds: 30 };
     } catch (err: any) {
       const msg = err?.response?.data?.error?.message || 'Failed to send reset code.';
       toast.showError('Request Failed', msg);
@@ -44,9 +49,11 @@ export default function ForgotPasswordPage() {
     setOtpVerified(false);
 
     try {
-      await apiClient.post('/api/auth/forgot-password', { email });
+      const res = await apiClient.post('/api/auth/forgot-password', { email });
+      const expiresAt = res.data?.data?.expiresAt as string | undefined;
+      if (expiresAt) setOtpExpiresAt(expiresAt);
       setSubmitted(true);
-      toast.showSuccess('Reset Instructions Sent', `Check ${email} for your 6-digit OTP or reset link.`);
+      toast.showSuccess('Reset Instructions Sent', `Check ${email} for your 6-digit OTP (valid 30s).`);
     } catch (err: any) {
       const msg =
         err?.response?.data?.error?.message ||
@@ -73,10 +80,18 @@ export default function ForgotPasswordPage() {
     }
   };
 
+  const passwordStrength = evaluatePasswordStrength(newPassword);
+  const canSubmitReset =
+    passwordStrength.valid && confirmNewPassword.length > 0 && newPassword === confirmNewPassword;
+
   const handleResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (newPassword.length < 6) {
-      setError('Password must be at least 6 characters.');
+    if (!passwordStrength.valid) {
+      setError('Password must be at least 8 characters and include uppercase, lowercase, and a number.');
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setError('Passwords do not match.');
       return;
     }
     setResetting(true);
@@ -159,31 +174,23 @@ export default function ForgotPasswordPage() {
               }}
               onRequestOtp={requestResetOtp}
               onComplete={handleAutoVerifyOtp}
-              label="6-Digit Verification OTP (auto-verifies on 6th digit)"
+              initialExpiresAt={otpExpiresAt}
+              initialSent={true}
+              label="6-Digit Verification OTP (30s expiry · auto-verifies)"
             />
 
             {otpVerified && (
               <form onSubmit={handleResetPassword} className="space-y-4 pt-2 border-t border-[var(--border-default)]">
-                <div>
-                  <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1.5">
-                    New Password
-                  </label>
-                  <div className="relative">
-                    <Lock size={14} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
-                    <input
-                      type="password"
-                      value={newPassword}
-                      onChange={(e) => setNewPassword(e.target.value)}
-                      minLength={6}
-                      required
-                      placeholder="At least 6 characters"
-                      className="w-full pl-9 pr-4 py-3 bg-[var(--bg-secondary)] border border-[var(--border-default)] rounded-xl text-sm text-[var(--text-primary)] placeholder-[var(--input-placeholder)] outline-none focus:border-[#2563EB]"
-                    />
-                  </div>
-                </div>
+                <PasswordPairFields
+                  password={newPassword}
+                  confirmPassword={confirmNewPassword}
+                  onPasswordChange={setNewPassword}
+                  onConfirmPasswordChange={setConfirmNewPassword}
+                  disabled={resetting}
+                />
                 <button
                   type="submit"
-                  disabled={resetting || newPassword.length < 6}
+                  disabled={resetting || !canSubmitReset}
                   className="w-full py-3 bg-[#2563EB] hover:bg-[#1D4ED8] text-white rounded-xl font-bold text-xs flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
                 >
                   {resetting ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}

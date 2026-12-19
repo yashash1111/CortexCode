@@ -1457,3 +1457,23 @@ model SupportTicketStatusHistory {
 
   @@index([ticketId, createdAt])
 }
+
+model AuthChallenge {
+  id                 String    @id @default(uuid())
+  userId             String?
+  email              String
+  purpose            String    // ADMIN_LOGIN_OTP | PASSWORD_RESET
+  challengeTokenHash String    @unique
+  otpHash            String
+  resetTokenHash     String?   @unique
+  attempts           Int       @default(0)
+  maxAttempts        Int       @default(5)
+  expiresAt          DateTime
+  verifiedAt         DateTime?
+  consumedAt         DateTime?
+  invalidatedAt      DateTime?
+  ipAddress          String?
+  createdAt          DateTime  @default(now())
+
+  @@index([email, purpose, expiresAt])
+}

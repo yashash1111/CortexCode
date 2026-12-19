@@ -3,10 +3,12 @@
 import { useState, useEffect, Suspense } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Eye, EyeOff, ArrowLeft, Zap, Lock, Mail, GitBranch } from 'lucide-react';
+import { Eye, EyeOff, ArrowLeft, Zap, Lock, Mail, GitBranch, ShieldCheck } from 'lucide-react';
 import BackgroundVideo from '@/components/BackgroundVideo';
 import { signInWithGoogleFirebase, signInWithGitHubFirebase, checkFirebaseRedirectResult } from '@/lib/firebase';
-import { useAuth } from '@/providers/AuthProvider';
+import { SixDigitOtpInput } from '@/features/admin/SixDigitOtpInput';
+import { apiClient } from '@/lib/apiClient';
+import { useAuth, type AdminOtpChallenge } from '@/providers/AuthProvider';
 
 function sanitizeRedirectTarget(rawTarget: string | null): string {
   if (!rawTarget) return '/workspace';
@@ -24,9 +26,11 @@ function LoginContent() {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [adminChallenge, setAdminChallenge] = useState<AdminOtpChallenge | null>(null);
+  const [adminOtp, setAdminOtp] = useState('');
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { user, loading: authLoading, login, loginWithFirebase, loginDemo } = useAuth();
+  const { user, loading: authLoading, login, verifyAdminLoginOtp, loginWithFirebase, loginDemo } = useAuth();
 
   const redirectTarget = sanitizeRedirectTarget(
     searchParams.get('redirect') || searchParams.get('next')
@@ -70,7 +74,12 @@ function LoginContent() {
     setLoading(true);
 
     try {
-      await login(email, password);
+      const res = await login(email, password);
+      if (res && res.requiresOtp) {
+        setAdminChallenge(res);
+        setAdminOtp('');
+        return;
+      }
       router.replace(redirectTarget);
     } catch (err: unknown) {
       const apiErr = err as { response?: { data?: { error?: string | { message?: string } } }; message?: string };
@@ -143,6 +152,45 @@ function LoginContent() {
       setError(apiErr.response?.data?.error?.message || apiErr.message || 'Quick Demo login is currently unavailable.');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleResendAdminOtp = async () => {
+    if (!adminChallenge) return { ok: false, error: 'No active login challenge.' };
+    try {
+      const res = await apiClient.post('/api/auth/admin-login/resend-otp', {
+        challengeToken: adminChallenge.challengeToken,
+      });
+      const d = res.data?.data;
+      if (d?.challengeToken) {
+        setAdminChallenge({
+          requiresOtp: true,
+          challengeToken: d.challengeToken,
+          expiresAt: d.expiresAt,
+          expiresInSeconds: d.expiresInSeconds || 30,
+          emailMasked: d.emailMasked || adminChallenge.emailMasked,
+        });
+      }
+      return { ok: true, expiresAt: d?.expiresAt, cooldownSeconds: 30 };
+    } catch (err: unknown) {
+      const msg =
+        (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message ||
+        'Failed to resend verification code.';
+      return { ok: false, error: msg };
+    }
+  };
+
+  const handleVerifyAdminOtp = async (code: string) => {
+    if (!adminChallenge) return { ok: false, message: 'No active login challenge.' };
+    try {
+      await verifyAdminLoginOtp(adminChallenge.challengeToken, code);
+      router.replace(redirectTarget);
+      return { ok: true, message: '2FA verified. Signing you in...' };
+    } catch (err: unknown) {
+      const msg =
+        (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message ||
+        'Invalid or expired verification code.';
+      return { ok: false, message: msg };
     }
   };
 
@@ -234,6 +282,42 @@ function LoginContent() {
           <div className="border-t border-white/10 w-full" />
         </div>
 
+        {adminChallenge ? (
+          <div className="space-y-4">
+            <div className="p-3.5 rounded-xl bg-sky-500/10 border border-sky-500/30 text-sky-200 text-xs flex items-start gap-2.5">
+              <ShieldCheck size={16} className="text-sky-400 shrink-0 mt-0.5" />
+              <div>
+                <div className="font-bold text-white">Admin Two-Factor Verification</div>
+                <p className="text-zinc-300 mt-0.5">
+                  Enter the 6-digit code sent to <strong>{adminChallenge.emailMasked}</strong>. Valid for 30 seconds.
+                </p>
+              </div>
+            </div>
+
+            <SixDigitOtpInput
+              value={adminOtp}
+              onChange={setAdminOtp}
+              onRequestOtp={handleResendAdminOtp}
+              onComplete={handleVerifyAdminOtp}
+              initialExpiresAt={adminChallenge.expiresAt}
+              initialSent={true}
+              label="6-Digit Admin 2FA Code"
+            />
+
+            <button
+              type="button"
+              onClick={() => {
+                setAdminChallenge(null);
+                setAdminOtp('');
+                setError('');
+              }}
+              className="w-full py-2.5 rounded-xl bg-zinc-900/80 hover:bg-zinc-800 border border-white/15 text-xs font-semibold text-zinc-300 cursor-pointer"
+            >
+              Back to Password Sign-In
+            </button>
+          </div>
+        ) : (
+        <>
         <form onSubmit={handleLogin} className="space-y-4">
           <div>
             <label className="block text-xs font-bold uppercase tracking-wider text-zinc-300 mb-1.5">Email Address</label>
@@ -301,6 +385,8 @@ function LoginContent() {
             </Link>
           </div>
         </div>
+        </>
+        )}
       </div>
       </main>
     </div>

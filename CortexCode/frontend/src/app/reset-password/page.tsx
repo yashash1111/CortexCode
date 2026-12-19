@@ -3,9 +3,10 @@
 import { useState, Suspense } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import axios from 'axios';
-import { Eye, EyeOff, ArrowLeft, Code2, Lock, CheckCircle2 } from 'lucide-react';
+import { ArrowLeft, Code2, CheckCircle2 } from 'lucide-react';
 import BackgroundVideo from '@/components/BackgroundVideo';
+import { PasswordPairFields, evaluatePasswordStrength } from '@/components/PasswordFields';
+import { apiClient } from '@/lib/apiClient';
 import { useToast } from '@/providers/ToastProvider';
 
 function ResetPasswordForm() {
@@ -16,37 +17,40 @@ function ResetPasswordForm() {
 
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
   const [loading, setLoading] = useState(false);
 
+  const strength = evaluatePasswordStrength(password);
+  const canSubmit = Boolean(token) && strength.valid && password === confirmPassword;
+
   const handleResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    setLoading(true);
+
+    if (!token) {
+      setError('Missing password reset token. Please use the link from your email.');
+      return;
+    }
 
     if (password !== confirmPassword) {
       setError('Passwords do not match.');
       toast.showWarning('Password Mismatch', 'The entered passwords do not match.');
-      setLoading(false);
       return;
     }
 
-    if (password.length < 6) {
-      setError('Password must be at least 6 characters.');
-      toast.showWarning('Password Too Short', 'Password must be at least 6 characters long.');
-      setLoading(false);
+    if (!strength.valid) {
+      setError('Password must be at least 8 characters and include uppercase, lowercase, and a number.');
+      toast.showWarning('Weak Password', 'Please satisfy all password requirements.');
       return;
     }
 
+    setLoading(true);
     try {
-      try {
-        await axios.post(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001'}/api/auth/reset-password`, {
-          token,
-          password
-        });
-      } catch (e) {}
+      await apiClient.post('/api/auth/reset-password', {
+        token,
+        password,
+      });
 
       setSuccess(true);
       toast.showSuccess('Password Reset Successful!', 'Redirecting to login screen...');
@@ -54,7 +58,9 @@ function ResetPasswordForm() {
         router.push('/login');
       }, 2500);
     } catch (err: unknown) {
-      const msg = (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message || 'Failed to reset password. The link may have expired.';
+      const msg =
+        (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message ||
+        'Failed to reset password. The link may have expired or already been used.';
       setError(msg);
       toast.showError('Password Reset Failed', msg);
     } finally {
@@ -90,47 +96,18 @@ function ResetPasswordForm() {
         </div>
       ) : (
         <form onSubmit={handleResetPassword} className="space-y-4">
-          <div>
-            <label className="block text-xs font-bold uppercase tracking-wider text-zinc-300 mb-1.5">New Password</label>
-            <div className="relative">
-              <input
-                type={showPassword ? "text" : "password"}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="w-full px-4 py-3 pl-11 pr-12 bg-black/60 border border-white/10 rounded-xl focus:ring-2 focus:ring-blue-500/50 focus:border-blue-400 text-white placeholder-zinc-500 backdrop-blur-md outline-none transition-all text-sm"
-                placeholder="••••••••"
-                required
-              />
-              <Lock size={18} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-500" />
-              <button
-                type="button"
-                onClick={() => setShowPassword(!showPassword)}
-                className="absolute right-3.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white transition-colors p-1"
-              >
-                {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
-              </button>
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-xs font-bold uppercase tracking-wider text-zinc-300 mb-1.5">Confirm Password</label>
-            <div className="relative">
-              <input
-                type={showPassword ? "text" : "password"}
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                className="w-full px-4 py-3 pl-11 pr-12 bg-black/60 border border-white/10 rounded-xl focus:ring-2 focus:ring-blue-500/50 focus:border-blue-400 text-white placeholder-zinc-500 backdrop-blur-md outline-none transition-all text-sm"
-                placeholder="••••••••"
-                required
-              />
-              <Lock size={18} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-500" />
-            </div>
-          </div>
+          <PasswordPairFields
+            password={password}
+            confirmPassword={confirmPassword}
+            onPasswordChange={setPassword}
+            onConfirmPasswordChange={setConfirmPassword}
+            disabled={loading}
+          />
 
           <button
             type="submit"
-            disabled={loading}
-            className="w-full py-3.5 bg-blue-600 hover:bg-blue-500 text-white rounded-xl font-bold text-sm transition-all duration-300 shadow-[0_0_25px_rgba(37,99,235,0.3)] transform hover:scale-[1.01] active:scale-[0.99] disabled:opacity-50 mt-2"
+            disabled={loading || !canSubmit}
+            className="w-full py-3.5 bg-blue-600 hover:bg-blue-500 text-white rounded-xl font-bold text-sm transition-all duration-300 shadow-[0_0_25px_rgba(37,99,235,0.3)] transform hover:scale-[1.01] active:scale-[0.99] disabled:opacity-50 mt-2 cursor-pointer"
           >
             {loading ? 'Configuring Password...' : 'Reset Password'}
           </button>

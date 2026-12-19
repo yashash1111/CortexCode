@@ -7,6 +7,7 @@ import { emitRealtimeEvent } from '../../realtime/socket.service';
 import { EmailDispatcherService } from '../../notifications/services/emailDispatcher.service';
 import { setAuthCookies, clearAuthCookies } from '../../../shared/utils/cookies';
 import { isMainSuperAdminEmail } from '../../admin/services/adminHierarchy';
+import { AuthChallengeService, OTP_VALIDITY_SECONDS, validatePasswordStrength } from '../services/authChallenge.service';
 import { verifyAccessToken, verifyRefreshToken } from '../../../shared/utils/jwt';
 import {
   registerSchema,
@@ -89,10 +90,60 @@ export class AuthController {
   static async login(req: Request, res: Response) {
     try {
       const data = loginSchema.parse(req.body);
-      const { user, accessToken, refreshToken } = await AuthService.login({
+      const loginResult = await AuthService.login({
         email: data.email,
         password: data.password
       });
+
+      if (loginResult.requiresOtp) {
+        const adminUser = loginResult.user;
+        const challenge = await AuthChallengeService.issueChallenge({
+          userId: adminUser.id,
+          email: adminUser.email,
+          purpose: 'ADMIN_LOGIN_OTP',
+          ipAddress: req.ip,
+        });
+
+        const emailRes = await EmailDispatcherService.sendEmail({
+          eventId: `admin_login_otp_${challenge.challengeId}`,
+          userId: adminUser.id,
+          to: adminUser.email,
+          subject: `CortexCode Admin 2FA Code: ${challenge.otpCode}`,
+          html: `
+            <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#09090b;color:#fafafa;padding:32px;border-radius:16px;max-width:520px;margin:0 auto;">
+              <h2 style="margin:0 0 12px;color:#fff;">Admin Two-Factor Verification</h2>
+              <p style="color:#a1a1aa;font-size:14px;line-height:1.6;">Hi ${adminUser.name || 'Administrator'}, enter this 6-digit verification code to complete your Admin sign-in. This code expires in <strong>${OTP_VALIDITY_SECONDS} seconds</strong> and can only be used once.</p>
+              <div style="margin:24px 0;padding:18px;background:#18181b;border:1px solid #27272a;border-radius:12px;text-align:center;font-size:32px;font-weight:800;letter-spacing:8px;color:#38bdf8;">${challenge.otpCode}</div>
+              <p style="color:#71717a;font-size:12px;">If you did not attempt to sign in, ignore this email and review your admin security logs immediately.</p>
+            </div>
+          `,
+          text: `Your CortexCode Admin 2FA verification code is ${challenge.otpCode}. It expires in ${OTP_VALIDITY_SECONDS} seconds.`,
+          tags: [{ name: 'category', value: 'admin_login_otp' }],
+        });
+
+        if (!emailRes.success) {
+          return res.status(503).json({
+            success: false,
+            error: {
+              message: 'Unable to send your 2FA verification email right now. Please try again shortly.',
+            },
+          });
+        }
+
+        return res.status(200).json({
+          success: true,
+          message: 'Password verified. Enter the 6-digit 2FA code sent to your email.',
+          data: {
+            requiresOtp: true,
+            challengeToken: challenge.challengeToken,
+            expiresAt: challenge.expiresAt.toISOString(),
+            expiresInSeconds: challenge.expiresInSeconds,
+            emailMasked: challenge.emailMasked,
+          },
+        });
+      }
+
+      const { user, accessToken, refreshToken } = loginResult;
 
       // Set secure HttpOnly cookies (session-only for Main Admin)
       setAuthCookies(res, accessToken, refreshToken, {
@@ -119,6 +170,138 @@ export class AuthController {
     } catch (error: any) {
       const message = AuthController.parseErrorMessage(error);
       return res.status(401).json({ success: false, error: { message } });
+    }
+  }
+
+  static async verifyAdminLoginOtp(req: Request, res: Response) {
+    try {
+      const challengeToken = typeof req.body?.challengeToken === 'string' ? req.body.challengeToken : '';
+      const otp = typeof req.body?.otp === 'string' ? req.body.otp : '';
+
+      const verification = await AuthChallengeService.verifyAdminLoginOtp({ challengeToken, otp });
+      if (!verification.ok) {
+        if (verification.userId && verification.email) {
+          await prisma.adminAuditLog.create({
+            data: {
+              actorId: verification.userId,
+              actorEmail: verification.email,
+              actorLevel: isMainSuperAdminEmail(verification.email) ? 'MAIN_SUPER_ADMIN' : 'SECONDARY_ADMIN',
+              action: 'ADMIN_LOGIN_OTP_FAILED',
+              targetType: 'auth_challenge',
+              outcome: 'failure',
+              ipAddress: req.ip || null,
+              metadata: { code: verification.code },
+            },
+          }).catch(() => {});
+        }
+        return res.status(verification.status).json({
+          success: false,
+          error: { code: verification.code, message: verification.message },
+        });
+      }
+
+      const { user, accessToken, refreshToken } = await AuthService.completeAdminOtpSession(verification.userId);
+
+      setAuthCookies(res, accessToken, refreshToken, {
+        sessionOnly: isMainSuperAdminEmail(user.email),
+      });
+
+      await prisma.adminAuditLog.create({
+        data: {
+          actorId: user.id,
+          actorEmail: user.email,
+          actorLevel: isMainSuperAdminEmail(user.email) ? 'MAIN_SUPER_ADMIN' : 'SECONDARY_ADMIN',
+          action: 'ADMIN_LOGIN_OTP_VERIFIED',
+          targetType: 'auth_challenge',
+          targetId: verification.challengeId,
+          outcome: 'success',
+          ipAddress: req.ip || null,
+        },
+      }).catch(() => {});
+
+      recordLoginSecurityEvent(req, user).catch(console.error);
+      emitRealtimeEvent({
+        eventId: `user_login_${user.id}_${Date.now()}`,
+        type: 'user_login',
+        userId: user.id,
+        title: 'Admin Signed In (2FA Verified)',
+        summary: `${user.email} completed 2FA sign-in`,
+        data: { email: user.email, name: user.name },
+      });
+
+      return res.status(200).json({
+        success: true,
+        message: 'Two-factor verification successful.',
+        data: { user, accessToken, refreshToken },
+      });
+    } catch (error: any) {
+      const message = AuthController.parseErrorMessage(error);
+      return res.status(401).json({ success: false, error: { message } });
+    }
+  }
+
+  static async resendAdminLoginOtp(req: Request, res: Response) {
+    try {
+      const challengeToken = typeof req.body?.challengeToken === 'string' ? req.body.challengeToken : '';
+      const existing = await AuthChallengeService.findActiveAdminChallenge(challengeToken);
+      if (!existing || existing.purpose !== 'ADMIN_LOGIN_OTP' || existing.consumedAt || !existing.userId) {
+        return res.status(401).json({
+          success: false,
+          error: { message: 'Admin login challenge is invalid or completed. Please sign in again.' },
+        });
+      }
+
+      const adminUser = await prisma.user.findUnique({
+        where: { id: existing.userId },
+        select: { id: true, name: true, email: true, accountStatus: true },
+      });
+      if (!adminUser || adminUser.accountStatus === 'suspended') {
+        return res.status(403).json({ success: false, error: { message: 'Administrator account is unavailable.' } });
+      }
+
+      const challenge = await AuthChallengeService.issueChallenge({
+        userId: adminUser.id,
+        email: adminUser.email,
+        purpose: 'ADMIN_LOGIN_OTP',
+        ipAddress: req.ip,
+      });
+
+      const emailRes = await EmailDispatcherService.sendEmail({
+        eventId: `admin_login_otp_${challenge.challengeId}`,
+        userId: adminUser.id,
+        to: adminUser.email,
+        subject: `CortexCode Admin 2FA Code: ${challenge.otpCode}`,
+        html: `
+          <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#09090b;color:#fafafa;padding:32px;border-radius:16px;max-width:520px;margin:0 auto;">
+            <h2 style="margin:0 0 12px;color:#fff;">New Admin Two-Factor Code</h2>
+            <p style="color:#a1a1aa;font-size:14px;line-height:1.6;">Hi ${adminUser.name || 'Administrator'}, use this new 6-digit verification code (valid for <strong>${OTP_VALIDITY_SECONDS} seconds</strong>). Any previous code has been invalidated.</p>
+            <div style="margin:24px 0;padding:18px;background:#18181b;border:1px solid #27272a;border-radius:12px;text-align:center;font-size:32px;font-weight:800;letter-spacing:8px;color:#38bdf8;">${challenge.otpCode}</div>
+          </div>
+        `,
+        text: `Your new CortexCode Admin 2FA verification code is ${challenge.otpCode}. It expires in ${OTP_VALIDITY_SECONDS} seconds.`,
+        tags: [{ name: 'category', value: 'admin_login_otp' }],
+      });
+
+      if (!emailRes.success) {
+        return res.status(503).json({
+          success: false,
+          error: { message: 'Unable to send verification email right now. Please try again shortly.' },
+        });
+      }
+
+      return res.status(200).json({
+        success: true,
+        message: 'A new 6-digit 2FA code has been sent.',
+        data: {
+          challengeToken: challenge.challengeToken,
+          expiresAt: challenge.expiresAt.toISOString(),
+          expiresInSeconds: challenge.expiresInSeconds,
+          emailMasked: challenge.emailMasked,
+        },
+      });
+    } catch (error: any) {
+      const message = AuthController.parseErrorMessage(error);
+      return res.status(400).json({ success: false, error: { message } });
     }
   }
 
@@ -255,8 +438,6 @@ export class AuthController {
     });
   }
 
-  private static resetOtps = new Map<string, { code: string; expiresAt: number }>();
-
   static async forgotPassword(req: Request, res: Response) {
     try {
       const data = forgotPasswordSchema.parse(req.body);
@@ -266,44 +447,58 @@ export class AuthController {
         select: { id: true, name: true, email: true },
       });
 
+      let expiresAtIso: string | undefined;
       if (user) {
-        const token = Math.random().toString(36).substring(2) + Math.random().toString(36).substring(2);
-        AuthService.resetTokens.set(token, normalizedEmail);
-
-        const otpCode = String(Math.floor(100000 + Math.random() * 900000));
-        AuthController.resetOtps.set(normalizedEmail, {
-          code: otpCode,
-          expiresAt: Date.now() + 10 * 60 * 1000,
+        const challenge = await AuthChallengeService.issueChallenge({
+          userId: user.id,
+          email: user.email,
+          purpose: 'PASSWORD_RESET',
+          ipAddress: req.ip,
+          includeResetToken: true,
         });
+        expiresAtIso = challenge.expiresAt.toISOString();
 
         const clientUrl = (process.env.CLIENT_URL || 'https://cortexcode-frontend.vercel.app').replace(/\/$/, '');
-        const resetUrl = `${clientUrl}/reset-password?token=${token}`;
+        const resetUrl = `${clientUrl}/reset-password?token=${encodeURIComponent(challenge.resetToken || '')}`;
 
-        // Dispatch unified password reset email with both 6-digit OTP and reset link
-        EmailDispatcherService.sendEmail({
-          eventId: `pwd_reset_${user.id}_${Date.now()}`,
+        const emailRes = await EmailDispatcherService.sendEmail({
+          eventId: `pwd_reset_${challenge.challengeId}`,
           userId: user.id,
           to: user.email,
-          subject: `CortexCode Password Reset Code: ${otpCode}`,
+          subject: `CortexCode Password Reset Code: ${challenge.otpCode}`,
           html: `
             <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#09090b;color:#fafafa;padding:32px;border-radius:16px;max-width:520px;margin:0 auto;">
               <h2 style="margin:0 0 12px;color:#fff;">Password Reset Request</h2>
-              <p style="color:#a1a1aa;font-size:14px;line-height:1.6;">Hi ${user.name || 'Developer'}, use the 6-digit verification code below on the Password Recovery page (valid for 10 minutes), or click the reset link:</p>
-              <div style="margin:24px 0;padding:18px;background:#18181b;border:1px solid #27272a;border-radius:12px;text-align:center;font-size:32px;font-weight:800;letter-spacing:8px;color:#38bdf8;">${otpCode}</div>
+              <p style="color:#a1a1aa;font-size:14px;line-height:1.6;">Hi ${user.name || 'Developer'}, enter the 6-digit verification code below on the Password Recovery page (code valid for <strong>${OTP_VALIDITY_SECONDS} seconds</strong>), or use the single-use reset link:</p>
+              <div style="margin:24px 0;padding:18px;background:#18181b;border:1px solid #27272a;border-radius:12px;text-align:center;font-size:32px;font-weight:800;letter-spacing:8px;color:#38bdf8;">${challenge.otpCode}</div>
               <div style="text-align:center;margin-top:20px;">
                 <a href="${resetUrl}" style="display:inline-block;padding:12px 24px;background:#2563eb;color:#fff;text-decoration:none;border-radius:9999px;font-weight:600;font-size:13px;">Reset Password via Link</a>
               </div>
             </div>
           `,
-          text: `Your CortexCode password reset OTP is ${otpCode} (valid for 10 minutes). Or reset via link: ${resetUrl}`,
+          text: `Your CortexCode password reset OTP is ${challenge.otpCode} (valid for ${OTP_VALIDITY_SECONDS} seconds). Or reset via link: ${resetUrl}`,
           tags: [{ name: 'category', value: 'password_reset' }],
-        }).catch(console.error);
+        });
+
+        if (!emailRes.success) {
+          return res.status(503).json({
+            success: false,
+            error: { message: 'Email delivery service is temporarily unavailable. Please try again shortly.' },
+          });
+        }
+      } else {
+        // Return a synthetic 30s expiry to keep response shape uniform without revealing whether account exists
+        expiresAtIso = new Date(Date.now() + OTP_VALIDITY_SECONDS * 1000).toISOString();
       }
 
       // Generic response to prevent user enumeration
       return res.status(200).json({
         success: true,
-        message: 'If an account with that email exists, a 6-digit reset OTP and link have been sent.'
+        message: 'If an account with that email exists, a 6-digit reset OTP and link have been sent.',
+        data: {
+          expiresAt: expiresAtIso,
+          expiresInSeconds: OTP_VALIDITY_SECONDS,
+        },
       });
     } catch (error: any) {
       const message = AuthController.parseErrorMessage(error);
@@ -315,12 +510,12 @@ export class AuthController {
     try {
       const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
       const otp = typeof req.body?.otp === 'string' ? req.body.otp.trim() : '';
-      if (!email || !/^\d{6}$/.test(otp)) {
-        return res.status(400).json({ success: false, error: { message: 'Valid email and 6-digit OTP are required.' } });
-      }
-      const record = AuthController.resetOtps.get(email);
-      if (!record || Date.now() > record.expiresAt || record.code !== otp) {
-        return res.status(400).json({ success: false, error: { message: 'Invalid or expired 6-digit OTP.' } });
+      const result = await AuthChallengeService.verifyPasswordResetOtp({ email, otp });
+      if (!result.ok) {
+        return res.status(result.status).json({
+          success: false,
+          error: { code: result.code, message: result.message },
+        });
       }
       return res.status(200).json({ success: true, message: 'OTP verified.' });
     } catch (error: any) {
@@ -332,45 +527,37 @@ export class AuthController {
     try {
       const rawEmail = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
       const rawOtp = typeof req.body?.otp === 'string' ? req.body.otp.trim() : '';
+      const rawToken = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
       const rawPassword = typeof req.body?.password === 'string' ? req.body.password : '';
 
-      if (rawEmail && /^\d{6}$/.test(rawOtp)) {
-        if (rawPassword.length < 6) {
-          return res.status(400).json({ success: false, error: { message: 'Password must be at least 6 characters.' } });
-        }
-        const record = AuthController.resetOtps.get(rawEmail);
-        if (!record || Date.now() > record.expiresAt || record.code !== rawOtp) {
-          return res.status(400).json({ success: false, error: { message: 'Invalid or expired 6-digit OTP.' } });
-        }
-        const hashedPassword = await hashPassword(rawPassword);
-        await AuthService.updatePasswordByEmail(rawEmail, hashedPassword);
-        AuthController.resetOtps.delete(rawEmail);
-        clearAuthCookies(res);
-        return res.status(200).json({
-          success: true,
-          message: 'Your password has been reset successfully. Please sign in with your new password.'
-        });
+      const strength = validatePasswordStrength(rawPassword);
+      if (!strength.valid) {
+        return res.status(400).json({ success: false, error: { message: strength.message } });
       }
 
-      const data = resetPasswordSchema.parse(req.body);
-      const email = AuthService.resetTokens.get(data.token);
+      const consumed = await AuthChallengeService.consumePasswordReset({
+        token: rawToken || undefined,
+        email: rawEmail || undefined,
+        otp: rawOtp || undefined,
+      });
 
-      if (!email) {
-        return res.status(400).json({
+      if (!consumed.ok) {
+        return res.status(consumed.status).json({
           success: false,
-          error: { message: 'Invalid or expired password reset link.' }
+          error: { message: consumed.message },
         });
       }
 
-      const hashedPassword = await hashPassword(data.password);
-      await AuthService.updatePasswordByEmail(email, hashedPassword);
-      AuthService.resetTokens.delete(data.token);
+      const hashedPassword = await hashPassword(rawPassword);
+      await AuthService.updatePasswordByEmail(consumed.email, hashedPassword);
+      if (consumed.userId) {
+        await revokeUserSessions(consumed.userId).catch(() => {});
+      }
 
       clearAuthCookies(res);
-
       return res.status(200).json({
         success: true,
-        message: 'Your password has been reset successfully. Please sign in with your new password.'
+        message: 'Your password has been reset successfully. Please sign in with your new password.',
       });
     } catch (error: any) {
       const message = AuthController.parseErrorMessage(error);

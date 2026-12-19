@@ -1,0 +1,426 @@
+import crypto from 'crypto';
+import prisma from '../../../config/prisma';
+
+export type AuthChallengePurpose = 'ADMIN_LOGIN_OTP' | 'PASSWORD_RESET';
+
+export const OTP_VALIDITY_SECONDS = 30;
+export const OTP_VALIDITY_MS = OTP_VALIDITY_SECONDS * 1000;
+const RESET_LINK_VALIDITY_MS = 15 * 60 * 1000; // 15 minutes for email link token, while OTP is strictly 30s
+const VERIFIED_RESET_GRACE_MS = 5 * 60 * 1000; // 5 minutes to submit new password after 30s OTP is verified
+const DEFAULT_MAX_ATTEMPTS = 5;
+
+export function sha256Hex(value: string): string {
+  return crypto.createHash('sha256').update(value).digest('hex');
+}
+
+export function generateCryptographicOtp(): string {
+  return String(crypto.randomInt(100000, 1000000));
+}
+
+export function generateOpaqueChallengeToken(): string {
+  return crypto.randomBytes(32).toString('base64url');
+}
+
+export function timingSafeEqualHex(a: string, b: string): boolean {
+  if (!a || !b || a.length !== b.length) return false;
+  try {
+    return crypto.timingSafeEqual(Buffer.from(a, 'hex'), Buffer.from(b, 'hex'));
+  } catch {
+    return false;
+  }
+}
+
+export function maskEmail(email: string): string {
+  const trimmed = email.trim();
+  const [local, domain] = trimmed.split('@');
+  if (!local || !domain) return '***';
+  const visible = local.slice(0, Math.min(2, local.length));
+  return `${visible}${'*'.repeat(Math.max(2, local.length - visible.length))}@${domain}`;
+}
+
+export function validatePasswordStrength(password: string): { valid: boolean; message?: string } {
+  if (typeof password !== 'string' || password.length < 8) {
+    return { valid: false, message: 'Password must be at least 8 characters long.' };
+  }
+  if (!/[A-Z]/.test(password)) {
+    return { valid: false, message: 'Password must include at least one uppercase letter.' };
+  }
+  if (!/[a-z]/.test(password)) {
+    return { valid: false, message: 'Password must include at least one lowercase letter.' };
+  }
+  if (!/[0-9]/.test(password)) {
+    return { valid: false, message: 'Password must include at least one number.' };
+  }
+  return { valid: true };
+}
+
+export class AuthChallengeService {
+  static async issueChallenge(params: {
+    userId?: string | null;
+    email: string;
+    purpose: AuthChallengePurpose;
+    ipAddress?: string | null;
+    includeResetToken?: boolean;
+  }) {
+    const normalizedEmail = params.email.trim().toLowerCase();
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + OTP_VALIDITY_MS);
+
+    const otpCode = generateCryptographicOtp();
+    const challengeToken = generateOpaqueChallengeToken();
+    const resetToken = params.includeResetToken ? generateOpaqueChallengeToken() : null;
+
+    // Atomically invalidate any prior unconsumed challenges for this email & purpose
+    await prisma.authChallenge.updateMany({
+      where: {
+        email: normalizedEmail,
+        purpose: params.purpose,
+        consumedAt: null,
+        invalidatedAt: null,
+      },
+      data: { invalidatedAt: now },
+    });
+
+    const created = await prisma.authChallenge.create({
+      data: {
+        userId: params.userId || null,
+        email: normalizedEmail,
+        purpose: params.purpose,
+        challengeTokenHash: sha256Hex(challengeToken),
+        otpHash: sha256Hex(otpCode),
+        resetTokenHash: resetToken ? sha256Hex(resetToken) : null,
+        attempts: 0,
+        maxAttempts: DEFAULT_MAX_ATTEMPTS,
+        expiresAt,
+        ipAddress: params.ipAddress || null,
+      },
+    });
+
+    return {
+      challengeId: created.id,
+      challengeToken,
+      otpCode,
+      resetToken,
+      expiresAt,
+      expiresInSeconds: OTP_VALIDITY_SECONDS,
+      emailMasked: maskEmail(normalizedEmail),
+    };
+  }
+
+  static async findActiveAdminChallenge(challengeToken: string) {
+    const trimmed = (challengeToken || '').trim();
+    if (!trimmed) return null;
+    return prisma.authChallenge.findUnique({
+      where: { challengeTokenHash: sha256Hex(trimmed) },
+    });
+  }
+
+  static async verifyAdminLoginOtp(params: {
+    challengeToken: string;
+    otp: string;
+  }): Promise<
+    | { ok: true; userId: string; email: string; challengeId: string }
+    | { ok: false; status: number; code: string; message: string; email?: string; userId?: string | null }
+  > {
+    const trimmedToken = (params.challengeToken || '').trim();
+    const trimmedOtp = (params.otp || '').trim();
+    if (!trimmedToken || !/^\d{6}$/.test(trimmedOtp)) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_INPUT',
+        message: 'A valid challenge token and 6-digit OTP code are required.',
+      };
+    }
+
+    const challenge = await prisma.authChallenge.findUnique({
+      where: { challengeTokenHash: sha256Hex(trimmedToken) },
+    });
+
+    if (!challenge || challenge.purpose !== 'ADMIN_LOGIN_OTP') {
+      return {
+        ok: false,
+        status: 401,
+        code: 'CHALLENGE_NOT_FOUND',
+        message: 'Admin login challenge is invalid. Please sign in again.',
+      };
+    }
+
+    if (challenge.invalidatedAt || challenge.consumedAt) {
+      return {
+        ok: false,
+        status: 401,
+        code: 'CHALLENGE_USED',
+        message: 'This verification code has already been used or superseded. Please request a new code.',
+        email: challenge.email,
+        userId: challenge.userId,
+      };
+    }
+
+    const now = new Date();
+    if (challenge.expiresAt <= now) {
+      return {
+        ok: false,
+        status: 401,
+        code: 'OTP_EXPIRED',
+        message: 'The 30-second verification code has expired. Click Resend Email to get a new code.',
+        email: challenge.email,
+        userId: challenge.userId,
+      };
+    }
+
+    if (challenge.attempts >= challenge.maxAttempts) {
+      await prisma.authChallenge.update({
+        where: { id: challenge.id },
+        data: { invalidatedAt: now },
+      });
+      return {
+        ok: false,
+        status: 429,
+        code: 'MAX_ATTEMPTS',
+        message: 'Maximum OTP attempts exceeded. Please request a new verification code.',
+        email: challenge.email,
+        userId: challenge.userId,
+      };
+    }
+
+    const candidateHash = sha256Hex(trimmedOtp);
+    if (!timingSafeEqualHex(candidateHash, challenge.otpHash)) {
+      const updated = await prisma.authChallenge.update({
+        where: { id: challenge.id },
+        data: { attempts: { increment: 1 } },
+      });
+      const remaining = Math.max(0, challenge.maxAttempts - updated.attempts);
+      if (remaining === 0) {
+        await prisma.authChallenge.update({
+          where: { id: challenge.id },
+          data: { invalidatedAt: now },
+        });
+      }
+      return {
+        ok: false,
+        status: 401,
+        code: 'INVALID_OTP',
+        message:
+          remaining > 0
+            ? `Invalid 6-digit OTP code. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`
+            : 'Maximum OTP attempts exceeded. Please request a new verification code.',
+        email: challenge.email,
+        userId: challenge.userId,
+      };
+    }
+
+    // Atomic single-use consumption preventing concurrent replay races
+    const consumed = await prisma.authChallenge.updateMany({
+      where: {
+        id: challenge.id,
+        consumedAt: null,
+        invalidatedAt: null,
+        expiresAt: { gt: now },
+      },
+      data: {
+        verifiedAt: now,
+        consumedAt: now,
+      },
+    });
+
+    if (consumed.count !== 1 || !challenge.userId) {
+      return {
+        ok: false,
+        status: 401,
+        code: 'CHALLENGE_RACE',
+        message: 'Verification code was already consumed or expired. Please request a new code.',
+        email: challenge.email,
+        userId: challenge.userId,
+      };
+    }
+
+    return {
+      ok: true,
+      userId: challenge.userId,
+      email: challenge.email,
+      challengeId: challenge.id,
+    };
+  }
+
+  static async verifyPasswordResetOtp(params: {
+    email: string;
+    otp: string;
+  }): Promise<{ ok: true; challengeId: string } | { ok: false; status: number; code: string; message: string }> {
+    const normalizedEmail = (params.email || '').trim().toLowerCase();
+    const trimmedOtp = (params.otp || '').trim();
+    if (!normalizedEmail || !/^\d{6}$/.test(trimmedOtp)) {
+      return { ok: false, status: 400, code: 'INVALID_INPUT', message: 'Valid email and 6-digit OTP are required.' };
+    }
+
+    const challenge = await prisma.authChallenge.findFirst({
+      where: {
+        email: normalizedEmail,
+        purpose: 'PASSWORD_RESET',
+        consumedAt: null,
+        invalidatedAt: null,
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    if (!challenge) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'OTP_NOT_FOUND',
+        message: 'No active verification code found. Please request a new code.',
+      };
+    }
+
+    const now = new Date();
+    if (challenge.expiresAt <= now) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'OTP_EXPIRED',
+        message: 'Verification code has expired (30s limit). Please click Resend Email.',
+      };
+    }
+
+    if (challenge.attempts >= challenge.maxAttempts) {
+      await prisma.authChallenge.update({
+        where: { id: challenge.id },
+        data: { invalidatedAt: now },
+      });
+      return {
+        ok: false,
+        status: 429,
+        code: 'MAX_ATTEMPTS',
+        message: 'Too many invalid attempts. Please request a new code.',
+      };
+    }
+
+    const candidateHash = sha256Hex(trimmedOtp);
+    if (!timingSafeEqualHex(candidateHash, challenge.otpHash)) {
+      const updated = await prisma.authChallenge.update({
+        where: { id: challenge.id },
+        data: { attempts: { increment: 1 } },
+      });
+      const remaining = Math.max(0, challenge.maxAttempts - updated.attempts);
+      if (remaining === 0) {
+        await prisma.authChallenge.update({
+          where: { id: challenge.id },
+          data: { invalidatedAt: now },
+        });
+      }
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_OTP',
+        message:
+          remaining > 0
+            ? `Invalid 6-digit verification code. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`
+            : 'Too many invalid attempts. Please request a new code.',
+      };
+    }
+
+    await prisma.authChallenge.update({
+      where: { id: challenge.id },
+      data: { verifiedAt: now },
+    });
+
+    return { ok: true, challengeId: challenge.id };
+  }
+
+  static async consumePasswordReset(params: {
+    token?: string;
+    email?: string;
+    otp?: string;
+  }): Promise<{ ok: true; email: string; userId: string | null } | { ok: false; status: number; message: string }> {
+    const now = new Date();
+
+    if (params.token && params.token.trim()) {
+      const tokenHash = sha256Hex(params.token.trim());
+      const challenge = await prisma.authChallenge.findUnique({
+        where: { resetTokenHash: tokenHash },
+      });
+
+      if (
+        !challenge ||
+        challenge.purpose !== 'PASSWORD_RESET' ||
+        challenge.consumedAt ||
+        challenge.invalidatedAt ||
+        challenge.createdAt.getTime() + RESET_LINK_VALIDITY_MS <= now.getTime()
+      ) {
+        return {
+          ok: false,
+          status: 400,
+          message: 'Invalid or expired password reset link. Please request a new reset.',
+        };
+      }
+
+      const consumed = await prisma.authChallenge.updateMany({
+        where: { id: challenge.id, consumedAt: null, invalidatedAt: null },
+        data: { consumedAt: now, verifiedAt: challenge.verifiedAt || now },
+      });
+
+      if (consumed.count !== 1) {
+        return { ok: false, status: 400, message: 'This password reset link has already been used.' };
+      }
+
+      return { ok: true, email: challenge.email, userId: challenge.userId };
+    }
+
+    const normalizedEmail = (params.email || '').trim().toLowerCase();
+    const trimmedOtp = (params.otp || '').trim();
+    if (!normalizedEmail || !/^\d{6}$/.test(trimmedOtp)) {
+      return { ok: false, status: 400, message: 'Email and 6-digit OTP are required.' };
+    }
+
+    const challenge = await prisma.authChallenge.findFirst({
+      where: {
+        email: normalizedEmail,
+        purpose: 'PASSWORD_RESET',
+        consumedAt: null,
+        invalidatedAt: null,
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    if (!challenge) {
+      return { ok: false, status: 400, message: 'Invalid or expired verification code.' };
+    }
+
+    if (challenge.attempts >= challenge.maxAttempts) {
+      return { ok: false, status: 429, message: 'Too many invalid attempts. Please request a new code.' };
+    }
+
+    // Must either be within the 30s OTP window, OR already verified within the 5-min reset grace window
+    const withinOtpWindow = challenge.expiresAt > now;
+    const withinVerifiedGrace =
+      challenge.verifiedAt !== null &&
+      challenge.verifiedAt.getTime() + VERIFIED_RESET_GRACE_MS > now.getTime();
+
+    if (!withinOtpWindow && !withinVerifiedGrace) {
+      return {
+        ok: false,
+        status: 400,
+        message: 'Verification code has expired. Please request a new code.',
+      };
+    }
+
+    if (!timingSafeEqualHex(sha256Hex(trimmedOtp), challenge.otpHash)) {
+      await prisma.authChallenge.update({
+        where: { id: challenge.id },
+        data: { attempts: { increment: 1 } },
+      });
+      return { ok: false, status: 400, message: 'Invalid 6-digit verification code.' };
+    }
+
+    const consumed = await prisma.authChallenge.updateMany({
+      where: { id: challenge.id, consumedAt: null, invalidatedAt: null },
+      data: { consumedAt: now, verifiedAt: challenge.verifiedAt || now },
+    });
+
+    if (consumed.count !== 1) {
+      return { ok: false, status: 400, message: 'This verification code has already been used.' };
+    }
+
+    return { ok: true, email: challenge.email, userId: challenge.userId };
+  }
+}

@@ -10,6 +10,8 @@ interface SixDigitOtpInputProps {
   onComplete?: (code: string) => Promise<{ ok: boolean; message?: string } | void> | void;
   disabled?: boolean;
   label?: string;
+  initialExpiresAt?: string | null;
+  initialSent?: boolean;
 }
 
 export function SixDigitOtpInput({
@@ -19,18 +21,42 @@ export function SixDigitOtpInput({
   onComplete,
   disabled = false,
   label = '6-Digit Email OTP',
+  initialExpiresAt = null,
+  initialSent = false,
 }: SixDigitOtpInputProps) {
   const [digits, setDigits] = useState<string[]>(['', '', '', '', '', '']);
   const [sending, setSending] = useState(false);
   const [verifying, setVerifying] = useState(false);
   const [verifyState, setVerifyState] = useState<'idle' | 'verifying' | 'success' | 'error'>('idle');
   const [cooldown, setCooldown] = useState(0);
-  const [expiresAtMs, setExpiresAtMs] = useState<number | null>(null);
-  const [remainingSec, setRemainingSec] = useState(0);
+  const [expiresAtMs, setExpiresAtMs] = useState<number | null>(
+    initialExpiresAt ? new Date(initialExpiresAt).getTime() : null
+  );
+  const [remainingSec, setRemainingSec] = useState(() =>
+    initialExpiresAt ? Math.max(0, Math.floor((new Date(initialExpiresAt).getTime() - Date.now()) / 1000)) : 0
+  );
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
-  const [hasSentOnce, setHasSentOnce] = useState(false);
+  const [hasSentOnce, setHasSentOnce] = useState(initialSent);
   const inputsRef = useRef<Array<HTMLInputElement | null>>([]);
   const lastVerifiedCodeRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (initialExpiresAt) {
+      const ms = new Date(initialExpiresAt).getTime();
+      if (!Number.isNaN(ms)) {
+        setExpiresAtMs(ms);
+        setRemainingSec(Math.max(0, Math.floor((ms - Date.now()) / 1000)));
+        setHasSentOnce(true);
+      }
+    }
+  }, [initialExpiresAt]);
+
+  useEffect(() => {
+    if (initialSent) {
+      setHasSentOnce(true);
+      setTimeout(() => inputsRef.current[0]?.focus(), 50);
+    }
+  }, [initialSent]);
 
   useEffect(() => {
     if (value === '') {
@@ -157,8 +183,11 @@ export function SixDigitOtpInput({
     inputsRef.current[Math.min(5, pasted.length)]?.focus();
   };
 
+  const isExpired = Boolean(hasSentOnce && expiresAtMs !== null && remainingSec === 0);
+  const effectiveCooldown = isExpired ? 0 : cooldown;
+
   const handleSendOrResend = async () => {
-    if (sending || cooldown > 0 || disabled) return;
+    if (sending || effectiveCooldown > 0 || disabled) return;
     setDigits(['', '', '', '', '', '']);
     onChange('');
     lastVerifiedCodeRef.current = null;
@@ -169,8 +198,8 @@ export function SixDigitOtpInput({
       const res = await onRequestOtp();
       if (res.ok) {
         setHasSentOnce(true);
-        setCooldown(res.cooldownSeconds || 60);
-        setExpiresAtMs(res.expiresAt ? new Date(res.expiresAt).getTime() : Date.now() + 10 * 60 * 1000);
+        setCooldown(res.cooldownSeconds ?? 30);
+        setExpiresAtMs(res.expiresAt ? new Date(res.expiresAt).getTime() : Date.now() + 30 * 1000);
         setFeedback({
           type: 'success',
           text: hasSentOnce
@@ -196,20 +225,31 @@ export function SixDigitOtpInput({
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <label className="text-[11px] font-semibold text-[var(--text-secondary)]">{label}</label>
         <div className="flex items-center gap-2">
-          {expiresAtMs && remainingSec > 0 && (
+          {expiresAtMs !== null && remainingSec > 0 && (
             <span className="inline-flex items-center gap-1 text-[10px] font-mono text-[var(--text-muted)]">
               <Clock className="w-3 h-3 text-[#2563EB]" />
               Expires {mins}:{secs}
             </span>
           )}
+          {isExpired && (
+            <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-500">
+              Code expired
+            </span>
+          )}
           <button
             type="button"
             onClick={() => void handleSendOrResend()}
-            disabled={sending || cooldown > 0 || disabled}
+            disabled={sending || effectiveCooldown > 0 || disabled}
             className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--bg-secondary)] border border-[var(--border-default)] text-[11px] font-semibold text-[var(--text-primary)] hover:border-[#2563EB]/50 hover:text-[#2563EB] transition-all cursor-pointer disabled:opacity-50"
           >
             {sending ? <Loader2 className="w-3 h-3 animate-spin" /> : <Mail className="w-3 h-3" />}
-            {sending ? 'Sending...' : cooldown > 0 ? `Resend in ${cooldown}s` : hasSentOnce ? 'Resend OTP' : 'Send OTP'}
+            {sending
+              ? 'Sending...'
+              : effectiveCooldown > 0
+                ? `Resend in ${effectiveCooldown}s`
+                : hasSentOnce
+                  ? 'Resend Email'
+                  : 'Send OTP'}
           </button>
         </div>
       </div>
@@ -223,7 +263,7 @@ export function SixDigitOtpInput({
             }}
             type="text"
             inputMode="numeric"
-            autoComplete="one-time-code"
+            autoComplete={idx === 0 ? 'one-time-code' : 'off'}
             maxLength={1}
             disabled={disabled || verifying || verifyState === 'success'}
             value={d}

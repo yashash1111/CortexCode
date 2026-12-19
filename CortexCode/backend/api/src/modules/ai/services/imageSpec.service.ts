@@ -27,8 +27,8 @@ const COLOR_WORDS = [
 ];
 
 const VAGUE_ONLY_PATTERNS = [
-  /^(generate|create|make|draw|render|design|paint|show)\s+(an?\s+)?(image|picture|photo|pic|art|drawing|illustration)\.?$/i,
-  /^(image|picture|photo|pic|art)\.?$/i,
+  /^(generate|create|make|draw|render|design|paint|show)\s+(an?\s+)?(image|picture|photo|pic|art|drawing|illustration|something|anything)\.?$/i,
+  /^(image|picture|photo|pic|art|something|anything)\.?$/i,
 ];
 
 export function detectImageIntent(

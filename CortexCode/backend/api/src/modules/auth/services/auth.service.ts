@@ -12,7 +12,13 @@ function hashRefreshToken(token: string): string {
 }
 
 export class AuthService {
-  public static resetTokens = new Map<string, string>();
+  static async isAdminAccount(user: { email: string; role?: string | null }): Promise<boolean> {
+    return (
+      isMainSuperAdminEmail(user.email) ||
+      user.role === 'SUPER_ADMIN' ||
+      user.role === 'ADMIN'
+    );
+  }
 
   private static async issueSession(user: any) {
     const isMainAdmin = isMainSuperAdminEmail(user.email);
@@ -99,12 +105,53 @@ export class AuthService {
       throw new Error('Invalid email or password.');
     }
 
+    const requiresAdminOtp = await this.isAdminAccount(user);
+    if (requiresAdminOtp) {
+      const { passwordHash, ...safeUser } = user;
+      return {
+        requiresOtp: true as const,
+        user: safeUser,
+      };
+    }
+
     await prisma.user.update({
       where: { id: user.id },
       data: { lastLoginAt: new Date() },
     }).catch(() => {});
 
-    return this.issueSession(user);
+    const session = await this.issueSession(user);
+    return {
+      requiresOtp: false as const,
+      ...session,
+    };
+  }
+
+  static async completeAdminOtpSession(userId: string) {
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      include: { adminRole: { select: { id: true, status: true, level: true } } },
+    });
+    if (!user || user.accountStatus === 'suspended') {
+      throw new Error('Administrator account is unavailable or suspended.');
+    }
+    if (!(await this.isAdminAccount(user))) {
+      throw new Error('Account does not have administrator privileges.');
+    }
+
+    await prisma.user.update({
+      where: { id: user.id },
+      data: { lastLoginAt: new Date() },
+    }).catch(() => {});
+
+    if (user.adminRole?.id) {
+      await prisma.adminRole.update({
+        where: { id: user.adminRole.id },
+        data: { sessionLockedAt: null },
+      }).catch(() => {});
+    }
+
+    const { adminRole: _adminRole, ...cleanUser } = user;
+    return this.issueSession(cleanUser);
   }
 
   static async demoLogin() {
