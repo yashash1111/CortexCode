@@ -57,6 +57,10 @@ const MonitoringAndAiSection = dynamic(
   () => import('@/features/admin/MonitoringAndAiSection').then((m) => m.MonitoringAndAiSection),
   { loading: () => <AdminSectionSkeleton /> }
 );
+const EmailDiagnosticsPanel = dynamic(
+  () => import('@/features/admin/EmailDiagnosticsPanel').then((m) => m.EmailDiagnosticsPanel),
+  { loading: () => <AdminSectionSkeleton /> }
+);
 const ChatFeedbackSection = dynamic(
   () => import('@/features/admin/ChatFeedbackSection').then((m) => m.ChatFeedbackSection),
   { loading: () => <AdminSectionSkeleton /> }
@@ -1088,7 +1092,10 @@ function AdminControlCenterInner({ initialTab = 'overview' }: { initialTab?: Adm
       )}
 
       {tab === 'monitoring' && (
-        <MonitoringAndAiSection data={monitoring} notificationMetrics={notificationMetrics} loading={tabLoading} />
+        <div className="space-y-6">
+          <MonitoringAndAiSection data={monitoring} notificationMetrics={notificationMetrics} loading={tabLoading} />
+          {adminMe.isMainSuperAdmin && <EmailDiagnosticsPanel defaultRecipient={adminMe.email} />}
+        </div>
       )}
 
       {tab === 'feedback' && (
