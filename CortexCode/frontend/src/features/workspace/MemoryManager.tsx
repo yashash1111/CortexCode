@@ -1,16 +1,31 @@
 'use client';
 
-import { useState, useEffect } from 'react';
-import { Cpu, Plus, Trash2, Edit2, ShieldAlert, Folder, Code, UserCheck, Target, Search, X } from 'lucide-react';
+import { useState, useEffect, useCallback } from 'react';
+import { Cpu, Plus, Trash2, Edit2, ShieldAlert, Folder, Code, UserCheck, Target, Search, X, GitBranch, RefreshCw } from 'lucide-react';
 import { apiClient } from '@/lib/apiClient';
 import { useAuth } from '@/providers/AuthProvider';
 
 export interface MemoryItem {
   id: string;
-  category: 'Projects' | 'Skills' | 'Preferences' | 'Goals' | 'Facts';
+  category: 'Projects' | 'Skills' | 'Preferences' | 'Goals' | 'Facts' | 'Decisions' | 'Tasks' | 'Bugs';
   key: string;
   value: string;
   updatedAt: string;
+}
+
+interface IntelligenceSummary {
+  githubAccount: { username: string; avatarUrl?: string | null } | null;
+  conversationCount: number;
+  repositories: Array<{
+    id: string;
+    fullName: string;
+    defaultBranch: string;
+    language?: string | null;
+    lastAnalyzedAt?: string | null;
+    fileCount: number;
+    chunkCount: number;
+    latestJob?: { status: string; errorMessage?: string | null } | null;
+  }>;
 }
 
 const DEFAULT_MEMORIES: MemoryItem[] = [
@@ -42,6 +57,28 @@ export default function MemoryManager() {
 
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editValue, setEditValue] = useState('');
+  const [intel, setIntel] = useState<IntelligenceSummary | null>(null);
+  const [syncing, setSyncing] = useState(false);
+
+  const loadIntelligence = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const res = await apiClient.get('/api/memories/intelligence', { signal, timeout: 15000 });
+      const d = res.data?.data;
+      if (d) {
+        if (Array.isArray(d.memories)) {
+          setMemories(d.memories);
+          try {
+            localStorage.setItem(MEMORIES_KEY, JSON.stringify(d.memories));
+          } catch { /* ignore */ }
+        }
+        setIntel({
+          githubAccount: d.githubAccount || null,
+          conversationCount: Number(d.conversationCount || 0),
+          repositories: Array.isArray(d.repositories) ? d.repositories : [],
+        });
+      }
+    } catch { /* Keep local cache when unauthenticated/offline */ }
+  }, [MEMORIES_KEY]);
 
   useEffect(() => {
     let active = true;
@@ -55,24 +92,28 @@ export default function MemoryManager() {
       } catch { /* ignore */ }
     });
     const controller = new AbortController();
-    apiClient
-      .get('/api/memories', { signal: controller.signal, timeout: 15000 })
-      .then((res) => {
-        if (!active) return;
-        const remote = res.data?.data?.memories;
-        if (Array.isArray(remote)) {
-          setMemories(remote);
-          try {
-            localStorage.setItem(MEMORIES_KEY, JSON.stringify(remote));
-          } catch { /* ignore */ }
-        }
-      })
-      .catch(() => { /* Keep local cache when unauthenticated/offline */ });
+    queueMicrotask(() => {
+      if (!active) return;
+      void loadIntelligence(controller.signal);
+    });
     return () => {
       active = false;
       controller.abort();
     };
-  }, [MEMORIES_KEY, MEMORIES_ENABLED_KEY, user?.email]);
+  }, [MEMORIES_KEY, MEMORIES_ENABLED_KEY, user?.email, loadIntelligence]);
+
+  const handleSyncNow = async () => {
+    if (syncing) return;
+    setSyncing(true);
+    try {
+      await apiClient.post('/api/memories/sync', undefined, { timeout: 20000 });
+      await loadIntelligence();
+    } catch {
+      // ignore transient sync errors
+    } finally {
+      setSyncing(false);
+    }
+  };
 
   const saveMemories = (updated: MemoryItem[]) => {
     setMemories(updated);
@@ -167,7 +208,7 @@ export default function MemoryManager() {
     }
   };
 
-  const CATEGORIES = ['All', 'Projects', 'Skills', 'Preferences', 'Goals', 'Facts'];
+  const CATEGORIES = ['All', 'Projects', 'Decisions', 'Tasks', 'Bugs', 'Skills', 'Preferences', 'Goals', 'Facts'];
 
   const filtered = memories.filter(m => {
     const matchesCat = filterCategory === 'All' || m.category === filterCategory;
@@ -220,8 +261,41 @@ export default function MemoryManager() {
         </div>
       </div>
 
+      {/* Repository & Sync Intelligence Strip */}
+      {intel && (
+        <div className="px-6 py-3 bg-[#101010] border-b border-[#262626] flex flex-wrap items-center justify-between gap-3 shrink-0 text-xs">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="inline-flex items-center gap-1.5 text-neutral-300">
+              <GitBranch size={13} className={intel.githubAccount ? 'text-emerald-400' : 'text-neutral-500'} />
+              {intel.githubAccount ? `GitHub: @${intel.githubAccount.username}` : 'GitHub: Not connected'}
+            </span>
+            <span className="text-neutral-500">•</span>
+            <span className="text-neutral-400">{intel.repositories.length} indexed repo(s)</span>
+            <span className="text-neutral-500">•</span>
+            <span className="text-neutral-400">{intel.conversationCount} saved conversation(s)</span>
+            {intel.repositories[0]?.lastAnalyzedAt && (
+              <>
+                <span className="text-neutral-500">•</span>
+                <span className="text-neutral-400">
+                  Last sync: {new Date(intel.repositories[0].lastAnalyzedAt).toLocaleString()}
+                </span>
+              </>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={handleSyncNow}
+            disabled={syncing}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#1a1a1a] hover:bg-[#222] border border-[#2a2a2a] text-neutral-200 disabled:opacity-50"
+          >
+            <RefreshCw size={12} className={syncing ? 'animate-spin' : ''} />
+            <span>{syncing ? 'Syncing...' : 'Sync Now'}</span>
+          </button>
+        </div>
+      )}
+
       {/* Filter Strip */}
-      <div className="px-6 py-3 bg-[#0d0d0d] border-b border-[#262626] flex items-center justify-between shrink-0 gap-4">
+      <div className="px-6 py-3 bg-[#0d0d0d] border-b border-[#262626] flex items-center justify-between shrink-0 gap-4 overflow-x-auto">
         <div className="flex items-center gap-1.5">
           {CATEGORIES.map(cat => (
             <button
@@ -371,6 +445,9 @@ export default function MemoryManager() {
                 className="w-full p-2 bg-[#171717] border border-[#262626] rounded text-xs text-white outline-none"
               >
                 <option value="Projects">Projects</option>
+                <option value="Decisions">Decisions</option>
+                <option value="Tasks">Tasks</option>
+                <option value="Bugs">Bugs</option>
                 <option value="Skills">Skills</option>
                 <option value="Preferences">Preferences</option>
                 <option value="Goals">Goals</option>

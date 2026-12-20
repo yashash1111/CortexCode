@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import prisma from '../../../config/prisma';
 import { addIndexJob } from '../../../jobs/queues/indexing.queue';
 import { addPRReviewJob } from '../../../jobs/queues/pr_review.queue';
+import { GitHubService } from '../services/github.service';
 
 export class WebhookController {
   static async githubWebhook(req: Request, res: Response) {
@@ -59,6 +60,7 @@ export class WebhookController {
       });
 
       if (eventType === 'push' && repoRecord) {
+        GitHubService.invalidateUserRepoCache(repoRecord.userId);
         await addIndexJob({
           repositoryId: repoRecord.id,
           userId: repoRecord.userId,

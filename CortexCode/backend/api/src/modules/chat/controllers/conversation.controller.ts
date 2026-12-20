@@ -7,7 +7,7 @@ import { redactSecrets } from '../../ai/services/secretRedactor';
 import { classifyImageIntent } from '../../ai/services/imageIntent';
 import { ImageGenerationService } from '../../ai/services/imageGeneration.service';
 import { MemoryService } from '../../ai/services/memory.service';
-import { GitHubService } from '../../github/services/github.service';
+import { HybridRagService } from '../../ai/services/hybridRag.service';
 import { emitSharedConversationStream } from '../../realtime/socket.service';
 
 function writeSseEvent(res: Response, event: string, data: unknown) {
@@ -282,18 +282,15 @@ export class ConversationController {
         detail: `Running ${activeMode.toUpperCase()} mode via centralized AI gateway...`,
       });
 
-      const [systemPromptBase, relevantMemories, githubContext] = await Promise.all([
+      const [systemPromptBase, unifiedContext] = await Promise.all([
         Promise.resolve(AIService.buildSystemInstructions(activeMode, content)),
-        MemoryService.retrieveRelevantMemories(userId, content, 5).catch(() => []),
-        GitHubService.getChatContextForUser(userId, content).catch(() => ''),
+        HybridRagService.buildUnifiedContext({
+          userId,
+          conversationId: ctx.conversation.id,
+          query: content,
+        }).catch(() => ''),
       ]);
-      const memoryContext =
-        relevantMemories.length > 0
-          ? `\n\n[RELEVANT USER MEMORY CONTEXT — use only where directly helpful]\n${relevantMemories
-              .map((m) => `- (${m.category}) ${m.key}: ${m.value}`)
-              .join('\n')}`
-          : '';
-      const systemPrompt = `${systemPromptBase}${memoryContext}${githubContext}`;
+      const systemPrompt = `${systemPromptBase}${unifiedContext}`;
       const gatewayMessages: GatewayMessage[] = [
         { role: 'system', content: systemPrompt },
         ...ctx.priorHistory,
@@ -399,6 +396,12 @@ export class ConversationController {
         model: finalMeta.model,
         ...(generatedAttachments ? { attachments: generatedAttachments } : {}),
       });
+
+      void MemoryService.extractAndPersistFromTurn({
+        userId,
+        conversationId: ctx.conversation.id,
+        userMessage: content,
+      }).catch(() => {});
 
       emitSharedConversationStream(ctx.conversation.id, {
         type: 'done',

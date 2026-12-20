@@ -102,3 +102,33 @@ test('Chat feedback: classifies content type, persists via API, and exposes admi
   assert.equal(adminPage.includes('/api/admin/control/chat-feedback'), true);
   assert.equal(adminPage.includes('ChatFeedbackSection'), true);
 });
+
+test('Persistent AI Memory, Hybrid RAG, GitHub Intelligence, and safe schema guard', () => {
+  const memSvc = readRepo('backend/api/src/modules/ai/services/memory.service.ts');
+  const hybridRag = readRepo('backend/api/src/modules/ai/services/hybridRag.service.ts');
+  const memRoutes = readRepo('backend/api/src/modules/ai/routes/memory.routes.ts');
+  const convCtrl = readRepo('backend/api/src/modules/chat/controllers/conversation.controller.ts');
+  const webhookCtrl = readRepo('backend/api/src/modules/github/controllers/webhook.controller.ts');
+  const serverSrc = readRepo('backend/api/src/server.ts');
+
+  // Expanded memory layers + cross-conversation retrieval + secret protection
+  assert.equal(memSvc.includes("'Decisions'"), true);
+  assert.equal(memSvc.includes("'Tasks'"), true);
+  assert.equal(memSvc.includes("'Bugs'"), true);
+  assert.equal(memSvc.includes('retrieveRelevantConversationSnippets'), true);
+  assert.equal(memSvc.includes('extractAndPersistFromTurn'), true);
+  assert.equal(memSvc.includes('containsSensitiveSecret'), true);
+
+  // Hybrid RAG combines indexed CodeChunk, MemoryService, and GitHubService
+  assert.equal(hybridRag.includes('retrieveIndexedCodeChunks'), true);
+  assert.equal(hybridRag.includes('GitHubService.getChatContextForUser'), true);
+  assert.equal(hybridRag.includes('[SOURCE VERIFICATION POLICY]'), true);
+  assert.equal(convCtrl.includes('HybridRagService.buildUnifiedContext'), true);
+  assert.equal(convCtrl.includes('MemoryService.extractAndPersistFromTurn'), true);
+
+  // Continuous sync + Memory Dashboard intelligence endpoints + idempotent startup schema guard
+  assert.equal(webhookCtrl.includes('GitHubService.invalidateUserRepoCache'), true);
+  assert.equal(memRoutes.includes("router.get('/intelligence'"), true);
+  assert.equal(memRoutes.includes("router.post('/sync'"), true);
+  assert.equal(serverSrc.includes('ensureCriticalSchemaColumns'), true);
+});

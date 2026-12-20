@@ -1,0 +1,132 @@
+import prisma from '../../../config/prisma';
+import { GitHubService } from '../../github/services/github.service';
+import { MemoryService } from './memory.service';
+
+function extractCodeQueryTokens(query: string): string[] {
+  return Array.from(
+    new Set(
+      query
+        .toLowerCase()
+        .split(/[^a-z0-9_./-]+/)
+        .filter((t) => t.length >= 3 && !['the', 'and', 'for', 'with', 'that', 'this', 'from', 'what', 'how'].includes(t))
+    )
+  ).slice(0, 8);
+}
+
+export class HybridRagService {
+  /**
+   * Hybrid code-aware retrieval over the user's indexed repositories (`CodeChunk` + `RepositoryFile`),
+   * strictly isolated by `userId` and reranked by symbol, path, and keyword hits.
+   */
+  static async retrieveIndexedCodeChunks(userId: string, query: string, limit = 6): Promise<string> {
+    const tokens = extractCodeQueryTokens(query);
+    if (tokens.length === 0) return '';
+
+    const userRepos = await prisma.repository.findMany({
+      where: { userId },
+      select: { id: true, fullName: true, defaultBranch: true, lastAnalyzedAt: true },
+      take: 20,
+    });
+    if (userRepos.length === 0) return '';
+
+    const repoIds = userRepos.map((r) => r.id);
+    const repoMap = new Map(userRepos.map((r) => [r.id, r]));
+
+    const candidates = await prisma.codeChunk.findMany({
+      where: {
+        repositoryId: { in: repoIds },
+        OR: tokens.flatMap((tok) => [
+          { filePath: { contains: tok, mode: 'insensitive' as const } },
+          { symbolName: { contains: tok, mode: 'insensitive' as const } },
+          { content: { contains: tok, mode: 'insensitive' as const } },
+        ]),
+      },
+      take: 30,
+      select: {
+        repositoryId: true,
+        filePath: true,
+        symbolName: true,
+        language: true,
+        startLine: true,
+        endLine: true,
+        content: true,
+      },
+    });
+
+    if (candidates.length === 0) return '';
+
+    const ranked = candidates
+      .map((chunk) => {
+        const lowerPath = chunk.filePath.toLowerCase();
+        const lowerSym = (chunk.symbolName || '').toLowerCase();
+        const lowerContent = chunk.content.toLowerCase();
+        let score = 0;
+        for (const tok of tokens) {
+          if (lowerPath.includes(tok)) score += 5;
+          if (lowerSym.includes(tok)) score += 4;
+          if (lowerContent.includes(tok)) score += 2;
+        }
+        return { chunk, score };
+      })
+      .sort((a, b) => b.score - a.score)
+      .slice(0, limit);
+
+    const blocks = ranked.map(({ chunk }) => {
+      const repo = repoMap.get(chunk.repositoryId);
+      const loc =
+        chunk.startLine && chunk.endLine
+          ? `${chunk.filePath}:${chunk.startLine}-${chunk.endLine}`
+          : chunk.filePath;
+      const sym = chunk.symbolName ? ` [symbol: ${chunk.symbolName}]` : '';
+      return `--- ${repo?.fullName || 'repo'} :: ${loc}${sym} (${chunk.language || 'text'}) ---\n${chunk.content.slice(0, 1200)}`;
+    });
+
+    return `\n\n[INDEXED REPOSITORY CODE INTELLIGENCE — VERIFIED SOURCE CHUNKS]\n${blocks.join('\n\n')}`;
+  }
+
+  /**
+   * Builds unified, source-verified context combining:
+   * 1. Persistent Memory Layers (Projects, Decisions, Tasks, Bugs, Preferences, Goals, Skills, Facts)
+   * 2. Cross-Conversation Continuity (previous relevant conversations)
+   * 3. Indexed Code Intelligence (CodeChunk hybrid retrieval)
+   * 4. Live GitHub Context (connected repositories, trees, commits, README)
+   */
+  static async buildUnifiedContext(params: {
+    userId: string;
+    conversationId: string;
+    query: string;
+  }): Promise<string> {
+    const [memories, priorSnippets, indexedCode, githubContext] = await Promise.all([
+      MemoryService.retrieveRelevantMemories(params.userId, params.query, 6).catch(() => []),
+      MemoryService.retrieveRelevantConversationSnippets(
+        params.userId,
+        params.query,
+        params.conversationId,
+        4
+      ).catch(() => []),
+      this.retrieveIndexedCodeChunks(params.userId, params.query, 5).catch(() => ''),
+      GitHubService.getChatContextForUser(params.userId, params.query).catch(() => ''),
+    ]);
+
+    const memorySection =
+      memories.length > 0
+        ? `\n\n[PERSISTENT AI MEMORY — VERIFIED USER & PROJECT KNOWLEDGE]\n${memories
+            .map((m) => `- [${m.category}] ${m.key}: ${m.value}`)
+            .join('\n')}`
+        : '';
+
+    const continuitySection =
+      priorSnippets.length > 0
+        ? `\n\n[PREVIOUS CONVERSATION CONTINUITY]\n${priorSnippets
+            .map((s) => `- (${s.conversationTitle} · ${s.role}): ${s.snippet}`)
+            .join('\n')}`
+        : '';
+
+    const verificationPolicy =
+      memorySection || continuitySection || indexedCode || githubContext
+        ? `\n\n[SOURCE VERIFICATION POLICY]\nCite exact file paths, symbol names, and line ranges when referencing code. Distinguish verified repository/memory facts from assumptions. Never invent files, functions, or commits that are not present in the verified context.`
+        : '';
+
+    return `${memorySection}${continuitySection}${indexedCode}${githubContext}${verificationPolicy}`;
+  }
+}
