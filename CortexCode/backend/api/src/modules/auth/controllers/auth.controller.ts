@@ -44,6 +44,50 @@ export class AuthController {
     return 'An unexpected error occurred. Please try again.';
   }
 
+  private static async dispatchInteractiveOtpEmail(
+    jobId: string,
+    contextLabel: string,
+    timeoutMs = 6000
+  ): Promise<
+    | { ok: true; emailDelivery: 'provider_accepted' | 'queued' }
+    | { ok: false; provider?: string; error?: string }
+  > {
+    const emailPromise = EmailOutboxService.processJobNow(jobId, { interactiveFast: true });
+    void emailPromise.catch((err: any) => {
+      console.error(`[${contextLabel}] Background OTP email dispatch error (job=${jobId}):`, err?.message || err);
+    });
+
+    const race = await Promise.race([
+      emailPromise.then((res) => ({ settled: true as const, res })),
+      new Promise<{ settled: false }>((resolve) => setTimeout(() => resolve({ settled: false }), timeoutMs)),
+    ]);
+
+    if (!race.settled) {
+      return { ok: true, emailDelivery: 'queued' };
+    }
+
+    if (race.res === null) {
+      // Background outbox worker already claimed this job; inspect its status instead of falsely returning 503.
+      const current = await prisma.emailOutboxJob
+        .findUnique({
+          where: { id: jobId },
+          select: { status: true, provider: true, lastError: true },
+        })
+        .catch(() => null);
+      if (current && (current.status === 'failed' || current.status === 'dead_letter')) {
+        return { ok: false, provider: current.provider || undefined, error: current.lastError || 'Email delivery failed' };
+      }
+      const accepted = current?.status === 'provider_accepted' || current?.status === 'delivered';
+      return { ok: true, emailDelivery: accepted ? 'provider_accepted' : 'queued' };
+    }
+
+    if (race.res.success) {
+      return { ok: true, emailDelivery: 'provider_accepted' };
+    }
+
+    return { ok: false, provider: race.res.provider, error: race.res.error };
+  }
+
   static async register(req: Request, res: Response) {
     try {
       const data = registerSchema.parse(req.body);
@@ -124,9 +168,15 @@ export class AuthController {
           tags: [{ name: 'category', value: 'admin_login_otp' }],
           maxAttempts: 2,
         });
-        const emailRes = await EmailOutboxService.processJobNow(job.id, { interactiveFast: true });
+        const emailDispatch = await AuthController.dispatchInteractiveOtpEmail(job.id, 'AuthController.login');
 
-        if (!emailRes?.success) {
+        if (!emailDispatch.ok) {
+          await prisma.authChallenge
+            .updateMany({
+              where: { id: challenge.challengeId, consumedAt: null, invalidatedAt: null },
+              data: { invalidatedAt: new Date() },
+            })
+            .catch(() => {});
           return res.status(503).json({
             success: false,
             error: {
@@ -144,6 +194,7 @@ export class AuthController {
             expiresAt: challenge.expiresAt.toISOString(),
             expiresInSeconds: challenge.expiresInSeconds,
             emailMasked: challenge.emailMasked,
+            emailDelivery: emailDispatch.emailDelivery,
           },
         });
       }
@@ -288,9 +339,15 @@ export class AuthController {
         tags: [{ name: 'category', value: 'admin_login_otp' }],
         maxAttempts: 2,
       });
-      const emailRes = await EmailOutboxService.processJobNow(job.id, { interactiveFast: true });
+      const emailDispatch = await AuthController.dispatchInteractiveOtpEmail(job.id, 'AuthController.resendAdminLoginOtp');
 
-      if (!emailRes?.success) {
+      if (!emailDispatch.ok) {
+        await prisma.authChallenge
+          .updateMany({
+            where: { id: challenge.challengeId, consumedAt: null, invalidatedAt: null },
+            data: { invalidatedAt: new Date() },
+          })
+          .catch(() => {});
         return res.status(503).json({
           success: false,
           error: { message: 'Unable to send verification email right now. Please try again shortly.' },
@@ -305,6 +362,7 @@ export class AuthController {
           expiresAt: challenge.expiresAt.toISOString(),
           expiresInSeconds: challenge.expiresInSeconds,
           emailMasked: challenge.emailMasked,
+          emailDelivery: emailDispatch.emailDelivery,
         },
       });
     } catch (error: any) {
@@ -372,13 +430,13 @@ export class AuthController {
           tags: [{ name: 'category', value: 'oauth_2fa_otp' }],
           maxAttempts: 2,
         });
-        const emailRes = await EmailOutboxService.processJobNow(job.id, { interactiveFast: true });
+        const emailDispatch = await AuthController.dispatchInteractiveOtpEmail(job.id, 'AuthController.firebaseLogin');
 
-        if (!emailRes?.success) {
+        if (!emailDispatch.ok) {
           console.error('[AuthController.firebaseLogin] OAuth 2FA OTP email delivery failed:', {
             userId: oauthUser.id,
-            provider: emailRes?.provider,
-            error: emailRes?.error,
+            provider: emailDispatch.provider,
+            error: emailDispatch.error,
           });
           await prisma.authChallenge
             .updateMany({
@@ -539,13 +597,13 @@ export class AuthController {
         tags: [{ name: 'category', value: 'oauth_2fa_otp' }],
         maxAttempts: 2,
       });
-      const emailRes = await EmailOutboxService.processJobNow(job.id, { interactiveFast: true });
+      const emailDispatch = await AuthController.dispatchInteractiveOtpEmail(job.id, 'AuthController.resendOAuthOtp');
 
-      if (!emailRes?.success) {
+      if (!emailDispatch.ok) {
         console.error('[AuthController.resendOAuthOtp] OAuth 2FA OTP resend failed:', {
           userId: oauthUser.id,
-          provider: emailRes?.provider,
-          error: emailRes?.error,
+          provider: emailDispatch.provider,
+          error: emailDispatch.error,
         });
         await prisma.authChallenge
           .updateMany({

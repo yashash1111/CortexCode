@@ -44,6 +44,11 @@ function LoginContent() {
     reasonParam === 'new_admin_login';
 
   useEffect(() => {
+    // Pre-warm the Render API instance while the user enters credentials to avoid cold-start sign-in timeouts
+    fetch('/api/backend-health', { cache: 'no-store' }).catch(() => {});
+  }, []);
+
+  useEffect(() => {
     if (!authLoading && user) {
       router.replace(redirectTarget);
     }
@@ -109,7 +114,9 @@ function LoginContent() {
         msg = apiErr.message;
       }
       msg = String(msg).replace(/^\{|\}$|^\[|\]$/g, '').trim();
-      if (/Can't reach database server|prisma\.|ECONNREFUSED|connect\s+ETIMEDOUT/i.test(msg)) {
+      if (/timeout of \d+ms exceeded|ECONNABORTED/i.test(msg)) {
+        msg = 'The authentication server took too long to respond (waking up or network delay). Please click Sign In again.';
+      } else if (/Can't reach database server|prisma\.|ECONNREFUSED|connect\s+ETIMEDOUT/i.test(msg)) {
         msg = 'Authentication database is currently unavailable. Please try Quick Demo or verify your database connection.';
       }
       setError(msg);

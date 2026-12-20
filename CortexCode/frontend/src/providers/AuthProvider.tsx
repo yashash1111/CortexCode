@@ -317,7 +317,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const login = useCallback(async (email: string, password: string): Promise<AdminOtpChallenge | void> => {
     setAuthStatus('initializing');
     try {
-      const response = await apiClient.post('/api/auth/login', { email, password }, { timeout: 45000 });
+      const response = await apiClient.post('/api/auth/login', { email, password }, { timeout: 60000 });
       if (response.data?.success && response.data?.data?.requiresOtp) {
         setAuthStatus('unauthenticated');
         return {
@@ -341,7 +341,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const response = await apiClient.post('/api/auth/admin-login/verify-otp', {
         challengeToken,
         otp,
-      }, { timeout: 45000 });
+      }, { timeout: 60000 });
       applyAuthResponse(response, undefined, 'Admin 2FA verification failed.');
     } catch (err) {
       setAuthStatus('unauthenticated');
@@ -355,7 +355,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const response = await apiClient.post('/api/auth/oauth/verify-otp', {
         challengeToken,
         otp,
-      }, { timeout: 45000 });
+      }, { timeout: 60000 });
       applyAuthResponse(response, undefined, '2FA verification failed.');
     } catch (err) {
       setAuthStatus('unauthenticated');
@@ -369,7 +369,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const response = await apiClient.post('/api/auth/firebase', {
         idToken,
         ...(githubAccessToken ? { githubAccessToken } : {}),
-      }, { timeout: 45000 });
+      }, { timeout: 60000 });
       if (response.data?.success && response.data?.data?.requiresOtp) {
         setAuthStatus('unauthenticated');
         return {
