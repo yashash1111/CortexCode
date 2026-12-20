@@ -380,7 +380,7 @@ export default function Composer({
           rows={1}
           aria-label="Message CortexCode"
           placeholder="Ask CortexCode..."
-          className="w-full px-4 pt-3.5 pb-2 bg-transparent border-0 text-sm font-normal text-[var(--text-primary)] placeholder-[var(--input-placeholder)] focus:outline-none resize-none overflow-y-auto max-h-48 font-sans"
+          className="w-full px-4 pt-3.5 pb-2 bg-transparent border-0 text-sm font-normal text-[var(--text-primary)] placeholder-[var(--input-placeholder)] outline-none focus:outline-none focus-visible:outline-none focus:ring-0 focus-visible:ring-0 resize-none overflow-y-auto max-h-48 font-sans"
         />
 
         {/* Bottom Bar: Left actions + Right model & send */}
