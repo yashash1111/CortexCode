@@ -58,7 +58,7 @@ interface AuthContextType {
   login: (email: string, password: string) => Promise<AdminOtpChallenge | void>;
   verifyAdminLoginOtp: (challengeToken: string, otp: string) => Promise<void>;
   verifyOAuthOtp: (challengeToken: string, otp: string) => Promise<void>;
-  loginWithFirebase: (idToken: string, githubAccessToken?: string) => Promise<AdminOtpChallenge | void>;
+  loginWithFirebase: (idToken: string, githubAccessToken?: string, googleAccessToken?: string) => Promise<AdminOtpChallenge | void>;
   loginDemo: () => Promise<void>;
   register: (name: string, email: string, password: string) => Promise<void>;
   completeInterviewerLogin: (token: string) => Promise<void>;
@@ -363,12 +363,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [applyAuthResponse]);
 
-  const loginWithFirebase = useCallback(async (idToken: string, githubAccessToken?: string): Promise<AdminOtpChallenge | void> => {
+  const loginWithFirebase = useCallback(async (idToken: string, githubAccessToken?: string, googleAccessToken?: string): Promise<AdminOtpChallenge | void> => {
     setAuthStatus('initializing');
     try {
       const response = await apiClient.post('/api/auth/firebase', {
         idToken,
         ...(githubAccessToken ? { githubAccessToken } : {}),
+        ...(googleAccessToken ? { googleAccessToken } : {}),
       }, { timeout: 60000 });
       if (response.data?.success && response.data?.data?.requiresOtp) {
         setAuthStatus('unauthenticated');

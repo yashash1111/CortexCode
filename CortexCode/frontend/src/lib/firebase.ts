@@ -20,6 +20,7 @@ export interface FirebaseOAuthResult {
   };
   token: string;
   githubAccessToken?: string;
+  googleAccessToken?: string;
 }
 
 let cachedAuthPromise: Promise<import("firebase/auth").Auth> | null = null;
@@ -154,12 +155,20 @@ async function formatOAuthResult(
   }
 
   let githubAccessToken: string | undefined;
+  let googleAccessToken: string | undefined;
   if (isGitHub) {
     try {
       const { GithubAuthProvider } = await import("firebase/auth");
       githubAccessToken = GithubAuthProvider.credentialFromResult(result)?.accessToken || undefined;
     } catch {
       githubAccessToken = undefined;
+    }
+  } else {
+    try {
+      const { GoogleAuthProvider } = await import("firebase/auth");
+      googleAccessToken = GoogleAuthProvider.credentialFromResult(result)?.accessToken || undefined;
+    } catch {
+      googleAccessToken = undefined;
     }
   }
 
@@ -171,6 +180,7 @@ async function formatOAuthResult(
     },
     token: idToken,
     ...(githubAccessToken ? { githubAccessToken } : {}),
+    ...(googleAccessToken ? { googleAccessToken } : {}),
   };
 }
 

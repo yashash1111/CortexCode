@@ -63,7 +63,7 @@ function LoginContent() {
         setLoading(true);
         setError('');
         try {
-          const challenge = await loginWithFirebase(res.token, res.githubAccessToken);
+          const challenge = await loginWithFirebase(res.token, res.githubAccessToken, res.googleAccessToken);
           if (challenge?.requiresOtp) {
             setOtpMode('oauth');
             setAdminChallenge(challenge);
@@ -134,7 +134,7 @@ function LoginContent() {
       if (!oauthRes.token || !oauthRes.user?.email) {
         throw new Error('Google Sign-In popup did not return a valid verified session.');
       }
-      await loginWithFirebase(oauthRes.token);
+      await loginWithFirebase(oauthRes.token, undefined, oauthRes.googleAccessToken);
       router.replace(redirectTarget);
     } catch (err: unknown) {
       const apiErr = err as { response?: { data?: { error?: { message?: string } } }; message?: string };

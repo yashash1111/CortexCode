@@ -35,7 +35,7 @@ test('OAuth: backend blocks Main Super Admin, secondary admins, and unverified/m
   const fbAdminSrc = readApi('src/modules/notifications/services/firebaseAdmin.service.ts');
   const idx = authServiceSrc.indexOf('static async firebaseLogin');
   assert.ok(idx !== -1);
-  const block = authServiceSrc.slice(idx, idx + 2200);
+  const block = authServiceSrc.slice(idx, idx + 3500);
 
   assert.equal(block.includes('FirebaseAdminService.verifyIdToken'), true);
   assert.equal(block.includes('decoded.email_verified === true'), true);

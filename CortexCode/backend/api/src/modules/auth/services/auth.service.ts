@@ -304,7 +304,32 @@ export class AuthService {
     }
   }
 
-  static async firebaseLogin(idToken: string, githubAccessToken?: string) {
+  private static async resolveVerifiedGoogleEmail(
+    googleAccessToken: string,
+    expectedGoogleSub?: string
+  ): Promise<{ email: string; verified: boolean } | null> {
+    try {
+      const resp = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+        headers: { Authorization: `Bearer ${googleAccessToken.trim()}` },
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!resp.ok) return null;
+      const data = (await resp.json()) as { sub?: string; email?: string; email_verified?: boolean };
+      if (!data?.email || typeof data.email !== 'string') return null;
+      // Strictly bind the Google OAuth access token to the same Google identity inside the verified Firebase ID token
+      if (expectedGoogleSub && String(data.sub || '') !== String(expectedGoogleSub)) {
+        return null;
+      }
+      return {
+        email: data.email.trim().toLowerCase(),
+        verified: data.email_verified === true,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  static async firebaseLogin(idToken: string, githubAccessToken?: string, googleAccessToken?: string) {
     if (!idToken || typeof idToken !== 'string' || !idToken.trim()) {
       throw new Error('Firebase ID token is required.');
     }
@@ -332,6 +357,23 @@ export class AuthService {
       if (ghResolved) {
         if (!rawEmail) rawEmail = ghResolved.email;
         if (ghResolved.email === rawEmail) emailVerified = ghResolved.verified;
+      }
+    }
+
+    if ((!rawEmail || !emailVerified) && signInProvider === 'google.com' && googleAccessToken?.trim()) {
+      const expectedGoogleSub = decoded.firebase?.identities?.['google.com']?.[0];
+      const googleResolved = await AuthService.resolveVerifiedGoogleEmail(googleAccessToken, expectedGoogleSub);
+      if (googleResolved) {
+        if (!rawEmail) rawEmail = googleResolved.email;
+        if (googleResolved.email === rawEmail) emailVerified = googleResolved.verified;
+      }
+    }
+
+    // Fallback to verified identity email claim when Google returns email inside firebase.identities
+    if (!rawEmail && signInProvider === 'google.com') {
+      const identityEmail = decoded.firebase?.identities?.email?.[0];
+      if (typeof identityEmail === 'string' && identityEmail.includes('@')) {
+        rawEmail = identityEmail.trim().toLowerCase();
       }
     }
 

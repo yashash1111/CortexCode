@@ -402,7 +402,9 @@ export class AuthController {
       const idToken = typeof req.body?.idToken === 'string' ? req.body.idToken : '';
       const githubAccessToken =
         typeof req.body?.githubAccessToken === 'string' ? req.body.githubAccessToken : undefined;
-      const result = await AuthService.firebaseLogin(idToken, githubAccessToken);
+      const googleAccessToken =
+        typeof req.body?.googleAccessToken === 'string' ? req.body.googleAccessToken : undefined;
+      const result = await AuthService.firebaseLogin(idToken, githubAccessToken, googleAccessToken);
 
       if (result.requiresOtp) {
         const oauthUser = result.user;
