@@ -220,3 +220,12 @@ test('Staging email dispatcher blocks non-allowlisted production recipients', ()
     else process.env.STAGING_EMAIL_ALLOWLIST = prevAllow;
   }
 });
+
+test.after(async () => {
+  try {
+    const { closeRedisConnection } = require('../dist/config/redis');
+    await closeRedisConnection();
+  } catch {
+    // ignore if redis module was not loaded
+  }
+});
