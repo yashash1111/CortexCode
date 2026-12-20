@@ -52,6 +52,7 @@ export async function POST(req: NextRequest) {
         const upstreamRes = await fetch(`${getExpressBackendUrl()}${targetPath}`, {
           method: 'POST',
           headers: upstreamHeaders,
+          signal: req.signal,
           body: JSON.stringify({
             message: message.trim(),
             history,
@@ -71,6 +72,7 @@ export async function POST(req: NextRequest) {
               'Content-Type': 'text/event-stream; charset=utf-8',
               'Cache-Control': 'no-cache, no-transform',
               Connection: 'keep-alive',
+              'X-Accel-Buffering': 'no',
             },
           });
         }
@@ -99,6 +101,7 @@ export async function POST(req: NextRequest) {
           'Content-Type': 'text/event-stream; charset=utf-8',
           'Cache-Control': 'no-cache, no-transform',
           Connection: 'keep-alive',
+          'X-Accel-Buffering': 'no',
         },
       });
     }

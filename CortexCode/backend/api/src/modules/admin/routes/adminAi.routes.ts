@@ -15,6 +15,7 @@ import {
   getProviderCredentials,
 } from '../../ai/services/aiConfig';
 import { ProviderHealthManager } from '../../ai/services/providerHealth';
+import { getStreamMetricsSnapshot } from '../../ai/services/streamMetrics';
 import { cloudflareAdapter } from '../../ai/services/providers/cloudflareAdapter';
 import { geminiAdapter } from '../../ai/services/providers/geminiAdapter';
 import { groqAdapter } from '../../ai/services/providers/groqAdapter';
@@ -56,6 +57,7 @@ router.get('/', requireAdminPermission('monitoring.read'), async (_req: Request,
       success: true,
       data: {
         gatewayConfig: getAIConfig(),
+        streamMetrics: getStreamMetricsSnapshot(),
         providers,
         recentEvents,
         usage: {

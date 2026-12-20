@@ -12,6 +12,12 @@ import {
 import { getApiUrl } from '@/lib/apiConfig';
 import { getAPIErrorMessage } from '@/lib/aiResponseEngine';
 import { useTextToSpeech } from '@/hooks/useTextToSpeech';
+import {
+  StreamLifecycleError,
+  consumeSseStream,
+  createStreamRequestId,
+  fetchWithConnectTimeout,
+} from './streamClient';
 import AttachmentViewer from './AttachmentViewer';
 import FileAttachments from './FileAttachments';
 import {
@@ -35,6 +41,8 @@ interface Message {
   thinkingDuration?: number;
   isThinking?: boolean;
   showThinking?: boolean;
+  isIncomplete?: boolean;
+  errorMessage?: string;
 }
 
 interface Conversation {
@@ -170,6 +178,33 @@ export default function DemoChat({ onClose }: DemoChatProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const activeRequestIdRef = useRef<string | null>(null);
+  const activeConvIdRef = useRef<string | null>(null);
+  const isSendingRef = useRef(false);
+  const conversationsRef = useRef<Conversation[]>([]);
+  const messagesRef = useRef<Message[]>([]);
+
+  useEffect(() => {
+    activeConvIdRef.current = activeConvId;
+  }, [activeConvId]);
+
+  useEffect(() => {
+    conversationsRef.current = conversations;
+  }, [conversations]);
+
+  useEffect(() => {
+    messagesRef.current = messages;
+  }, [messages]);
+
+  // Abort any in-flight generation cleanly on unmount
+  useEffect(() => {
+    return () => {
+      activeRequestIdRef.current = null;
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
+      isSendingRef.current = false;
+    };
+  }, []);
 
   const handleMouseUp = () => {
     const selection = window.getSelection();
@@ -267,6 +302,14 @@ export default function DemoChat({ onClose }: DemoChatProps) {
 
   // Create New Chat
   const startNewChat = () => {
+    if (abortControllerRef.current) {
+      activeRequestIdRef.current = null;
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    isSendingRef.current = false;
+    setLoading(false);
+    setError('');
     const newId = createId('conv');
     const newConv: Conversation = {
       id: newId,
@@ -276,23 +319,27 @@ export default function DemoChat({ onClose }: DemoChatProps) {
     };
     const updated = [newConv, ...conversations];
     saveConversations(updated);
+    activeConvIdRef.current = newId;
     setActiveConvId(newId);
     setMessages([]);
     setInput('');
-    if (abortControllerRef.current) {
-      abortControllerRef.current.abort();
-    }
   };
 
   // Switch Conversation
   const switchChat = (convId: string) => {
     const target = conversations.find(c => c.id === convId);
     if (target) {
+      if (abortControllerRef.current) {
+        activeRequestIdRef.current = null;
+        abortControllerRef.current.abort();
+        abortControllerRef.current = null;
+      }
+      isSendingRef.current = false;
+      setLoading(false);
+      setError('');
+      activeConvIdRef.current = convId;
       setActiveConvId(convId);
       setMessages(target.messages);
-      if (abortControllerRef.current) {
-        abortControllerRef.current.abort();
-      }
     }
   };
 
@@ -320,27 +367,54 @@ export default function DemoChat({ onClose }: DemoChatProps) {
 
   // Stop Generation
   const stopGeneration = () => {
+    activeRequestIdRef.current = null;
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
-      setLoading(false);
+      abortControllerRef.current = null;
     }
+    isSendingRef.current = false;
+    setLoading(false);
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.isStreaming || m.isThinking
+          ? {
+              ...m,
+              isStreaming: false,
+              isThinking: false,
+              isIncomplete: true,
+              errorMessage: m.content ? 'Generation stopped by user.' : 'Generation stopped.',
+            }
+          : m
+      )
+    );
   };
 
-  // Send Message with Word-by-Word Streaming
-  const sendMessage = async (promptToSend?: string, modeOverride?: AIMode) => {
-    const rawPrompt = promptToSend !== undefined ? promptToSend : input;
+  // Send Message with resilient SSE Streaming Lifecycle
+  const sendMessage = async (
+    promptToSend?: string,
+    modeOverride?: AIMode,
+    retryContext?: { baseMessages: Message[]; userMessage: Message }
+  ) => {
+    const rawPrompt = retryContext
+      ? retryContext.userMessage.content
+      : promptToSend !== undefined
+        ? promptToSend
+        : input;
     const trimmed = rawPrompt.trim();
-    if ((!trimmed && attachedFiles.length === 0) || loading) return;
+    const effectiveAttachments = retryContext ? retryContext.userMessage.attachments || [] : attachedFiles;
+    if ((!trimmed && effectiveAttachments.length === 0) || loading || isSendingRef.current) return;
 
+    isSendingRef.current = true;
     setError('');
-    const modeToUse = modeOverride || activeMode;
+    const modeToUse = modeOverride || (retryContext?.userMessage.mode as AIMode) || activeMode;
 
     let fullPrompt = trimmed;
-    if (replyingTo) {
-      fullPrompt = `[Replying to ${replyingTo.author}: "${replyingTo.content.slice(0, 300)}"]\n\n${trimmed}`;
+    const activeReply = retryContext ? retryContext.userMessage.replyTo : replyingTo;
+    if (activeReply) {
+      fullPrompt = `[Replying to ${activeReply.author}: "${activeReply.content.slice(0, 300)}"]\n\n${trimmed}`;
     }
-    if (attachedFiles.length > 0) {
-      const fileContext = attachedFiles.map(f => {
+    if (effectiveAttachments.length > 0) {
+      const fileContext = effectiveAttachments.map(f => {
         if (f.isFolder && f.folderContents) {
           const filesTree = f.folderContents.map(fc => `--- ${fc.path || fc.name} ---\n${fc.extractedText || ''}`).join('\n\n');
           return `--- Directory / Folder: ${f.folderName || f.name} (${f.folderContents.length} files) ---\n${filesTree}`;
@@ -351,20 +425,23 @@ export default function DemoChat({ onClose }: DemoChatProps) {
     }
 
     const timestamp = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    const userMsgId = createId('msg');
-    const assistantMsgId = `msg-${getNowMs() + 1}`;
+    const userMsgId = retryContext ? retryContext.userMessage.id : createId('msg');
+    const assistantMsgId = createStreamRequestId('msg-ai');
+    const requestId = createStreamRequestId('demo');
 
-    const currentReplyTo = replyingTo;
-
-    const userMessage: Message = {
-      id: userMsgId,
-      role: 'user',
-      content: trimmed,
-      timestamp,
-      mode: modeToUse,
-      attachments: attachedFiles.length > 0 ? [...attachedFiles] : undefined,
-      replyTo: currentReplyTo ? { id: currentReplyTo.id, role: currentReplyTo.role, content: currentReplyTo.content, author: currentReplyTo.author } : undefined
-    };
+    const userMessage: Message = retryContext
+      ? retryContext.userMessage
+      : {
+          id: userMsgId,
+          role: 'user',
+          content: trimmed,
+          timestamp,
+          mode: modeToUse,
+          attachments: effectiveAttachments.length > 0 ? [...effectiveAttachments] : undefined,
+          replyTo: replyingTo
+            ? { id: replyingTo.id, role: replyingTo.role, content: replyingTo.content, author: replyingTo.author }
+            : undefined,
+        };
 
     const assistantPlaceholder: Message = {
       id: assistantMsgId,
@@ -375,221 +452,254 @@ export default function DemoChat({ onClose }: DemoChatProps) {
       isStreaming: true,
       isThinking: true,
       thinkingDuration: 0.1,
-      showThinking: true
+      showThinking: true,
     };
 
-    const newMessages = [...messages, userMessage, assistantPlaceholder];
+    const baseMessages = retryContext ? retryContext.baseMessages : messagesRef.current;
+    const newMessages = [...baseMessages, userMessage, assistantPlaceholder];
     setMessages(newMessages);
-    setInput('');
-    setReplyingTo(null);
-    setAttachedFiles([]);
+    if (!retryContext) {
+      setInput('');
+      setReplyingTo(null);
+      setAttachedFiles([]);
+    }
     setLoading(true);
 
-    let currentConvId = activeConvId;
-    let updatedConvs = [...conversations];
+    let currentConvId = activeConvIdRef.current;
+    let updatedConvs = [...conversationsRef.current];
     let activeConv = updatedConvs.find(c => c.id === currentConvId);
 
     if (!activeConv || !currentConvId) {
       currentConvId = createId('conv');
+      activeConvIdRef.current = currentConvId;
       setActiveConvId(currentConvId);
       activeConv = {
         id: currentConvId,
         title: generateTitle(trimmed),
         updatedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-        messages: []
+        messages: [],
       };
       updatedConvs = [activeConv, ...updatedConvs];
     } else if (activeConv.title === 'New Chat' || activeConv.messages.length === 0) {
       activeConv.title = generateTitle(trimmed);
     }
 
-    // Send history (role + content)
-    const history = messages.map(m => ({ role: m.role, content: m.content }));
+    const history = baseMessages
+      .filter((m) => !m.isThinking && m.content)
+      .slice(-12)
+      .map((m) => ({ role: m.role, content: m.content }));
 
-    abortControllerRef.current = new AbortController();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    activeRequestIdRef.current = requestId;
+    const targetConvId = currentConvId;
+    const isCurrentRequest = () =>
+      activeRequestIdRef.current === requestId && activeConvIdRef.current === targetConvId;
+
+    let accumulatedContent = '';
+    const startTime = getNowMs();
+
+    const persistConvMessages = (msgs: Message[]) => {
+      const nextConvs = conversationsRef.current.length > 0 ? [...conversationsRef.current] : updatedConvs;
+      const exists = nextConvs.some((c) => c.id === targetConvId);
+      const patched = exists
+        ? nextConvs.map((c) =>
+            c.id === targetConvId
+              ? { ...c, messages: msgs, updatedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }
+              : c
+          )
+        : [{ ...activeConv!, messages: msgs }, ...nextConvs];
+      saveConversations(patched);
+    };
 
     try {
-      let aiResponseStream: Response | null = null;
+      let response: Response | null = null;
+      let streamCompleted = false;
 
-      // ── 1. Fetch live stream from CortexCode Backend ──
+      // ── 1. Primary live SSE stream from Express backend ──
       try {
-        aiResponseStream = await fetch(`${getApiUrl()}/api/demo/chat/stream`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            message: fullPrompt,
-            history,
-            mode: modeToUse
-          }),
-          signal: abortControllerRef.current.signal
-        });
-      } catch {
-        aiResponseStream = null;
-      }
-
-      // ── 2. Fallback to /api/chat if stream endpoint unavailable ──
-      if (!aiResponseStream || !aiResponseStream.ok) {
-        try {
-          aiResponseStream = await fetch(`${getApiUrl()}/api/chat`, {
+        const res = await fetchWithConnectTimeout(
+          `${getApiUrl()}/api/demo/chat/stream`,
+          {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            credentials: 'include',
             body: JSON.stringify({
               message: fullPrompt,
               history,
-              mode: modeToUse
+              mode: modeToUse,
+              requestId,
             }),
-            signal: abortControllerRef.current.signal
-          });
-        } catch {
-          aiResponseStream = null;
+          },
+          controller.signal,
+          18_000
+        );
+        if (res.ok && res.body) {
+          response = res;
         }
+      } catch (err) {
+        if (err instanceof StreamLifecycleError && err.code === 'ABORTED') throw err;
+        response = null;
       }
 
-      let accumulatedContent = '';
+      if (response) {
+        const result = await consumeSseStream({
+          response,
+          signal: controller.signal,
+          idleTimeoutMs: 28_000,
+          overallTimeoutMs: 95_000,
+          requireTerminalEvent: true,
+          onToken: (_token, nextContent) => {
+            accumulatedContent = nextContent;
+            if (!isCurrentRequest()) return;
+            const duration = Math.max(0.4, Number(((getNowMs() - startTime) / 1000).toFixed(1)));
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantMsgId
+                  ? {
+                      ...m,
+                      content: nextContent,
+                      isThinking: false,
+                      isStreaming: true,
+                      thinkingDuration: m.thinkingDuration || duration,
+                    }
+                  : m
+              )
+            );
+          },
+        });
+        accumulatedContent = result.content;
+        streamCompleted = result.completed;
+      }
 
-      const startTime = getNowMs();
-
-      // ── 3. Fallback to local Next.js /api/chat route if backend is offline ──
-      if (!aiResponseStream || !aiResponseStream.ok) {
-        try {
-          const localRes = await fetch('/api/chat', {
+      // ── 2. Fallback to Next.js /api/demo/chat/stream ONLY if NO tokens were received yet ──
+      if (!streamCompleted && !accumulatedContent && !controller.signal.aborted) {
+        const fallbackRes = await fetchWithConnectTimeout(
+          '/api/demo/chat/stream',
+          {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               message: fullPrompt,
               history,
-              mode: modeToUse
+              mode: modeToUse,
+              requestId: `${requestId}-fb`,
             }),
-            signal: abortControllerRef.current.signal
-          });
-          if (localRes.ok) {
-            const localJson = await localRes.json().catch(() => ({}));
-            if (localJson?.success && localJson?.data?.content) {
-              const fallbackText = String(localJson.data.content);
-              accumulatedContent = fallbackText;
+          },
+          controller.signal,
+          18_000
+        );
+        if (fallbackRes.ok && fallbackRes.body) {
+          const fbResult = await consumeSseStream({
+            response: fallbackRes,
+            signal: controller.signal,
+            idleTimeoutMs: 28_000,
+            overallTimeoutMs: 95_000,
+            requireTerminalEvent: true,
+            onToken: (_token, nextContent) => {
+              accumulatedContent = nextContent;
+              if (!isCurrentRequest()) return;
               const duration = Math.max(0.4, Number(((getNowMs() - startTime) / 1000).toFixed(1)));
-              setMessages(prev =>
-                prev.map(m =>
+              setMessages((prev) =>
+                prev.map((m) =>
                   m.id === assistantMsgId
-                    ? { ...m, content: fallbackText, isThinking: false, thinkingDuration: duration }
+                    ? {
+                        ...m,
+                        content: nextContent,
+                        isThinking: false,
+                        isStreaming: true,
+                        thinkingDuration: m.thinkingDuration || duration,
+                      }
                     : m
                 )
               );
-            }
-          }
-        } catch {
-          // ignore local fallback error
+            },
+          });
+          accumulatedContent = fbResult.content;
+          streamCompleted = fbResult.completed;
         }
       }
 
-      if (!accumulatedContent && aiResponseStream && aiResponseStream.ok && aiResponseStream.body) {
-        const reader = aiResponseStream.body.getReader();
-        const decoder = new TextDecoder('utf-8');
-        let sseBuffer = '';
+      if (!isCurrentRequest()) return;
 
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) break;
-
-          sseBuffer += decoder.decode(value, { stream: true });
-          const lines = sseBuffer.split('\n');
-          sseBuffer = lines.pop() || '';
-
-          for (const line of lines) {
-            const trimmed = line.trim();
-            if (trimmed.startsWith('data: ')) {
-              const dataStr = trimmed.slice(6).trim();
-              if (!dataStr || dataStr === '[DONE]') continue;
-              try {
-                const parsed = JSON.parse(dataStr);
-                const token =
-                  parsed?.candidates?.[0]?.content?.parts?.[0]?.text ||
-                  parsed?.choices?.[0]?.delta?.content ||
-                  parsed?.content;
-
-                if (token) {
-                  accumulatedContent += token;
-                  const nextContent = accumulatedContent;
-                  const duration = Math.max(0.4, Number(((getNowMs() - startTime) / 1000).toFixed(1)));
-                  setMessages(prev =>
-                    prev.map(m =>
-                      m.id === assistantMsgId
-                        ? {
-                            ...m,
-                            content: nextContent,
-                            isThinking: false,
-                            thinkingDuration: m.thinkingDuration || duration
-                          }
-                        : m
-                    )
-                  );
-                }
-              } catch {
-                // Ignore partial chunk parse errors
-              }
-            }
-          }
-        }
-
-        if (sseBuffer.trim().startsWith('data: ')) {
-          try {
-            const dataStr = sseBuffer.trim().slice(6).trim();
-            if (dataStr && dataStr !== '[DONE]') {
-              const parsed = JSON.parse(dataStr);
-              const token =
-                parsed?.candidates?.[0]?.content?.parts?.[0]?.text ||
-                parsed?.choices?.[0]?.delta?.content ||
-                parsed?.content;
-              if (token) {
-                accumulatedContent += token;
-              }
-            }
-          } catch { /* ignore */ }
-        }
+      if (!accumulatedContent.trim()) {
+        throw new StreamLifecycleError({
+          code: 'EMPTY_RESPONSE',
+          message: getAPIErrorMessage(),
+          retryable: true,
+        });
       }
 
-      if (!accumulatedContent) {
-        accumulatedContent = getAPIErrorMessage();
-      }
-
-      // Complete message state
-      const finalizedMessages = newMessages.map(m =>
-        m.id === assistantMsgId ? { ...m, content: accumulatedContent, isStreaming: false } : m
+      const finalizedMessages = newMessages.map((m) =>
+        m.id === assistantMsgId
+          ? {
+              ...m,
+              content: accumulatedContent,
+              isThinking: false,
+              isStreaming: false,
+              isIncomplete: !streamCompleted,
+            }
+          : m
       );
       setMessages(finalizedMessages);
-
-      // Save conversation
-      const finalConvs = updatedConvs.map(c =>
-        c.id === currentConvId
-          ? { ...c, messages: finalizedMessages, updatedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }
-          : c
-      );
-      saveConversations(finalConvs);
-
+      persistConvMessages(finalizedMessages);
     } catch (err: unknown) {
-      if (err instanceof Error && err.name === 'AbortError') {
-        // User stopped generation
-      } else {
-        console.error('[CortexCode AI] Error:', err);
-        const fallbackText = getAPIErrorMessage();
-        setMessages(prev =>
-          prev.map(m =>
-            m.id === assistantMsgId
-              ? {
-                  ...m,
-                  content: fallbackText,
-                  isStreaming: false
-                }
-              : m
-          )
-        );
+      if (!isCurrentRequest()) return;
+      const isAbort =
+        (err instanceof StreamLifecycleError && err.code === 'ABORTED') ||
+        (err instanceof Error && err.name === 'AbortError') ||
+        controller.signal.aborted;
+
+      const partial =
+        err instanceof StreamLifecycleError && err.partialContent
+          ? err.partialContent
+          : accumulatedContent;
+      const errMsg = isAbort
+        ? partial
+          ? 'Generation stopped by user.'
+          : 'Generation stopped.'
+        : err instanceof Error && err.message
+          ? err.message
+          : getAPIErrorMessage();
+
+      const updatedMsgs = newMessages.map((m) =>
+        m.id === assistantMsgId
+          ? {
+              ...m,
+              content: partial,
+              isThinking: false,
+              isStreaming: false,
+              isIncomplete: true,
+              errorMessage: errMsg,
+            }
+          : m
+      );
+      setMessages(updatedMsgs);
+      if (!isAbort) {
+        setError(errMsg);
       }
+      persistConvMessages(updatedMsgs);
     } finally {
-      setLoading(false);
-      abortControllerRef.current = null;
-      inputRef.current?.focus();
+      if (activeRequestIdRef.current === requestId) {
+        activeRequestIdRef.current = null;
+        abortControllerRef.current = null;
+        isSendingRef.current = false;
+        setLoading(false);
+        inputRef.current?.focus();
+      }
     }
+  };
+
+  const retryMessage = (assistantMsgId: string) => {
+    if (loading || isSendingRef.current) return;
+    const idx = messagesRef.current.findIndex((m) => m.id === assistantMsgId);
+    if (idx <= 0) return;
+    const userMsg = messagesRef.current[idx - 1];
+    if (!userMsg || userMsg.role !== 'user') return;
+    const baseMessages = messagesRef.current.slice(0, idx - 1);
+    void sendMessage(userMsg.content, userMsg.mode as AIMode | undefined, {
+      baseMessages,
+      userMessage: userMsg,
+    });
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -996,6 +1106,19 @@ export default function DemoChat({ onClose }: DemoChatProps) {
                         />
                         {msg.isStreaming && (
                           <span className="inline-block w-2 h-4 ml-1 bg-purple-400 animate-pulse align-middle" />
+                        )}
+                        {!msg.isStreaming && !msg.isThinking && (msg.isIncomplete || msg.errorMessage) && (
+                          <div className="mt-3 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-between gap-2 flex-wrap text-xs text-amber-200">
+                            <span>{msg.errorMessage || 'Response interrupted.'}</span>
+                            <button
+                              type="button"
+                              onClick={() => retryMessage(msg.id)}
+                              disabled={loading}
+                              className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 font-semibold text-amber-100 disabled:opacity-50 cursor-pointer"
+                            >
+                              Retry
+                            </button>
+                          </div>
                         )}
                       </div>
                     ) : (

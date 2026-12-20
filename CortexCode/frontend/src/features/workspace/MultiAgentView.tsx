@@ -23,6 +23,11 @@ import {
 import { useToast } from '@/providers/ToastProvider';
 import { getApiUrl } from '@/lib/apiConfig';
 import { getAuthHeaders } from '@/lib/apiClient';
+import {
+  StreamLifecycleError,
+  consumeSseStream,
+  fetchWithConnectTimeout,
+} from '@/features/chat/streamClient';
 import FileAttachments from '@/features/chat/FileAttachments';
 import VoiceInput from '@/features/chat/VoiceInput';
 import {
@@ -691,58 +696,46 @@ export default function MultiAgentView() {
 
     try {
       const targetEndpoint = mediaParts.length > 0 ? '/api/chat' : `${getApiUrl()}/api/chat/stream`;
-      const res = await fetch(targetEndpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-        credentials: 'include',
-        signal: controller.signal,
-        body: JSON.stringify({
-          message: combinedMessage,
-          history: historyPayload,
-          mediaParts: mediaParts.length > 0 ? mediaParts : undefined,
-          mode: 'chat',
-          feature: 'multi_agent',
-          requestId: maRequestId,
-          stream: true,
-        }),
-      });
+      const res = await fetchWithConnectTimeout(
+        targetEndpoint,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+          credentials: 'include',
+          body: JSON.stringify({
+            message: combinedMessage,
+            history: historyPayload,
+            mediaParts: mediaParts.length > 0 ? mediaParts : undefined,
+            mode: 'chat',
+            feature: 'multi_agent',
+            requestId: maRequestId,
+            stream: true,
+          }),
+        },
+        controller.signal,
+        18_000
+      );
 
       if (res.ok && res.body) {
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder('utf-8');
-        let sseBuffer = '';
-
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          sseBuffer += decoder.decode(value, { stream: true });
-          const lines = sseBuffer.split('\n');
-          sseBuffer = lines.pop() || '';
-
-          for (const line of lines) {
-            const trimmed = line.trim();
-            if (!trimmed.startsWith('data: ')) continue;
-            const dataStr = trimmed.slice(6).trim();
-            if (!dataStr || dataStr === '[DONE]') continue;
-            try {
-              const parsed = JSON.parse(dataStr);
-              if (parsed?.content) {
-                streamedText += parsed.content;
-                const snapshot = streamedText;
-                setRunsByAgent((prev) => ({
-                  ...prev,
-                  [agentId]: (prev[agentId] || []).map((m) =>
-                    m.id === aiMsgId
-                      ? { ...m, isThinking: false, isStreaming: true, content: snapshot }
-                      : m
-                  ),
-                }));
-              }
-            } catch {
-              /* ignore partial chunk */
-            }
-          }
-        }
+        const result = await consumeSseStream({
+          response: res,
+          signal: controller.signal,
+          idleTimeoutMs: 28_000,
+          overallTimeoutMs: 95_000,
+          requireTerminalEvent: true,
+          onToken: (_token, snapshot) => {
+            streamedText = snapshot;
+            setRunsByAgent((prev) => ({
+              ...prev,
+              [agentId]: (prev[agentId] || []).map((m) =>
+                m.id === aiMsgId
+                  ? { ...m, isThinking: false, isStreaming: true, content: snapshot }
+                  : m
+              ),
+            }));
+          },
+        });
+        streamedText = result.content;
       }
 
       const finalContent =
@@ -765,10 +758,16 @@ export default function MultiAgentView() {
         }
         return updated;
       });
-    } catch {
+    } catch (err) {
+      const partial =
+        err instanceof StreamLifecycleError && err.partialContent
+          ? err.partialContent
+          : streamedText;
       const fallback = controller.signal.aborted
-        ? streamedText || '*Execution stopped.*'
-        : '⚠️ Unable to reach agent runtime. Please try again.';
+        ? partial || '*Execution stopped.*'
+        : partial
+          ? `${partial}\n\n⚠️ ${err instanceof Error ? err.message : 'Stream interrupted. Please retry.'}`
+          : `⚠️ ${err instanceof Error ? err.message : 'Unable to reach agent runtime. Please try again.'}`;
       setRunsByAgent((prev) => ({
         ...prev,
         [agentId]: (prev[agentId] || []).map((m) =>

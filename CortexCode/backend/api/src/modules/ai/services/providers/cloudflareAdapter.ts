@@ -5,6 +5,7 @@ import {
   ProviderAdapter,
   approxTokens,
   classifyProviderError,
+  createLinkedAbortController,
 } from './types';
 
 export const cloudflareAdapter: ProviderAdapter = {
@@ -18,6 +19,7 @@ export const cloudflareAdapter: ProviderAdapter = {
     }
 
     const url = `https://api.cloudflare.com/client/v4/accounts/${params.accountId}/ai/run/${params.model}`;
+    const linked = createLinkedAbortController(params.signal, params.timeoutMs);
     try {
       const res = await axios.post(
         url,
@@ -32,6 +34,7 @@ export const cloudflareAdapter: ProviderAdapter = {
             'Content-Type': 'application/json',
           },
           timeout: params.timeoutMs,
+          signal: linked.signal,
         }
       );
 
@@ -52,6 +55,8 @@ export const cloudflareAdapter: ProviderAdapter = {
       };
     } catch (err) {
       throw classifyProviderError('cloudflare', err);
+    } finally {
+      linked.cleanup();
     }
   },
 

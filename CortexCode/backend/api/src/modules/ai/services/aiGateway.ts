@@ -11,6 +11,13 @@ import {
 import { AIQuotaService } from './aiQuotaService';
 import { ProviderHealthManager } from './providerHealth';
 import { redactSecrets } from './secretRedactor';
+import {
+  logStreamEvent,
+  recordFallbackAttemptMetric,
+  recordProviderFailureMetric,
+  recordStreamFailure,
+  recordStreamSuccess,
+} from './streamMetrics';
 import { emitRealtimeEvent } from '../../realtime/socket.service';
 import { cloudflareAdapter } from './providers/cloudflareAdapter';
 import { geminiAdapter } from './providers/geminiAdapter';
@@ -40,6 +47,10 @@ export interface AIGatewayRequest {
   maxTokens?: number;
   responseFormat?: 'text' | 'json';
   timeoutMs?: number;
+  idleTimeoutMs?: number;
+  overallTimeoutMs?: number;
+  signal?: AbortSignal;
+  conversationId?: string;
   userId?: string;
   workspaceId?: string;
   requestType?: string;
@@ -574,6 +585,17 @@ export class AIGateway {
     const temperature = req.temperature ?? 0.7;
     const maxTokens = Math.min(cfg.maxOutputTokens, req.maxTokens ?? 2048);
     const timeoutMs = req.timeoutMs ?? cfg.timeoutMs;
+    const idleTimeoutMs = req.idleTimeoutMs ?? cfg.streamIdleTimeoutMs;
+    const overallTimeoutMs = req.overallTimeoutMs ?? cfg.streamOverallTimeoutMs;
+    const overallDeadlineMs = Date.now() + overallTimeoutMs;
+
+    if (req.signal?.aborted) {
+      recordStreamFailure('client_aborted');
+      const abortErr = new Error('Stream cancelled by client before start.') as Error & { status?: number; code?: string };
+      abortErr.status = 499;
+      abortErr.code = 'CLIENT_ABORTED';
+      throw abortErr;
+    }
 
     if (process.env.AI_MOCK_MODE === 'true') {
       const lastUser = sanitizedMessages.filter((m) => m.role === 'user').pop()?.content || '';
@@ -582,6 +604,7 @@ export class AIGateway {
       const inputTokens = approxTokens(sanitizedMessages.map((x) => x.content).join(' '));
       const outputTokens = approxTokens(content);
       const totalTokens = inputTokens + outputTokens;
+      recordStreamSuccess({ firstTokenLatencyMs: 5, totalDurationMs: 5 });
       await persistUsageLog({
         requestId,
         userId: req.userId,
@@ -613,6 +636,7 @@ export class AIGateway {
 
     const candidates = await this.resolveOrderedProviders(req.provider);
     if (candidates.length === 0) {
+      recordStreamFailure('provider_error');
       await persistUsageLog({
         requestId,
         userId: req.userId,
@@ -641,26 +665,66 @@ export class AIGateway {
     let activeModel: string = req.model || 'unknown';
     let yieldedText = '';
     let lastErrorKind = 'provider_error';
+    let lastTimeoutPhase: string | undefined;
     let rateLimitedCount = 0;
     let failedProviderCount = 0;
+    let fallbackCount = 0;
+    let firstTokenAtMs: number | null = null;
+    let lastActivityAtMs = start;
+    let maxInterTokenMs = 0;
+
+    logStreamEvent({
+      event: 'stream_start',
+      requestId,
+      conversationId: req.conversationId,
+      provider: activeProvider,
+      model: activeModel,
+      status: 'started',
+    });
 
     try {
       for (let idx = 0; idx < candidates.length; idx++) {
+        if (req.signal?.aborted) {
+          break;
+        }
+        const remainingOverallMs = overallDeadlineMs - Date.now();
+        if (remainingOverallMs <= 0) {
+          lastErrorKind = 'timeout';
+          lastTimeoutPhase = 'overall';
+          errors.push('Overall stream deadline exceeded before next provider attempt');
+          break;
+        }
+
         const candidate = candidates[idx];
         const creds = getProviderCredentials(candidate.provider);
         if (!creds.configured || !creds.apiKey) continue;
+
+        if (idx > 0) {
+          fallbackCount += 1;
+          recordFallbackAttemptMetric();
+          logStreamEvent({
+            event: 'provider_fallback',
+            requestId,
+            conversationId: req.conversationId,
+            provider: candidate.provider,
+            model: candidate.selectedModel,
+            fallbackCount,
+            reason: lastErrorKind,
+          });
+        }
 
         const adapter = getAdapter(candidate.provider);
         const model = this.selectModelForProvider(candidate.provider, candidate.selectedModel, req.model);
         activeProvider = candidate.provider;
         activeModel = model;
         const attemptStart = Date.now();
+        let gen: AsyncGenerator<string, AdapterCallResult, unknown> | null = null;
 
         try {
           let finalResult: AdapterCallResult;
 
           if (adapter.stream) {
-            const gen = adapter.stream({
+            gen = adapter.stream({
               apiKey: creds.apiKey,
               accountId: creds.accountId,
               model,
@@ -668,21 +732,40 @@ export class AIGateway {
               temperature,
               maxTokens,
               responseFormat: 'text',
-              timeoutMs,
+              timeoutMs: Math.min(timeoutMs, remainingOverallMs),
+              idleTimeoutMs: Math.min(idleTimeoutMs, remainingOverallMs),
+              overallTimeoutMs: remainingOverallMs,
+              signal: req.signal,
             });
 
             let yieldedAny = false;
             while (true) {
+              if (req.signal?.aborted) {
+                break;
+              }
               const next = await gen.next();
               if (next.done) {
                 finalResult = next.value;
                 break;
               }
-              yieldedAny = true;
-              yieldedText += next.value;
-              yield next.value;
+              if (next.value) {
+                const now = Date.now();
+                if (firstTokenAtMs === null) {
+                  firstTokenAtMs = now;
+                } else {
+                  const gap = now - lastActivityAtMs;
+                  if (gap > maxInterTokenMs) maxInterTokenMs = gap;
+                }
+                lastActivityAtMs = now;
+                yieldedAny = true;
+                yieldedText += next.value;
+                yield next.value;
+              }
             }
-            if (!yieldedAny && !finalResult.content) {
+            if (req.signal?.aborted) {
+              break;
+            }
+            if (!yieldedAny && !finalResult!.content) {
               throw new Error(`Empty stream from ${candidate.provider}`);
             }
           } else {
@@ -695,48 +778,88 @@ export class AIGateway {
               temperature,
               maxTokens,
               responseFormat: 'text',
-              timeoutMs,
+              timeoutMs: Math.min(timeoutMs, remainingOverallMs),
+              signal: req.signal,
             });
+            const now = Date.now();
+            if (firstTokenAtMs === null) firstTokenAtMs = now;
+            lastActivityAtMs = now;
             yieldedText += finalResult.content;
             yield finalResult.content;
           }
 
           const latencyMs = Date.now() - attemptStart;
-          const estimatedCost = estimateModelCost(finalResult.model, finalResult.inputTokens, finalResult.outputTokens);
+          const totalDurationMs = Date.now() - start;
+          const ttftMs = firstTokenAtMs !== null ? firstTokenAtMs - start : null;
+          const estimatedCost = estimateModelCost(finalResult!.model, finalResult!.inputTokens, finalResult!.outputTokens);
           streamSettled = true;
-          await ProviderHealthManager.recordSuccess(candidate.provider, finalResult.model, latencyMs);
+          recordStreamSuccess({ firstTokenLatencyMs: ttftMs, totalDurationMs });
+          logStreamEvent({
+            event: 'stream_complete',
+            requestId,
+            conversationId: req.conversationId,
+            provider: candidate.provider,
+            model: finalResult!.model,
+            ttftMs,
+            maxInterTokenMs,
+            totalDurationMs,
+            lastActivityAgoMs: Date.now() - lastActivityAtMs,
+            outputTokens: finalResult!.outputTokens,
+            fallbackCount,
+            status: 'success',
+          });
+          await ProviderHealthManager.recordSuccess(candidate.provider, finalResult!.model, latencyMs);
           await persistUsageLog({
             requestId,
             userId: req.userId,
             workspaceId: req.workspaceId,
             provider: candidate.provider,
-            model: finalResult.model,
+            model: finalResult!.model,
             requestType,
             feature,
             latencyMs,
-            inputTokens: finalResult.inputTokens,
-            outputTokens: finalResult.outputTokens,
-            totalTokens: finalResult.totalTokens,
-            usageEstimated: finalResult.usageEstimated,
+            inputTokens: finalResult!.inputTokens,
+            outputTokens: finalResult!.outputTokens,
+            totalTokens: finalResult!.totalTokens,
+            usageEstimated: finalResult!.usageEstimated,
             estimatedCost,
             status: 'success',
           });
 
           return {
-            content: finalResult.content,
+            content: finalResult!.content,
             provider: candidate.provider,
-            model: finalResult.model,
+            model: finalResult!.model,
             latencyMs,
-            inputTokens: finalResult.inputTokens,
-            outputTokens: finalResult.outputTokens,
-            totalTokens: finalResult.totalTokens,
-            usageEstimated: finalResult.usageEstimated,
+            inputTokens: finalResult!.inputTokens,
+            outputTokens: finalResult!.outputTokens,
+            totalTokens: finalResult!.totalTokens,
+            usageEstimated: finalResult!.usageEstimated,
             estimatedCost,
           };
         } catch (rawErr) {
           const norm = classifyProviderError(candidate.provider, rawErr);
+          if (req.signal?.aborted || norm.kind === 'cancelled') {
+            break;
+          }
           if (!norm.fallbackAllowed) {
             streamSettled = true;
+            recordStreamFailure('provider_error');
+            logStreamEvent({
+              event: 'stream_error',
+              requestId,
+              conversationId: req.conversationId,
+              provider: candidate.provider,
+              model,
+              ttftMs: firstTokenAtMs !== null ? firstTokenAtMs - start : null,
+              maxInterTokenMs,
+              totalDurationMs: Date.now() - start,
+              lastActivityAgoMs: Date.now() - lastActivityAtMs,
+              fallbackCount,
+              status: 'error',
+              reason: norm.kind,
+              partialOutput: yieldedText.length > 0,
+            });
             await persistUsageLog({
               requestId,
               userId: req.userId,
@@ -747,18 +870,21 @@ export class AIGateway {
               feature,
               latencyMs: Date.now() - attemptStart,
               inputTokens: 0,
-              outputTokens: 0,
-              totalTokens: 0,
+              outputTokens: approxTokens(yieldedText),
+              totalTokens: approxTokens(yieldedText),
               usageEstimated: true,
               estimatedCost: 0,
               status: norm.kind === 'rate_limit' ? 'rate_limited' : 'error',
               errorCategory: norm.kind,
               errorMessage: norm.message,
             });
-            const badReqErr = new Error(norm.message) as Error & { status?: number };
+            const badReqErr = new Error(norm.message) as Error & { status?: number; code?: string; partialOutput?: boolean };
             badReqErr.status = norm.statusCode || 400;
+            badReqErr.code = norm.kind;
+            badReqErr.partialOutput = yieldedText.length > 0;
             throw badReqErr;
           }
+          recordProviderFailureMetric();
           await ProviderHealthManager.recordFailure({
             provider: candidate.provider,
             model,
@@ -766,22 +892,111 @@ export class AIGateway {
             statusCode: norm.statusCode,
             latencyMs: Date.now() - attemptStart,
             errorMessage: norm.message,
-            cooldownMs: norm.kind === 'rate_limit' ? 30_000 : undefined,
-            isFallbackTrigger: idx + 1 < candidates.length,
+            cooldownMs: norm.kind === 'rate_limit' ? 30_000 : norm.timeoutPhase === 'idle' ? 30_000 : undefined,
+            isFallbackTrigger: idx + 1 < candidates.length && yieldedText.length === 0,
           });
           lastErrorKind = norm.kind;
+          lastTimeoutPhase = norm.timeoutPhase;
           failedProviderCount += 1;
           if (norm.kind === 'rate_limit') rateLimitedCount += 1;
           errors.push(`${candidate.provider}: ${norm.message}`);
+
+          // IMPORTANT: Never switch providers after partial output has already been delivered to the user.
           if (yieldedText.length > 0) {
-            throw new Error(norm.message);
+            streamSettled = true;
+            const reason =
+              norm.timeoutPhase === 'idle'
+                ? 'idle_timeout'
+                : norm.timeoutPhase === 'overall'
+                  ? 'overall_timeout'
+                  : 'provider_error';
+            recordStreamFailure(reason);
+            logStreamEvent({
+              event: norm.kind === 'timeout' ? 'stream_timeout' : 'stream_error',
+              requestId,
+              conversationId: req.conversationId,
+              provider: candidate.provider,
+              model,
+              ttftMs: firstTokenAtMs !== null ? firstTokenAtMs - start : null,
+              maxInterTokenMs,
+              totalDurationMs: Date.now() - start,
+              lastActivityAgoMs: Date.now() - lastActivityAtMs,
+              outputTokens: approxTokens(yieldedText),
+              fallbackCount,
+              status: 'error',
+              reason,
+              partialOutput: true,
+            });
+            await persistUsageLog({
+              requestId,
+              userId: req.userId,
+              workspaceId: req.workspaceId,
+              provider: candidate.provider,
+              model,
+              requestType,
+              feature,
+              latencyMs: Date.now() - attemptStart,
+              inputTokens: approxTokens(sanitizedMessages.map((x) => x.content).join(' ')),
+              outputTokens: approxTokens(yieldedText),
+              totalTokens: approxTokens(sanitizedMessages.map((x) => x.content).join(' ')) + approxTokens(yieldedText),
+              usageEstimated: true,
+              estimatedCost: 0,
+              status: 'error',
+              errorCategory: reason,
+              errorMessage: norm.message,
+            });
+            const partialErr = new Error(
+              norm.kind === 'timeout'
+                ? 'The AI response stalled partway through. Partial output was preserved — click Retry to continue.'
+                : 'The AI connection was interrupted partway through. Partial output was preserved — click Retry.'
+            ) as Error & { status?: number; code?: string; partialOutput?: boolean; retryable?: boolean };
+            partialErr.status = norm.statusCode || 504;
+            partialErr.code = reason.toUpperCase();
+            partialErr.partialOutput = true;
+            partialErr.retryable = true;
+            throw partialErr;
+          }
+        } finally {
+          if (gen && gen.return) {
+            await gen.return(undefined as any).catch(() => {});
           }
         }
       }
 
+      if (req.signal?.aborted) {
+        // Handled cleanly in finally as client_aborted
+        throw Object.assign(new Error('Generation cancelled by client.'), {
+          status: 499,
+          code: 'CLIENT_ABORTED',
+          partialOutput: yieldedText.length > 0,
+        });
+      }
+
       streamSettled = true;
+      const failureReason =
+        lastTimeoutPhase === 'idle'
+          ? 'idle_timeout'
+          : lastTimeoutPhase === 'overall'
+            ? 'overall_timeout'
+            : 'provider_error';
+      recordStreamFailure(failureReason);
       const finalFailureStatus: UsageLogStatus =
         failedProviderCount > 0 && rateLimitedCount === failedProviderCount ? 'rate_limited' : 'error';
+      logStreamEvent({
+        event: lastErrorKind === 'timeout' ? 'stream_timeout' : 'stream_error',
+        requestId,
+        conversationId: req.conversationId,
+        provider: candidates[0]?.provider || 'none',
+        model: req.model || 'unknown',
+        ttftMs: firstTokenAtMs !== null ? firstTokenAtMs - start : null,
+        maxInterTokenMs,
+        totalDurationMs: Date.now() - start,
+        lastActivityAgoMs: Date.now() - lastActivityAtMs,
+        fallbackCount,
+        status: finalFailureStatus,
+        reason: failureReason,
+        partialOutput: false,
+      });
       await persistUsageLog({
         requestId,
         userId: req.userId,
@@ -797,18 +1012,40 @@ export class AIGateway {
         usageEstimated: true,
         estimatedCost: 0,
         status: finalFailureStatus,
-        errorCategory: lastErrorKind,
+        errorCategory: failureReason,
         errorMessage: errors.join(' | '),
       });
 
-      throw new TemporaryAIUnavailableError(
-        'AI streaming service is temporarily unavailable across configured providers. Please try again shortly.'
-      );
+      const unavailErr = new TemporaryAIUnavailableError(
+        lastErrorKind === 'timeout'
+          ? 'The AI provider took too long to respond. Please try again.'
+          : 'AI streaming service is temporarily unavailable across configured providers. Please try again shortly.'
+      ) as TemporaryAIUnavailableError & { code?: string; retryable?: boolean };
+      unavailErr.code = failureReason.toUpperCase();
+      unavailErr.retryable = true;
+      throw unavailErr;
     } finally {
       // If the caller terminated the generator early (e.g., client disconnected / Stop button), record cancelled usage.
       if (!streamSettled) {
+        recordStreamFailure('client_aborted');
+        logStreamEvent({
+          event: 'stream_cancelled',
+          requestId,
+          conversationId: req.conversationId,
+          provider: activeProvider,
+          model: activeModel,
+          ttftMs: firstTokenAtMs !== null ? firstTokenAtMs - start : null,
+          maxInterTokenMs,
+          totalDurationMs: Date.now() - start,
+          lastActivityAgoMs: Date.now() - lastActivityAtMs,
+          outputTokens: yieldedText ? approxTokens(yieldedText) : 0,
+          fallbackCount,
+          status: 'cancelled',
+          reason: 'client_aborted',
+          partialOutput: yieldedText.length > 0,
+        });
         const inputTokens = approxTokens(sanitizedMessages.map((x) => x.content).join(' '));
-        const outputTokens = approxTokens(yieldedText);
+        const outputTokens = yieldedText ? approxTokens(yieldedText) : 0;
         const totalTokens = inputTokens + outputTokens;
         await persistUsageLog({
           requestId,

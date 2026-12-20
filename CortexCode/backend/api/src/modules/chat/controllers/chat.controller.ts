@@ -1,9 +1,11 @@
 import { Request, Response } from 'express';
+import { getAIConfig } from '../../ai/services/aiConfig';
 import { AIGateway, GatewayMessage, persistUsageLog } from '../../ai/services/aiGateway';
 import { AIService } from '../../ai/services/aiService';
 import { normalizeChatMode } from '../../ai/services/modePrompts';
 import { redactSecrets } from '../../ai/services/secretRedactor';
 import { ConversationService } from '../services/conversation.service';
+import { initSseStreamSession, nextGeneratorStep } from '../services/sseStream';
 import { ActivityService, mapChatModeToActivityAction } from '../../profile/services/activity.service';
 
 export class ChatController {
@@ -104,45 +106,32 @@ export class ChatController {
   }
 
   static async streamChat(req: Request, res: Response) {
-    const requestId = `chat-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    let clientDisconnected = false;
-    let onDisconnectResolve: (() => void) | null = null;
-    const disconnectPromise = new Promise<'disconnected'>((resolve) => {
-      onDisconnectResolve = () => resolve('disconnected');
+    const fallbackRequestId = `chat-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const userId = req.user?.userId;
+    const { message, messages = [], conversationId, history = [], mode = 'chat', model, provider, workspaceId, feature, requestId: clientRequestId } = req.body || {};
+    const resolvedRequestId = typeof clientRequestId === 'string' && clientRequestId.trim() ? clientRequestId.trim() : fallbackRequestId;
+    const promptText = message || (messages.length > 0 ? messages[messages.length - 1]?.content : '');
+
+    if (!promptText || typeof promptText !== 'string' || !promptText.trim()) {
+      return res.status(400).json({
+        success: false,
+        error: { code: 'INVALID_REQUEST', message: 'Message content is required.' },
+      });
+    }
+
+    const activeMode = normalizeChatMode(mode);
+    const aiCfg = getAIConfig();
+    const session = initSseStreamSession(req, res, {
+      requestId: resolvedRequestId,
+      overallTimeoutMs: aiCfg.streamOverallTimeoutMs,
+      heartbeatIntervalMs: 15_000,
     });
-    res.on('close', () => {
-      if (!res.writableEnded) {
-        clientDisconnected = true;
-        onDisconnectResolve?.();
-      }
-    });
+
+    let fullText = '';
+    let gen: ReturnType<typeof AIGateway.stream> | null = null;
+    let finalMeta: { provider?: string; model?: string; totalTokens?: number; inputTokens?: number; outputTokens?: number } = {};
 
     try {
-      const userId = req.user?.userId;
-      const { message, messages = [], conversationId, history = [], mode = 'chat', model, provider, workspaceId, feature, requestId: clientRequestId } = req.body;
-      const resolvedRequestId = typeof clientRequestId === 'string' && clientRequestId.trim() ? clientRequestId.trim() : requestId;
-      const promptText = message || (messages.length > 0 ? messages[messages.length - 1]?.content : '');
-
-      if (!promptText || typeof promptText !== 'string' || !promptText.trim()) {
-        return res.status(400).json({
-          success: false,
-          error: { code: 'INVALID_REQUEST', message: 'Message content is required.' },
-        });
-      }
-
-      const activeMode = normalizeChatMode(mode);
-
-      res.setHeader('Content-Type', 'text/event-stream');
-      res.setHeader('Cache-Control', 'no-cache, no-transform');
-      res.setHeader('Connection', 'keep-alive');
-      res.flushHeaders?.();
-
-      const writeEvent = (event: string, data: unknown) => {
-        if (res.writableEnded) return;
-        res.write(`event: ${event}\n`);
-        res.write(`data: ${JSON.stringify(data)}\n\n`);
-      };
-
       let resolvedConvId = conversationId || `conv-${Date.now()}`;
       let userMessageId: string | undefined;
       let priorHistory: GatewayMessage[] = (history.length > 0 ? history : messages.slice(0, -1))
@@ -153,7 +142,7 @@ export class ChatController {
         }));
 
       if (userId && conversationId) {
-        writeEvent('activity', { stage: 'saving', detail: 'Saving message & loading context...' });
+        session.writeEvent('activity', { stage: 'saving', detail: 'Saving message & loading context...' });
         const ctx = await ConversationService.saveUserMessageAndLoadContext({
           userId,
           convId: conversationId,
@@ -165,14 +154,19 @@ export class ChatController {
         priorHistory = ctx.priorHistory;
       }
 
-      writeEvent('message_start', {
-        requestId,
+      if (session.isDisconnected()) {
+        session.end();
+        return;
+      }
+
+      session.writeEvent('message_start', {
+        requestId: resolvedRequestId,
         conversationId: resolvedConvId,
         userMessageId,
         mode: activeMode,
       });
 
-      writeEvent('activity', {
+      session.writeEvent('activity', {
         stage: 'generating',
         detail: `Streaming ${activeMode.toUpperCase()} response...`,
       });
@@ -184,63 +178,88 @@ export class ChatController {
         { role: 'user', content: promptText.trim() },
       ];
 
-      let fullText = '';
-      let finalMeta: { provider?: string; model?: string; totalTokens?: number; inputTokens?: number; outputTokens?: number } = {};
-      const gen = AIGateway.stream({
+      gen = AIGateway.stream({
         messages: gatewayMessages,
         model,
         provider,
         userId,
         workspaceId,
+        conversationId: resolvedConvId,
         requestType: activeMode,
         feature: typeof feature === 'string' && feature.trim() ? feature.trim() : 'chat_stream',
         requestId: resolvedRequestId,
+        idleTimeoutMs: aiCfg.streamIdleTimeoutMs,
+        overallTimeoutMs: aiCfg.streamOverallTimeoutMs,
+        signal: session.signal,
       });
 
       while (true) {
-        if (clientDisconnected) {
-          await gen.return?.(undefined as any);
-          break;
+        const step = await nextGeneratorStep(gen, session, aiCfg.streamIdleTimeoutMs + 5000);
+        if (step.kind === 'aborted') {
+          await gen.return?.(undefined as any).catch(() => {});
+          if (session.isTimedOut()) {
+            session.writeTerminalError({
+              code: 'OVERALL_TIMEOUT',
+              message: 'The response took too long to complete. Partial output was preserved — please retry.',
+              retryable: true,
+              partialOutput: fullText.length > 0,
+            });
+          } else {
+            await persistUsageLog({
+              requestId: resolvedRequestId,
+              userId,
+              workspaceId,
+              provider: finalMeta.provider || provider || 'gemini',
+              model: finalMeta.model || model || 'cancelled_stream',
+              requestType: activeMode,
+              feature: typeof feature === 'string' && feature.trim() ? feature.trim() : 'chat_stream',
+              latencyMs: 0,
+              inputTokens: 0,
+              outputTokens: 0,
+              totalTokens: 0,
+              usageEstimated: true,
+              estimatedCost: 0,
+              status: 'cancelled',
+              errorCategory: 'client_aborted',
+              errorMessage: 'Stream cancelled by client before completion',
+            });
+            session.end();
+          }
+          return;
         }
-        const raced = await Promise.race([
-          gen.next().then((r) => ({ kind: 'next' as const, r })),
-          disconnectPromise.then(() => ({ kind: 'disconnected' as const })),
-        ]);
-        if (raced.kind === 'disconnected') {
-          void gen.return?.(undefined as any);
-          await persistUsageLog({
-            requestId: resolvedRequestId,
-            userId,
-            workspaceId,
-            provider: finalMeta.provider || provider || 'gemini',
-            model: finalMeta.model || model || 'cancelled_stream',
-            requestType: activeMode,
-            feature: typeof feature === 'string' && feature.trim() ? feature.trim() : 'chat_stream',
-            latencyMs: 0,
-            inputTokens: 0,
-            outputTokens: 0,
-            totalTokens: 0,
-            usageEstimated: true,
-            estimatedCost: 0,
-            status: 'cancelled',
-            errorCategory: 'client_aborted',
-            errorMessage: 'Stream cancelled by client before completion',
+        if (step.kind === 'idle_timeout') {
+          await gen.return?.(undefined as any).catch(() => {});
+          session.writeTerminalError({
+            code: 'IDLE_TIMEOUT',
+            message: 'The AI response stalled while streaming. Partial output was preserved — please retry.',
+            retryable: true,
+            partialOutput: fullText.length > 0,
           });
-          break;
+          return;
         }
-        const next = raced.r;
+        const next = step.result;
         if (next.done) {
           if (next.value) finalMeta = next.value;
           break;
         }
         if (next.value) {
           fullText += next.value;
-          writeEvent('token', { content: next.value });
+          session.writeEvent('token', { content: next.value });
         }
       }
 
-      if (clientDisconnected) {
-        if (!res.writableEnded) res.end();
+      if (session.isDisconnected()) {
+        session.end();
+        return;
+      }
+
+      if (!fullText.trim()) {
+        session.writeTerminalError({
+          code: 'EMPTY_RESPONSE',
+          message: 'The AI provider returned an empty response. Please try again.',
+          retryable: true,
+          partialOutput: false,
+        });
         return;
       }
 
@@ -264,8 +283,8 @@ export class ChatController {
         ).catch(() => {});
       }
 
-      writeEvent('message_complete', {
-        requestId,
+      session.writeTerminalDone('message_complete', {
+        requestId: resolvedRequestId,
         conversationId: resolvedConvId,
         message: savedMessage,
         provider: finalMeta.provider,
@@ -276,16 +295,34 @@ export class ChatController {
           totalTokens: finalMeta.totalTokens ?? 0,
         },
       });
-      res.end();
     } catch (err: any) {
+      if (gen) {
+        await gen.return?.(undefined as any).catch(() => {});
+      }
+      if (session.isDisconnected()) {
+        session.end();
+        return;
+      }
       const safeMsg = redactSecrets(err?.message || 'AI streaming failed');
       const status = typeof err?.status === 'number' ? err.status : 500;
-      if (!res.headersSent) {
-        res.status(status).json({ success: false, error: { message: safeMsg } });
-      } else {
-        res.write(`event: error\ndata: ${JSON.stringify({ requestId, message: safeMsg })}\n\n`);
-        if (!res.writableEnded) res.end();
-      }
+      const code =
+        typeof err?.code === 'string' && err.code
+          ? err.code
+          : session.isTimedOut()
+            ? 'OVERALL_TIMEOUT'
+            : status === 429
+              ? 'RATE_LIMITED'
+              : status === 503
+                ? 'AI_UNAVAILABLE'
+                : 'STREAM_ERROR';
+      session.writeTerminalError({
+        code,
+        message: safeMsg,
+        retryable: err?.retryable ?? true,
+        partialOutput: Boolean(err?.partialOutput || fullText.length > 0),
+      });
+    } finally {
+      session.dispose();
     }
   }
 }

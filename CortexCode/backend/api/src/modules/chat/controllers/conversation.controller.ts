@@ -1,5 +1,7 @@
 import { Request, Response } from 'express';
 import { ConversationService } from '../services/conversation.service';
+import { initSseStreamSession, nextGeneratorStep } from '../services/sseStream';
+import { getAIConfig } from '../../ai/services/aiConfig';
 import { AIGateway, GatewayMessage, persistUsageLog } from '../../ai/services/aiGateway';
 import { AIService } from '../../ai/services/aiService';
 import { normalizeChatMode } from '../../ai/services/modePrompts';
@@ -10,12 +12,6 @@ import { MemoryService } from '../../ai/services/memory.service';
 import { HybridRagService } from '../../ai/services/hybridRag.service';
 import { AIOrchestratorService } from '../../ai/services/aiOrchestrator.service';
 import { emitRealtimeEvent, emitSharedConversationStream } from '../../realtime/socket.service';
-
-function writeSseEvent(res: Response, event: string, data: unknown) {
-  if (res.writableEnded) return;
-  res.write(`event: ${event}\n`);
-  res.write(`data: ${JSON.stringify(data)}\n\n`);
-}
 
 export class ConversationController {
   static async list(req: Request, res: Response) {
@@ -110,38 +106,37 @@ export class ConversationController {
   }
 
   static async streamMessage(req: Request, res: Response) {
-    const requestId = `req-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    let clientDisconnected = false;
-    let onDisconnectResolve: (() => void) | null = null;
-    const disconnectPromise = new Promise<'disconnected'>((resolve) => {
-      onDisconnectResolve = () => resolve('disconnected');
+    const fallbackRequestId = `req-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const userId = req.user!.userId;
+    const { id } = req.params;
+    const { content, attachments, mode = 'chat', model, provider, feature, requestId: clientRequestId } = req.body || {};
+    const resolvedRequestId =
+      typeof clientRequestId === 'string' && clientRequestId.trim() ? clientRequestId.trim() : fallbackRequestId;
+
+    if (!content || typeof content !== 'string' || !content.trim()) {
+      return res.status(400).json({ success: false, error: { message: 'Message content required' } });
+    }
+
+    const activeMode = normalizeChatMode(mode);
+    const aiCfg = getAIConfig();
+    const session = initSseStreamSession(req, res, {
+      requestId: resolvedRequestId,
+      overallTimeoutMs: aiCfg.streamOverallTimeoutMs,
+      heartbeatIntervalMs: 15_000,
     });
-    res.on('close', () => {
-      if (!res.writableEnded) {
-        clientDisconnected = true;
-        onDisconnectResolve?.();
-      }
-    });
+
+    let fullText = '';
+    let gen: ReturnType<typeof AIGateway.stream> | null = null;
+    let finalMeta: {
+      provider?: string;
+      model?: string;
+      inputTokens?: number;
+      outputTokens?: number;
+      totalTokens?: number;
+    } = {};
 
     try {
-      const userId = req.user!.userId;
-      const { id } = req.params;
-      const { content, attachments, mode = 'chat', model, provider, feature, requestId: clientRequestId } = req.body;
-      const resolvedRequestId =
-        typeof clientRequestId === 'string' && clientRequestId.trim() ? clientRequestId.trim() : requestId;
-
-      if (!content || typeof content !== 'string' || !content.trim()) {
-        return res.status(400).json({ success: false, error: { message: 'Message content required' } });
-      }
-
-      const activeMode = normalizeChatMode(mode);
-
-      res.setHeader('Content-Type', 'text/event-stream');
-      res.setHeader('Cache-Control', 'no-cache, no-transform');
-      res.setHeader('Connection', 'keep-alive');
-      res.flushHeaders?.();
-
-      writeSseEvent(res, 'activity', { stage: 'saving', detail: 'Saving message & loading context...' });
+      session.writeEvent('activity', { stage: 'saving', detail: 'Saving message & loading context...' });
 
       const ctx = await ConversationService.saveUserMessageAndLoadContext({
         userId,
@@ -151,23 +146,23 @@ export class ConversationController {
         attachments,
       });
 
-      writeSseEvent(res, 'message_start', {
-        requestId,
+      session.writeEvent('message_start', {
+        requestId: resolvedRequestId,
         conversationId: ctx.conversation.id,
         userMessageId: ctx.userMessage.id,
         mode: activeMode,
         title: ctx.conversation.title,
       });
 
-      if (clientDisconnected) {
-        res.end();
+      if (session.isDisconnected()) {
+        session.end();
         return;
       }
 
       const imageIntent = classifyImageIntent(content);
 
       if (imageIntent === 'image_search') {
-        writeSseEvent(res, 'activity', { stage: 'image_search', detail: 'Searching image sources...' });
+        session.writeEvent('activity', { stage: 'image_search', detail: 'Searching image sources...' });
         const found = await ImageGenerationService.searchImages(content);
         const attachmentsPayload = found.map((img, i) => ({
           id: `search-img-${Date.now()}-${i}`,
@@ -184,7 +179,7 @@ export class ConversationController {
           found.length > 0
             ? `Found ${found.length} images matching your request:`
             : 'No matching public images were found for that query.';
-        writeSseEvent(res, 'token', { content: summaryText });
+        session.writeEvent('token', { content: summaryText });
         const savedAi = await ConversationService.saveAssistantMessage({
           conversationId: ctx.conversation.id,
           userId,
@@ -194,20 +189,19 @@ export class ConversationController {
           model: 'commons-search',
           attachments: attachmentsPayload,
         });
-        writeSseEvent(res, 'message_complete', {
-          requestId,
+        session.writeTerminalDone('message_complete', {
+          requestId: resolvedRequestId,
           conversationId: ctx.conversation.id,
           message: savedAi,
           provider: 'wikimedia',
           model: 'commons-search',
           usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
         });
-        res.end();
         return;
       }
 
       if (imageIntent === 'generate_image') {
-        writeSseEvent(res, 'activity', {
+        session.writeEvent('activity', {
           stage: 'generating_image',
           detail: 'Generating image via centralized AI provider...',
         });
@@ -230,7 +224,7 @@ export class ConversationController {
             isGeneratedImage: true,
           },
         ];
-        writeSseEvent(res, 'token', { content: captionText });
+        session.writeEvent('token', { content: captionText });
         const savedAi = await ConversationService.saveAssistantMessage({
           conversationId: ctx.conversation.id,
           userId,
@@ -240,21 +234,20 @@ export class ConversationController {
           model: generated.model,
           attachments: imageAttachment,
         });
-        writeSseEvent(res, 'message_complete', {
-          requestId,
+        session.writeTerminalDone('message_complete', {
+          requestId: resolvedRequestId,
           conversationId: ctx.conversation.id,
           message: savedAi,
           provider: generated.provider,
           model: generated.model,
           usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
         });
-        res.end();
         return;
       }
 
       let generatedAttachments: unknown[] | undefined;
       if (imageIntent === 'image_and_code') {
-        writeSseEvent(res, 'activity', {
+        session.writeEvent('activity', {
           stage: 'generating_image',
           detail: 'Generating image and source code...',
         });
@@ -284,7 +277,7 @@ export class ConversationController {
         requestedModel: model || ctx.conversation.model,
       });
 
-      writeSseEvent(res, 'activity', {
+      session.writeEvent('activity', {
         stage: 'orchestrating',
         detail: orchestration.stageLabel,
       });
@@ -311,58 +304,71 @@ export class ConversationController {
         { role: 'user', content: content.trim() },
       ];
 
-      let fullText = '';
-      let finalMeta: {
-        provider?: string;
-        model?: string;
-        inputTokens?: number;
-        outputTokens?: number;
-        totalTokens?: number;
-      } = {};
+      session.writeEvent('activity', {
+        stage: 'generating',
+        detail: `Streaming ${activeMode.toUpperCase()} response...`,
+      });
 
-      const gen = AIGateway.stream({
+      gen = AIGateway.stream({
         messages: gatewayMessages,
         model: routed.model || orchestration.recommendedModel || model || ctx.conversation.model,
         provider: routed.provider || provider,
         maxTokens: orchestration.maxTokens,
         temperature: orchestration.temperature,
         userId,
+        conversationId: ctx.conversation.id,
         requestType: activeMode,
         feature: typeof feature === 'string' && feature.trim() ? feature.trim() : 'workspace_chat',
         requestId: resolvedRequestId,
+        idleTimeoutMs: aiCfg.streamIdleTimeoutMs,
+        overallTimeoutMs: aiCfg.streamOverallTimeoutMs,
+        signal: session.signal,
       });
 
       while (true) {
-        if (clientDisconnected) {
-          await gen.return?.(undefined as any);
-          break;
+        const step = await nextGeneratorStep(gen, session, aiCfg.streamIdleTimeoutMs + 5000);
+        if (step.kind === 'aborted') {
+          await gen.return?.(undefined as any).catch(() => {});
+          if (session.isTimedOut()) {
+            session.writeTerminalError({
+              code: 'OVERALL_TIMEOUT',
+              message: 'The AI response took too long to complete. Partial output was preserved — click Retry to try again.',
+              retryable: true,
+              partialOutput: fullText.length > 0,
+            });
+          } else {
+            await persistUsageLog({
+              requestId: resolvedRequestId,
+              userId,
+              provider: finalMeta.provider || provider || 'gemini',
+              model: finalMeta.model || model || ctx.conversation.model || 'cancelled_stream',
+              requestType: activeMode,
+              feature: typeof feature === 'string' && feature.trim() ? feature.trim() : 'workspace_chat',
+              latencyMs: 0,
+              inputTokens: 0,
+              outputTokens: 0,
+              totalTokens: 0,
+              usageEstimated: true,
+              estimatedCost: 0,
+              status: 'cancelled',
+              errorCategory: 'client_aborted',
+              errorMessage: 'Stream cancelled by client before completion',
+            });
+            session.end();
+          }
+          return;
         }
-        const raced = await Promise.race([
-          gen.next().then((r) => ({ kind: 'next' as const, r })),
-          disconnectPromise.then(() => ({ kind: 'disconnected' as const })),
-        ]);
-        if (raced.kind === 'disconnected') {
-          void gen.return?.(undefined as any);
-          await persistUsageLog({
-            requestId: resolvedRequestId,
-            userId,
-            provider: finalMeta.provider || provider || 'gemini',
-            model: finalMeta.model || model || ctx.conversation.model || 'cancelled_stream',
-            requestType: activeMode,
-            feature: typeof feature === 'string' && feature.trim() ? feature.trim() : 'workspace_chat',
-            latencyMs: 0,
-            inputTokens: 0,
-            outputTokens: 0,
-            totalTokens: 0,
-            usageEstimated: true,
-            estimatedCost: 0,
-            status: 'cancelled',
-            errorCategory: 'client_aborted',
-            errorMessage: 'Stream cancelled by client before completion',
+        if (step.kind === 'idle_timeout') {
+          await gen.return?.(undefined as any).catch(() => {});
+          session.writeTerminalError({
+            code: 'IDLE_TIMEOUT',
+            message: 'The AI response stalled while streaming. Partial output was preserved — click Retry to try again.',
+            retryable: true,
+            partialOutput: fullText.length > 0,
           });
-          break;
+          return;
         }
-        const next = raced.r;
+        const next = step.result;
         if (next.done) {
           if (next.value) {
             finalMeta = {
@@ -377,7 +383,7 @@ export class ConversationController {
         }
         if (next.value) {
           fullText += next.value;
-          writeSseEvent(res, 'token', { content: next.value });
+          session.writeEvent('token', { content: next.value });
           emitSharedConversationStream(ctx.conversation.id, {
             type: 'chunk',
             messageId: resolvedRequestId,
@@ -388,18 +394,19 @@ export class ConversationController {
         }
       }
 
-      if (clientDisconnected) {
-        // Save partial output if any was streamed before abort
-        if (fullText.trim()) {
-          await ConversationService.saveAssistantMessage({
-            conversationId: ctx.conversation.id,
-            content: fullText,
-            mode: activeMode,
-            provider: finalMeta.provider,
-            model: finalMeta.model,
-          }).catch(() => {});
-        }
-        if (!res.writableEnded) res.end();
+      if (session.isDisconnected()) {
+        session.end();
+        return;
+      }
+
+      // Never save an empty or incomplete response as a completed assistant message
+      if (!fullText.trim()) {
+        session.writeTerminalError({
+          code: 'EMPTY_RESPONSE',
+          message: 'The AI provider returned an empty response. Please click Retry.',
+          retryable: true,
+          partialOutput: false,
+        });
         return;
       }
 
@@ -426,8 +433,8 @@ export class ConversationController {
         model: finalMeta.model,
       });
 
-      writeSseEvent(res, 'message_complete', {
-        requestId,
+      session.writeTerminalDone('message_complete', {
+        requestId: resolvedRequestId,
         conversationId: ctx.conversation.id,
         message: savedAi,
         provider: finalMeta.provider,
@@ -438,20 +445,34 @@ export class ConversationController {
           totalTokens: finalMeta.totalTokens ?? 0,
         },
       });
-      res.end();
     } catch (err: any) {
+      if (gen) {
+        await gen.return?.(undefined as any).catch(() => {});
+      }
+      if (session.isDisconnected()) {
+        session.end();
+        return;
+      }
       const safeMsg = redactSecrets(err?.message || 'AI streaming failed.');
       const status = typeof err?.status === 'number' ? err.status : 500;
-      if (!res.headersSent) {
-        res.status(status).json({ success: false, error: { message: safeMsg } });
-      } else {
-        writeSseEvent(res, 'error', {
-          requestId,
-          code: status === 429 ? 'RATE_LIMITED' : status === 503 ? 'AI_UNAVAILABLE' : 'STREAM_ERROR',
-          message: safeMsg,
-        });
-        if (!res.writableEnded) res.end();
-      }
+      const code =
+        typeof err?.code === 'string' && err.code
+          ? err.code
+          : session.isTimedOut()
+            ? 'OVERALL_TIMEOUT'
+            : status === 429
+              ? 'RATE_LIMITED'
+              : status === 503
+                ? 'AI_UNAVAILABLE'
+                : 'STREAM_ERROR';
+      session.writeTerminalError({
+        code,
+        message: safeMsg,
+        retryable: err?.retryable ?? true,
+        partialOutput: Boolean(err?.partialOutput || fullText.length > 0),
+      });
+    } finally {
+      session.dispose();
     }
   }
 

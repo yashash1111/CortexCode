@@ -105,6 +105,8 @@ export function getAIConfig() {
     defaultProvider,
     fallbackEnabled: process.env.AI_PROVIDER_FALLBACK_ENABLED !== 'false',
     timeoutMs: Math.max(2000, Number(process.env.AI_REQUEST_TIMEOUT_MS || 30_000)),
+    streamIdleTimeoutMs: Math.max(2000, Number(process.env.AI_STREAM_IDLE_TIMEOUT_MS || 25_000)),
+    streamOverallTimeoutMs: Math.max(5000, Number(process.env.AI_STREAM_OVERALL_TIMEOUT_MS || 90_000)),
     maxRetries: Math.min(4, Math.max(0, Number(process.env.AI_MAX_RETRIES ?? 2))),
     userDailyRequestLimit: Math.max(10, Number(process.env.AI_USER_DAILY_REQUEST_LIMIT || 250)),
     userMonthlyTokenLimit: Math.max(10_000, Number(process.env.AI_USER_MONTHLY_TOKEN_LIMIT || 2_000_000)),

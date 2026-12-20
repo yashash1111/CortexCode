@@ -38,6 +38,8 @@ export interface MessageProps {
     isStreaming?: boolean;
     isThinking?: boolean;
     thinkingText?: string;
+    isIncomplete?: boolean;
+    errorMessage?: string;
     feedback?: 'like' | 'dislike' | null;
     attachedFiles?: AttachedFile[];
     attachments?: GeneratedImageAttachment[];
@@ -45,12 +47,13 @@ export interface MessageProps {
   conversationId?: string | null;
   userName: string;
   onRegenerate?: () => void;
+  onRetry?: () => void;
   onCreateVariation?: (prompt: string) => void;
   onUpdateContent?: (id: string, newContent: string) => void;
   onEditPrompt?: (id: string, newContent: string) => void;
 }
 
-export default function MessageItem({ message, conversationId, userName, onRegenerate, onCreateVariation, onUpdateContent, onEditPrompt }: MessageProps) {
+export default function MessageItem({ message, conversationId, userName, onRegenerate, onRetry, onCreateVariation, onUpdateContent, onEditPrompt }: MessageProps) {
   const toast = useToast();
   const tts = useTextToSpeech();
   const [copied, setCopied] = useState(false);
@@ -661,8 +664,29 @@ export default function MessageItem({ message, conversationId, userName, onRegen
           renderFormattedContent(message.content)
         )}
 
+        {/* Interrupted / Error Banner with Retry (never marks partial output as complete) */}
+        {!isUser && !message.isStreaming && !message.isThinking && (message.errorMessage || message.isIncomplete) && (
+          <div className="mt-3 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-between gap-3 flex-wrap">
+            <div className="text-xs text-amber-300 leading-relaxed min-w-0 flex-1">
+              <span className="font-semibold">
+                {message.content ? 'Response interrupted: ' : 'Generation failed: '}
+              </span>
+              {message.errorMessage || 'The connection ended before the response finished.'}
+            </div>
+            {(onRetry || onRegenerate) && (
+              <button
+                type="button"
+                onClick={onRetry || onRegenerate}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 text-xs font-semibold transition active:scale-95 cursor-pointer shrink-0"
+              >
+                <RefreshCw size={12} /> Retry
+              </button>
+            )}
+          </div>
+        )}
+
         {/* AI Message Action Footer */}
-        {!isUser && !message.isStreaming && (
+        {!isUser && !message.isStreaming && !message.isThinking && (
           <div className="mt-4 pt-3 border-t border-[var(--border-default)] flex items-center justify-between text-xs text-[var(--text-muted)] flex-wrap gap-2">
             <div className="flex items-center gap-1.5 flex-wrap">
               <button

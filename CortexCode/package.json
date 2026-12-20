@@ -16,9 +16,9 @@
     "build:api": "npm run build --workspace=backend/api",
     "build:web": "npm run build --workspace=frontend",
     "prisma:validate": "npx --workspace=backend/api prisma validate",
-    "test:security": "node --test backend/api/tests/security_and_stability.test.cjs backend/api/tests/phase2_auth_admin_hardening.test.cjs backend/api/tests/phase3_database_billing_integrity.test.cjs backend/api/tests/phase4_frontend_backend_integration.test.cjs backend/api/tests/phase5_ai_rag_hardening.test.cjs backend/api/tests/phase6_ui_a11y_cross_platform.test.cjs backend/api/tests/phase7_infra_ci_resilience.test.cjs backend/api/tests/ai_evaluation_suite.test.cjs",
-    "test:integration": "node --test backend/api/tests/phase4_frontend_backend_integration.test.cjs",
-    "test:api": "node --test backend/api/tests/security_and_stability.test.cjs backend/api/tests/phase2_auth_admin_hardening.test.cjs backend/api/tests/phase3_database_billing_integrity.test.cjs backend/api/tests/phase4_frontend_backend_integration.test.cjs backend/api/tests/phase5_ai_rag_hardening.test.cjs backend/api/tests/phase6_ui_a11y_cross_platform.test.cjs backend/api/tests/phase7_infra_ci_resilience.test.cjs backend/api/tests/ai_evaluation_suite.test.cjs",
+    "test:security": "node --test backend/api/tests/security_and_stability.test.cjs backend/api/tests/phase2_auth_admin_hardening.test.cjs backend/api/tests/phase3_database_billing_integrity.test.cjs backend/api/tests/phase4_frontend_backend_integration.test.cjs backend/api/tests/phase5_ai_rag_hardening.test.cjs backend/api/tests/phase6_ui_a11y_cross_platform.test.cjs backend/api/tests/phase7_infra_ci_resilience.test.cjs backend/api/tests/ai_evaluation_suite.test.cjs backend/api/tests/chat_streaming_resilience.test.cjs",
+    "test:integration": "node --test backend/api/tests/phase4_frontend_backend_integration.test.cjs backend/api/tests/chat_streaming_resilience.test.cjs",
+    "test:api": "node --test backend/api/tests/security_and_stability.test.cjs backend/api/tests/phase2_auth_admin_hardening.test.cjs backend/api/tests/phase3_database_billing_integrity.test.cjs backend/api/tests/phase4_frontend_backend_integration.test.cjs backend/api/tests/phase5_ai_rag_hardening.test.cjs backend/api/tests/phase6_ui_a11y_cross_platform.test.cjs backend/api/tests/phase7_infra_ci_resilience.test.cjs backend/api/tests/ai_evaluation_suite.test.cjs backend/api/tests/chat_streaming_resilience.test.cjs",
     "test": "npm run prisma:validate && npm run build:api && npm run test:security && npm run build:web"
   },
   "overrides": {

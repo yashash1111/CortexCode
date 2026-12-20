@@ -26,6 +26,12 @@ import { ProtectedRoute } from '@/features/auth/ProtectedRoute';
 import { getApiUrl } from '@/lib/apiConfig';
 import { apiClient, getAuthHeaders } from '@/lib/apiClient';
 import { getAPIErrorMessage } from '@/lib/aiResponseEngine';
+import {
+  StreamLifecycleError,
+  consumeSseStream,
+  createStreamRequestId,
+  fetchWithConnectTimeout,
+} from '@/features/chat/streamClient';
 import type { AttachedFile } from '@/features/chat/types';
 
 import CommandPalette, { WorkspaceTab } from '@/features/workspace/CommandPalette';
@@ -133,6 +139,8 @@ function WorkspaceContent() {
     isStreaming?: boolean;
     isThinking?: boolean;
     thinkingText?: string;
+    isIncomplete?: boolean;
+    errorMessage?: string;
     feedback?: 'like' | 'dislike';
     attachedFiles?: AttachedFile[];
     attachments?: Array<{
@@ -301,8 +309,24 @@ function WorkspaceContent() {
     } catch { /* ignore */ }
   }, [inputMessage, hydrated]);
   const [isGenerating, setIsGenerating] = useState(false);
+  const isGeneratingRef = useRef(false);
+  const activeStreamReqIdRef = useRef<string | null>(null);
+  const activeConvIdRef = useRef<string | null>(activeConvId);
   const abortControllerRef = useRef<AbortController | null>(null);
   const chatEndRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    activeConvIdRef.current = activeConvId;
+  }, [activeConvId]);
+
+  useEffect(() => {
+    return () => {
+      activeStreamReqIdRef.current = null;
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
+      isGeneratingRef.current = false;
+    };
+  }, []);
 
   // Settings Modal State
   const [showSettingsModal, setShowSettingsModal] = useState(false);
@@ -487,6 +511,13 @@ function WorkspaceContent() {
 
   // Handle New Chat Creation (always backed by a real DB UUID URL)
   const handleNewChat = async () => {
+    if (abortControllerRef.current) {
+      activeStreamReqIdRef.current = null;
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+      isGeneratingRef.current = false;
+      setIsGenerating(false);
+    }
     try {
       const res = await apiClient.post('/api/conversations', {
         title: 'New Conversation',
@@ -515,6 +546,14 @@ function WorkspaceContent() {
 
   // Handle Select Conversation
   const handleSelectConversation = async (id: string) => {
+    if (abortControllerRef.current) {
+      activeStreamReqIdRef.current = null;
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+      isGeneratingRef.current = false;
+      setIsGenerating(false);
+    }
+    activeConvIdRef.current = id;
     setActiveConvId(id);
     if (id === DEFAULT_CONV_ID || id.startsWith('conv-')) {
       try {
@@ -733,7 +772,8 @@ function WorkspaceContent() {
     const prompt = customPrompt || inputMessage;
     const currentFiles = files || attachedFiles;
     if (!prompt.trim() && currentFiles.length === 0) return;
-    if (isGenerating) return;
+    if (isGenerating || isGeneratingRef.current) return;
+    isGeneratingRef.current = true;
 
     let resolvedConvId = activeConvId;
 
@@ -970,6 +1010,7 @@ function WorkspaceContent() {
           );
         }
       } finally {
+        isGeneratingRef.current = false;
         setIsGenerating(false);
         abortControllerRef.current = null;
       }
@@ -977,127 +1018,161 @@ function WorkspaceContent() {
     }
 
     chatRequestIdRef.current += 1;
-    const chatRequestId =
-      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-        ? `ws-${crypto.randomUUID()}`
-        : `ws-${chatRequestIdRef.current}`;
+    const chatRequestId = createStreamRequestId('ws');
+    activeStreamReqIdRef.current = chatRequestId;
+    activeConvIdRef.current = targetConvId;
+    const isCurrentStream = () =>
+      activeStreamReqIdRef.current === chatRequestId && activeConvIdRef.current === targetConvId;
+
+    let accumulatedContent = '';
 
     try {
       const makeStreamRequest = (signal: AbortSignal) =>
-        fetch(`${getApiUrl()}/api/conversations/${targetConvId}/messages/stream`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-          credentials: 'include',
+        fetchWithConnectTimeout(
+          `${getApiUrl()}/api/conversations/${targetConvId}/messages/stream`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+            credentials: 'include',
+            body: JSON.stringify({
+              content: fullPrompt,
+              mode: activeMode,
+              model: selectedModel,
+              feature: 'workspace_chat',
+              requestId: chatRequestId,
+              attachments: currentFiles,
+            }),
+          },
           signal,
-          body: JSON.stringify({
-            content: fullPrompt,
-            mode: activeMode,
-            model: selectedModel,
-            feature: 'workspace_chat',
-            requestId: chatRequestId,
-            attachments: currentFiles,
-          }),
-        });
+          18_000
+        );
 
-      const connectTimeout = new AbortController();
-      const onUserAbort = () => connectTimeout.abort();
-      controller.signal.addEventListener('abort', onUserAbort, { once: true });
-      const connectTimer = setTimeout(() => connectTimeout.abort(), 15000);
-
-      let resp: Response;
-      try {
-        resp = await makeStreamRequest(connectTimeout.signal);
-        clearTimeout(connectTimer);
-        if (resp.status === 401) {
-          await apiClient.post('/api/auth/refresh', undefined, { timeout: 4000 }).catch(() => {});
-          resp = await makeStreamRequest(controller.signal);
-        }
-      } finally {
-        clearTimeout(connectTimer);
-        controller.signal.removeEventListener('abort', onUserAbort);
+      let resp = await makeStreamRequest(controller.signal);
+      if (resp.status === 401 && !controller.signal.aborted) {
+        await apiClient.post('/api/auth/refresh', undefined, { timeout: 6000 }).catch(() => {});
+        resp = await makeStreamRequest(controller.signal);
       }
 
       if (!resp.ok || !resp.body) {
         const errJson = await resp.json().catch(() => ({}));
-        throw new Error(errJson?.error?.message || getAPIErrorMessage());
+        throw new StreamLifecycleError({
+          code: 'PROVIDER_ERROR',
+          message: errJson?.error?.message || getAPIErrorMessage(),
+          retryable: true,
+        });
       }
 
-      const reader = resp.body.getReader();
-      const decoder = new TextDecoder('utf-8');
-      let buffer = '';
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-
-        const chunks = buffer.split('\n\n');
-        buffer = chunks.pop() || '';
-
-        for (const chunk of chunks) {
-          const lines = chunk.split('\n');
-          let eventName = 'message';
-          let dataStr = '';
-          for (const line of lines) {
-            if (line.startsWith('event:')) eventName = line.slice(6).trim();
-            else if (line.startsWith('data:')) dataStr += line.slice(5).trim();
-          }
-          if (!dataStr) continue;
-
-          try {
-            const parsed = JSON.parse(dataStr);
-            if (eventName === 'activity' && parsed.detail) {
-              setMessages(prev =>
-                prev.map(m => (m.id === tempAiMsgId ? { ...m, thinkingText: parsed.detail } : m))
-              );
-            } else if (eventName === 'message_start' && parsed.conversationId) {
-              setActiveConvId(parsed.conversationId);
-              if (parsed.title) {
-                handleRenameConversation(parsed.conversationId, parsed.title);
-              }
-            } else if (eventName === 'token' && parsed.content) {
-              setMessages(prev =>
-                prev.map(m =>
-                  m.id === tempAiMsgId
-                    ? { ...m, isThinking: false, isStreaming: true, content: m.content + parsed.content }
-                    : m
-                )
-              );
-            } else if (eventName === 'message_complete') {
-              const tokens = Number(parsed?.usage?.totalTokens || 0);
-              setUsageStats(prev => ({
-                ...prev,
-                tokensUsed: prev.tokensUsed + tokens,
-                snippetsGenerated: prev.snippetsGenerated + 1,
-              }));
-              setMessages(prev =>
-                prev.map(m =>
-                  m.id === tempAiMsgId
-                    ? {
-                        ...(parsed.message || m),
-                        isThinking: false,
-                        isStreaming: false,
-                        mode: activeMode,
-                      }
-                    : m
-                )
-              );
-            } else if (eventName === 'error') {
-              throw new Error(parsed.message || getAPIErrorMessage());
+      const streamRes = await consumeSseStream({
+        response: resp,
+        signal: controller.signal,
+        idleTimeoutMs: 28_000,
+        overallTimeoutMs: 95_000,
+        requireTerminalEvent: true,
+        onActivity: (detail) => {
+          if (!isCurrentStream() || !detail) return;
+          setMessages(prev =>
+            prev.map(m => (m.id === tempAiMsgId ? { ...m, thinkingText: detail } : m))
+          );
+        },
+        onMessageStart: (parsed) => {
+          if (!isCurrentStream()) return;
+          const startedConvId = typeof parsed.conversationId === 'string' ? parsed.conversationId : '';
+          if (startedConvId) {
+            activeConvIdRef.current = startedConvId;
+            setActiveConvId(startedConvId);
+            if (typeof parsed.title === 'string' && parsed.title) {
+              handleRenameConversation(startedConvId, parsed.title);
             }
-          } catch (innerErr) {
-            if (innerErr instanceof Error && eventName === 'error') throw innerErr;
           }
-        }
-      }
+        },
+        onToken: (_token, nextContent) => {
+          accumulatedContent = nextContent;
+          if (!isCurrentStream()) return;
+          setMessages(prev =>
+            prev.map(m =>
+              m.id === tempAiMsgId
+                ? { ...m, isThinking: false, isStreaming: true, content: nextContent }
+                : m
+            )
+          );
+        },
+        onComplete: (parsed) => {
+          if (!isCurrentStream()) return;
+          const usage = parsed.usage as { totalTokens?: number } | undefined;
+          const tokens = Number(usage?.totalTokens || 0);
+          setUsageStats(prev => ({
+            ...prev,
+            tokensUsed: prev.tokensUsed + tokens,
+            snippetsGenerated: prev.snippetsGenerated + 1,
+          }));
+          const savedMsg = parsed.message as Partial<WorkspaceMessage> | undefined;
+          setMessages(prev =>
+            prev.map(m =>
+              m.id === tempAiMsgId
+                ? {
+                    ...(savedMsg ? { ...m, ...savedMsg } : m),
+                    isThinking: false,
+                    isStreaming: false,
+                    isIncomplete: false,
+                    errorMessage: undefined,
+                    mode: activeMode,
+                  }
+                : m
+            )
+          );
+        },
+      });
+      accumulatedContent = streamRes.content;
     } catch (err: unknown) {
-      const e = err as { name?: string; message?: string };
-      if (e?.name === 'AbortError') {
+      if (!isCurrentStream()) return;
+
+      const isAbort =
+        (err instanceof StreamLifecycleError && err.code === 'ABORTED') ||
+        (err instanceof Error && err.name === 'AbortError') ||
+        controller.signal.aborted;
+
+      const partial =
+        err instanceof StreamLifecycleError && err.partialContent
+          ? err.partialContent
+          : accumulatedContent;
+
+      if (isAbort) {
         setMessages(prev =>
-          prev.map(m => (m.id === tempAiMsgId ? { ...m, isThinking: false, isStreaming: false } : m))
+          prev.map(m =>
+            m.id === tempAiMsgId
+              ? {
+                  ...m,
+                  isThinking: false,
+                  isStreaming: false,
+                  isIncomplete: true,
+                  content: partial || m.content,
+                  errorMessage: partial ? 'Generation stopped by user.' : 'Generation stopped.',
+                }
+              : m
+          )
+        );
+      } else if (partial) {
+        // NEVER silently switch providers after partial output has already been displayed!
+        const errMsg =
+          err instanceof Error && err.message
+            ? err.message
+            : 'The response was interrupted. Partial output was preserved — click Retry.';
+        setMessages(prev =>
+          prev.map(m =>
+            m.id === tempAiMsgId
+              ? {
+                  ...m,
+                  isThinking: false,
+                  isStreaming: false,
+                  isIncomplete: true,
+                  content: partial,
+                  errorMessage: errMsg,
+                }
+              : m
+          )
         );
       } else {
-        // Fallback to /api/chat (which proxies authenticated calls through Express AIGateway)
+        // Fallback to /api/chat ONLY when zero tokens were received from primary stream
         let streamedContent = '';
         let localErrorMsg = '';
         try {
@@ -1136,66 +1211,50 @@ function WorkspaceContent() {
             }
           } catch { /* ignore */ }
 
-          const localRes = await fetch('/api/chat', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-            credentials: 'include',
-            signal: controller.signal,
-            body: JSON.stringify({
-              message: fullPrompt,
-              history: historyPayload,
-              mode: activeMode,
-              model: selectedModel,
-              feature: 'workspace_chat',
-              requestId: `${chatRequestId}-fb`,
-              conversationId: targetConvId,
-              mediaParts,
-              relevantMemories,
-              stream: true,
-            }),
-          });
+          const localRes = await fetchWithConnectTimeout(
+            '/api/chat',
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+              credentials: 'include',
+              body: JSON.stringify({
+                message: fullPrompt,
+                history: historyPayload,
+                mode: activeMode,
+                model: selectedModel,
+                feature: 'workspace_chat',
+                requestId: `${chatRequestId}-fb`,
+                conversationId: targetConvId,
+                mediaParts,
+                relevantMemories,
+                stream: true,
+              }),
+            },
+            controller.signal,
+            18_000
+          );
 
           if (localRes.ok && localRes.body) {
-            const reader = localRes.body.getReader();
-            const decoder = new TextDecoder('utf-8');
-            let sseBuffer = '';
-
-            while (true) {
-              const { done, value } = await reader.read();
-              if (done) break;
-              sseBuffer += decoder.decode(value, { stream: true });
-              const lines = sseBuffer.split('\n');
-              sseBuffer = lines.pop() || '';
-
-              let chunkUpdated = false;
-              for (const line of lines) {
-                const trimmed = line.trim();
-                if (!trimmed.startsWith('data: ')) continue;
-                const dataStr = trimmed.slice(6).trim();
-                if (!dataStr || dataStr === '[DONE]') continue;
-                try {
-                  const parsed = JSON.parse(dataStr);
-                  if (parsed?.error) {
-                    localErrorMsg = String(parsed.error);
-                  } else if (parsed?.content) {
-                    streamedContent += parsed.content;
-                    chunkUpdated = true;
-                  }
-                } catch { /* ignore partial chunk */ }
-              }
-
-              if (chunkUpdated) {
-                const liveText = streamedContent;
-                const activeModelLabel = resolveModelDefinition(selectedModel).shortName;
+            const activeModelLabel = resolveModelDefinition(selectedModel).shortName;
+            const fbResult = await consumeSseStream({
+              response: localRes,
+              signal: controller.signal,
+              idleTimeoutMs: 28_000,
+              overallTimeoutMs: 95_000,
+              requireTerminalEvent: true,
+              onToken: (_token, nextContent) => {
+                streamedContent = nextContent;
+                if (!isCurrentStream()) return;
                 setMessages(prev =>
                   prev.map(m =>
                     m.id === tempAiMsgId
-                      ? { ...m, isThinking: false, isStreaming: true, content: liveText, model: activeModelLabel }
+                      ? { ...m, isThinking: false, isStreaming: true, content: nextContent, model: activeModelLabel }
                       : m
                   )
                 );
-              }
-            }
+              },
+            });
+            streamedContent = fbResult.content;
           } else if (localRes.ok) {
             const localJson = await localRes.json().catch(() => ({}));
             if (localJson?.success && localJson?.data?.content) {
@@ -1210,33 +1269,54 @@ function WorkspaceContent() {
             }
           }
         } catch (localErr: unknown) {
+          if (localErr instanceof StreamLifecycleError && localErr.partialContent) {
+            streamedContent = localErr.partialContent;
+          }
           if (localErr instanceof Error && localErr.name !== 'AbortError' && !localErrorMsg) {
             localErrorMsg = localErr.message;
           }
         }
 
+        if (!isCurrentStream()) return;
+
         const wasAborted = controller.signal.aborted;
-        const errorMsg =
+        const primaryErrMsg = err instanceof Error ? err.message : '';
+        const finalErrorMsg =
           localErrorMsg ||
-          (e?.message && e.message !== 'BACKEND_OFFLINE' ? e.message : getAPIErrorMessage());
-        const stoppedText = streamedContent || '*Generation stopped.*';
-        const displayErr = wasAborted
-          ? stoppedText
-          : streamedContent || (errorMsg.startsWith('⚠️') ? errorMsg : `⚠️ ${errorMsg}`);
+          (primaryErrMsg && primaryErrMsg !== 'BACKEND_OFFLINE' ? primaryErrMsg : getAPIErrorMessage());
+        const failed = Boolean(localErrorMsg) || !streamedContent || wasAborted;
+
         setMessages(prev =>
           prev.map(m =>
             m.id === tempAiMsgId
-              ? { ...m, isThinking: false, isStreaming: false, content: streamedContent || m.content || displayErr }
+              ? {
+                  ...m,
+                  isThinking: false,
+                  isStreaming: false,
+                  isIncomplete: failed,
+                  content: streamedContent,
+                  errorMessage: failed
+                    ? wasAborted
+                      ? streamedContent
+                        ? 'Generation stopped by user.'
+                        : 'Generation stopped.'
+                      : finalErrorMsg
+                    : undefined,
+                }
               : m
           )
         );
-        if (streamedContent && !wasAborted) {
+        if (streamedContent && !wasAborted && !localErrorMsg) {
           pushNotification('ai', `AI Response Ready (${activeMode.toUpperCase()})`, streamedContent.slice(0, 90));
         }
       }
     } finally {
-      setIsGenerating(false);
-      abortControllerRef.current = null;
+      if (activeStreamReqIdRef.current === chatRequestId) {
+        activeStreamReqIdRef.current = null;
+        isGeneratingRef.current = false;
+        setIsGenerating(false);
+        abortControllerRef.current = null;
+      }
       setMessages(prev =>
         prev.map(m => (m.id === tempAiMsgId ? { ...m, isThinking: false, isStreaming: false } : m))
       );
@@ -1279,10 +1359,23 @@ function WorkspaceContent() {
   };
 
   const handleStopGenerating = () => {
+    activeStreamReqIdRef.current = null;
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
+    isGeneratingRef.current = false;
     setIsGenerating(false);
     toast.showInfo('Generation Stopped', 'AI response generation paused.');
+  };
+
+  const handleRetryMessage = (assistantMsgId: string) => {
+    if (isGenerating || isGeneratingRef.current) return;
+    const idx = messages.findIndex((m) => m.id === assistantMsgId);
+    const prevUserIdx = idx > 0 ? idx - 1 : -1;
+    const targetUser = prevUserIdx >= 0 && messages[prevUserIdx]?.role === 'user' ? messages[prevUserIdx] : undefined;
+    if (!targetUser) return;
+    // Reuse the user message and its attachments without duplicating it
+    const priorMessages = messages.slice(0, prevUserIdx);
+    void handleSendMessage(targetUser.content, targetUser.attachedFiles, priorMessages);
   };
 
   // Token usage percentage
@@ -1468,7 +1561,8 @@ function WorkspaceContent() {
                       message={msg}
                       conversationId={activeConvId}
                       userName={userProfile.name}
-                      onRegenerate={() => handleSendMessage(messages.filter(m => m.role === 'user').slice(-1)[0]?.content || 'Explain again')}
+                      onRegenerate={() => handleRetryMessage(msg.id)}
+                      onRetry={() => handleRetryMessage(msg.id)}
                       onCreateVariation={(imgPrompt) => handleSendMessage(`Generate a fresh creative variation of: ${imgPrompt}`)}
                       onUpdateContent={(id, newContent) =>
                         setMessages(prev => prev.map(m => (m.id === id ? { ...m, content: newContent } : m)))

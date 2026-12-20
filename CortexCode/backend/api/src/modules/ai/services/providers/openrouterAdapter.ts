@@ -5,6 +5,8 @@ import {
   ProviderAdapter,
   approxTokens,
   classifyProviderError,
+  createLinkedAbortController,
+  readChunkWithTimeouts,
 } from './types';
 
 export const openrouterAdapter: ProviderAdapter = {
@@ -21,6 +23,7 @@ export const openrouterAdapter: ProviderAdapter = {
       body.response_format = { type: 'json_object' };
     }
 
+    const linked = createLinkedAbortController(params.signal, params.timeoutMs);
     try {
       const res = await axios.post('https://openrouter.ai/api/v1/chat/completions', body, {
         headers: {
@@ -30,6 +33,7 @@ export const openrouterAdapter: ProviderAdapter = {
           'X-Title': 'CortexCode',
         },
         timeout: params.timeoutMs,
+        signal: linked.signal,
       });
 
       const content = res.data?.choices?.[0]?.message?.content;
@@ -44,13 +48,27 @@ export const openrouterAdapter: ProviderAdapter = {
       return { content: content.trim(), model: params.model, inputTokens, outputTokens, totalTokens, usageEstimated };
     } catch (err) {
       throw classifyProviderError('openrouter', err);
+    } finally {
+      linked.cleanup();
     }
   },
 
   async *stream(params: AdapterCallParams): AsyncGenerator<string, AdapterCallResult, unknown> {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), params.timeoutMs);
+    const connectTimeoutMs = Math.min(params.timeoutMs, 20_000);
+    const idleTimeoutMs = params.idleTimeoutMs ?? Math.min(Math.max(params.timeoutMs, 15_000), 30_000);
+    const overallTimeoutMs = params.overallTimeoutMs ?? Math.max(params.timeoutMs * 3, 90_000);
+    const deadlineAtMs = Date.now() + overallTimeoutMs;
 
+    const linked = createLinkedAbortController(params.signal);
+    const connectTimer = setTimeout(() => {
+      if (!linked.controller.signal.aborted) {
+        const err = new Error(`OpenRouter connect timeout after ${connectTimeoutMs}ms`) as Error & { code?: string };
+        err.code = 'ETIMEDOUT';
+        linked.controller.abort(err);
+      }
+    }, connectTimeoutMs);
+
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
     try {
       const resp = await fetch('https://openrouter.ai/api/v1/chat/completions', {
         method: 'POST',
@@ -67,8 +85,9 @@ export const openrouterAdapter: ProviderAdapter = {
           max_tokens: params.maxTokens,
           stream: true,
         }),
-        signal: controller.signal,
+        signal: linked.signal,
       });
+      clearTimeout(connectTimer);
 
       if (!resp.ok || !resp.body) {
         const errBody = await resp.text().catch(() => '');
@@ -77,31 +96,54 @@ export const openrouterAdapter: ProviderAdapter = {
         });
       }
 
-      const reader = resp.body.getReader();
+      reader = resp.body.getReader();
       const decoder = new TextDecoder('utf-8');
       let buffer = '';
       let fullText = '';
 
+      const parseSseLine = (rawLine: string): string => {
+        const trimmed = rawLine.trim();
+        if (!trimmed.startsWith('data:')) return '';
+        const dataStr = trimmed.slice(5).trim();
+        if (!dataStr || dataStr === '[DONE]') return '';
+        try {
+          const parsed = JSON.parse(dataStr);
+          return typeof parsed?.choices?.[0]?.delta?.content === 'string' ? parsed.choices[0].delta.content : '';
+        } catch {
+          return '';
+        }
+      };
+
       while (true) {
-        const { done, value } = await reader.read();
+        const { done, value } = await readChunkWithTimeouts(reader, {
+          provider: 'openrouter',
+          idleTimeoutMs,
+          deadlineAtMs,
+          signal: params.signal,
+          onAbort: () => {
+            if (!linked.controller.signal.aborted) linked.controller.abort();
+          },
+        });
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
         const lines = buffer.split('\n');
         buffer = lines.pop() || '';
         for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed.startsWith('data: ')) continue;
-          const dataStr = trimmed.slice(6).trim();
-          if (!dataStr || dataStr === '[DONE]') continue;
-          try {
-            const parsed = JSON.parse(dataStr);
-            const delta = parsed?.choices?.[0]?.delta?.content;
-            if (delta) {
-              fullText += delta;
-              yield delta;
-            }
-          } catch {
-            // ignore partial JSON
+          const delta = parseSseLine(line);
+          if (delta) {
+            fullText += delta;
+            yield delta;
+          }
+        }
+      }
+
+      buffer += decoder.decode();
+      if (buffer.trim()) {
+        for (const line of buffer.split('\n')) {
+          const delta = parseSseLine(line);
+          if (delta) {
+            fullText += delta;
+            yield delta;
           }
         }
       }
@@ -119,7 +161,17 @@ export const openrouterAdapter: ProviderAdapter = {
     } catch (err) {
       throw classifyProviderError('openrouter', err);
     } finally {
-      clearTimeout(timer);
+      clearTimeout(connectTimer);
+      if (!linked.controller.signal.aborted) linked.controller.abort();
+      linked.cleanup();
+      if (reader) {
+        await reader.cancel().catch(() => {});
+        try {
+          reader.releaseLock();
+        } catch {
+          // already released
+        }
+      }
     }
   },
 

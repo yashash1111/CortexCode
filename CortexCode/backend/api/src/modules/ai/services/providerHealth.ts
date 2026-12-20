@@ -19,6 +19,7 @@ export interface ProviderRuntimeHealth {
   cooldownUntil: number | null;
   requestCount: number;
   failureCount: number;
+  consecutiveFailures: number;
   fallbackCount: number;
 }
 
@@ -37,6 +38,7 @@ function getOrInitHealth(provider: CentralAIProviderName): ProviderRuntimeHealth
       cooldownUntil: null,
       requestCount: 0,
       failureCount: 0,
+      consecutiveFailures: 0,
       fallbackCount: 0,
     };
     runtimeHealth.set(provider, existing);
@@ -70,6 +72,7 @@ export class ProviderHealthManager {
     state.lastError = null;
     state.lastLatencyMs = latencyMs;
     state.cooldownUntil = null;
+    state.consecutiveFailures = 0;
     state.requestCount += 1;
 
     try {
@@ -99,9 +102,14 @@ export class ProviderHealthManager {
     if (typeof params.latencyMs === 'number') state.lastLatencyMs = params.latencyMs;
     state.requestCount += 1;
     state.failureCount += 1;
+    state.consecutiveFailures += 1;
     if (params.isFallbackTrigger) state.fallbackCount += 1;
     if (params.cooldownMs && params.cooldownMs > 0) {
       state.cooldownUntil = Date.now() + params.cooldownMs;
+    } else if (state.consecutiveFailures >= 2) {
+      // Automatically cool down a provider that repeatedly stalls/fails so fallback providers are tried first
+      const backoffMs = state.consecutiveFailures >= 3 ? 60_000 : 25_000;
+      state.cooldownUntil = Date.now() + backoffMs;
     }
 
     try {

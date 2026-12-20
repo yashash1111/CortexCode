@@ -24,23 +24,37 @@ export async function POST(req: NextRequest) {
     const stream = new ReadableStream({
       async start(controller) {
         const chunkSize = 2; // Stream 2 words per tick for ultra-fast, smooth rendering
-        for (let i = 0; i < words.length; i += chunkSize) {
-          const chunkWords = words.slice(i, i + chunkSize);
-          const chunkStr = (i === 0 ? '' : ' ') + chunkWords.join(' ');
-          const data = JSON.stringify({ content: chunkStr });
-          controller.enqueue(encoder.encode(`data: ${data}\n\n`));
-          await new Promise(r => setTimeout(r, 3));
+        try {
+          for (let i = 0; i < words.length; i += chunkSize) {
+            if (req.signal.aborted) {
+              try { controller.close(); } catch { /* closed */ }
+              return;
+            }
+            const chunkWords = words.slice(i, i + chunkSize);
+            const chunkStr = (i === 0 ? '' : ' ') + chunkWords.join(' ');
+            const data = JSON.stringify({ content: chunkStr });
+            controller.enqueue(encoder.encode(`event: token\ndata: ${data}\n\n`));
+            await new Promise(r => setTimeout(r, 3));
+          }
+          controller.enqueue(encoder.encode('event: message_complete\ndata: {}\n\n'));
+          controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+          controller.close();
+        } catch (streamErr) {
+          const msg = streamErr instanceof Error ? streamErr.message : 'Stream interrupted';
+          try {
+            controller.enqueue(encoder.encode(`event: error\ndata: ${JSON.stringify({ code: 'STREAM_ERROR', message: msg, retryable: true })}\n\n`));
+            controller.close();
+          } catch { /* already closed */ }
         }
-        controller.enqueue(encoder.encode('data: [DONE]\n\n'));
-        controller.close();
       }
     });
 
     return new Response(stream, {
       headers: {
-        'Content-Type': 'text/event-stream',
-        'Cache-Control': 'no-cache',
-        'Connection': 'keep-alive'
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        'Connection': 'keep-alive',
+        'X-Accel-Buffering': 'no',
       }
     });
   } catch (err: unknown) {
