@@ -9,6 +9,7 @@ import {
   readStoredRefreshToken,
 } from '@/lib/apiClient';
 import { signOutFirebase } from '@/lib/firebase';
+import { useToast } from '@/providers/ToastProvider';
 import {
   disconnectRealtimeSocket,
   getRealtimeSocket,
@@ -104,6 +105,7 @@ function clearStoredSession() {
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const toast = useToast();
   const [user, setUser] = useState<User | null>(null);
   const [authStatus, setAuthStatus] = useState<AuthStatus>('initializing');
   const loading = authStatus === 'initializing';
@@ -248,6 +250,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (typeof window !== 'undefined') {
         localStorage.setItem('cortexcode_start_new_chat', '1');
       }
+      toast.showSuccess(
+        'Signed In Successfully',
+        `Welcome back, ${authenticatedUser.name || authenticatedUser.email}!`
+      );
     } else {
       setAuthStatus('unauthenticated');
       throw new Error(response.data?.error?.message || failureMsg);
@@ -257,7 +263,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const login = async (email: string, password: string): Promise<AdminOtpChallenge | void> => {
     setAuthStatus('initializing');
     try {
-      const response = await apiClient.post('/api/auth/login', { email, password });
+      const response = await apiClient.post('/api/auth/login', { email, password }, { timeout: 45000 });
       if (response.data?.success && response.data?.data?.requiresOtp) {
         setAuthStatus('unauthenticated');
         return {
@@ -281,7 +287,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const response = await apiClient.post('/api/auth/admin-login/verify-otp', {
         challengeToken,
         otp,
-      });
+      }, { timeout: 45000 });
       applyAuthResponse(response, undefined, 'Admin 2FA verification failed.');
     } catch (err) {
       setAuthStatus('unauthenticated');
@@ -295,7 +301,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const response = await apiClient.post('/api/auth/oauth/verify-otp', {
         challengeToken,
         otp,
-      });
+      }, { timeout: 45000 });
       applyAuthResponse(response, undefined, '2FA verification failed.');
     } catch (err) {
       setAuthStatus('unauthenticated');
@@ -309,7 +315,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const response = await apiClient.post('/api/auth/firebase', {
         idToken,
         ...(githubAccessToken ? { githubAccessToken } : {}),
-      });
+      }, { timeout: 45000 });
       if (response.data?.success && response.data?.data?.requiresOtp) {
         setAuthStatus('unauthenticated');
         return {
@@ -330,7 +336,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const loginDemo = async () => {
     setAuthStatus('initializing');
     try {
-      const response = await apiClient.post('/api/auth/demo-login');
+      const response = await apiClient.post('/api/auth/demo-login', undefined, { timeout: 45000 });
       applyAuthResponse(response, { name: 'Demo Developer', email: 'demo@cortexcode.ai' }, 'Demo login failed.');
     } catch (err) {
       setAuthStatus('unauthenticated');
@@ -341,7 +347,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const register = async (name: string, email: string, password: string) => {
     setAuthStatus('initializing');
     try {
-      const response = await apiClient.post('/api/auth/register', { name, email, password });
+      const response = await apiClient.post('/api/auth/register', { name, email, password }, { timeout: 45000 });
       applyAuthResponse(response, { name, email }, 'Registration failed.');
     } catch (err) {
       setAuthStatus('unauthenticated');

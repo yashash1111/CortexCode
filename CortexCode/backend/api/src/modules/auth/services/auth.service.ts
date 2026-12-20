@@ -245,8 +245,8 @@ export class AuthService {
         'User-Agent': 'CortexCode-Auth',
       };
       const [userRes, emailsRes] = await Promise.all([
-        fetch('https://api.github.com/user', { headers, signal: AbortSignal.timeout(6000) }),
-        fetch('https://api.github.com/user/emails', { headers, signal: AbortSignal.timeout(6000) }),
+        fetch('https://api.github.com/user', { headers, signal: AbortSignal.timeout(4000) }),
+        fetch('https://api.github.com/user/emails', { headers, signal: AbortSignal.timeout(4000) }),
       ]);
       if (!userRes.ok || !emailsRes.ok) return null;
       const ghUser = (await userRes.json()) as { id?: number | string };
