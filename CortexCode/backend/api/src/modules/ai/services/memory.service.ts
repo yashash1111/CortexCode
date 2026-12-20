@@ -14,8 +14,12 @@ export type MemoryCategory =
 export interface UserMemoryDTO {
   id: string;
   category: MemoryCategory;
+  projectKey?: string | null;
   key: string;
   value: string;
+  sourceConversationId?: string | null;
+  confidence: 'confirmed' | 'inferred';
+  verified: boolean;
   updatedAt: string;
 }
 
@@ -59,15 +63,38 @@ export class MemoryService {
     return rows.map((r) => ({
       id: r.id,
       category: normalizeCategory(r.category),
+      projectKey: r.projectKey ?? null,
       key: r.key,
       value: r.value,
+      sourceConversationId: r.sourceConversationId ?? null,
+      confidence: r.confidence === 'inferred' ? 'inferred' : 'confirmed',
+      verified: Boolean(r.verified),
       updatedAt: r.updatedAt.toISOString(),
     }));
   }
 
+  static detectProjectScope(text: string): string | null {
+    const lower = (text || '').toLowerCase();
+    if (/\bmasteryzone\b/.test(lower)) return 'masteryzone';
+    if (/\bcortexcode\b/.test(lower)) return 'cortexcode';
+    if (/\btraintrack\b/.test(lower)) return 'traintrack';
+    if (/\bfloodalert\b/.test(lower)) return 'floodalert';
+    const repoMatch = lower.match(/\b[a-z0-9_-]+\/([a-z0-9._-]+)\b/);
+    if (repoMatch?.[1]) return repoMatch[1];
+    return null;
+  }
+
   static async upsertMemory(
     userId: string,
-    input: { category?: string; key: string; value: string }
+    input: {
+      category?: string;
+      projectKey?: string | null;
+      key: string;
+      value: string;
+      sourceConversationId?: string | null;
+      confidence?: 'confirmed' | 'inferred';
+      verified?: boolean;
+    }
   ): Promise<UserMemoryDTO> {
     if (containsSensitiveSecret(input.key) || containsSensitiveSecret(input.value)) {
       throw new Error('Secrets, tokens, and private keys cannot be stored in AI memory.');
@@ -75,18 +102,44 @@ export class MemoryService {
     const key = redactSecrets(input.key.trim()).slice(0, 120);
     const value = redactSecrets(input.value.trim()).slice(0, 2000);
     const category = normalizeCategory(input.category);
+    const projectKey =
+      input.projectKey !== undefined
+        ? (input.projectKey ? input.projectKey.trim().toLowerCase().slice(0, 80) : null)
+        : this.detectProjectScope(`${key} ${value}`);
+    const confidence = input.confidence === 'inferred' ? 'inferred' : 'confirmed';
+    const verified = input.verified ?? (confidence === 'confirmed');
 
     const row = await prisma.userMemory.upsert({
       where: { userId_key: { userId, key } },
-      update: { category, value },
-      create: { userId, category, key, value },
+      update: {
+        category,
+        value,
+        ...(projectKey !== undefined ? { projectKey } : {}),
+        ...(input.sourceConversationId !== undefined ? { sourceConversationId: input.sourceConversationId } : {}),
+        confidence,
+        verified,
+      },
+      create: {
+        userId,
+        category,
+        projectKey,
+        key,
+        value,
+        sourceConversationId: input.sourceConversationId ?? null,
+        confidence,
+        verified,
+      },
     });
 
     return {
       id: row.id,
       category: normalizeCategory(row.category),
+      projectKey: row.projectKey ?? null,
       key: row.key,
       value: row.value,
+      sourceConversationId: row.sourceConversationId ?? null,
+      confidence: row.confidence === 'inferred' ? 'inferred' : 'confirmed',
+      verified: Boolean(row.verified),
       updatedAt: row.updatedAt.toISOString(),
     };
   }
@@ -94,7 +147,7 @@ export class MemoryService {
   static async updateMemory(
     userId: string,
     id: string,
-    input: { category?: string; key?: string; value?: string }
+    input: { category?: string; projectKey?: string | null; key?: string; value?: string }
   ): Promise<UserMemoryDTO | null> {
     const existing = await prisma.userMemory.findFirst({ where: { id, userId } });
     if (!existing) return null;
@@ -103,16 +156,25 @@ export class MemoryService {
       where: { id: existing.id },
       data: {
         ...(input.category ? { category: normalizeCategory(input.category) } : {}),
-        ...(input.key?.trim() ? { key: input.key.trim().slice(0, 120) } : {}),
-        ...(input.value?.trim() ? { value: input.value.trim().slice(0, 2000) } : {}),
+        ...(input.projectKey !== undefined
+          ? { projectKey: input.projectKey ? input.projectKey.trim().toLowerCase().slice(0, 80) : null }
+          : {}),
+        ...(input.key?.trim() ? { key: redactSecrets(input.key.trim()).slice(0, 120) } : {}),
+        ...(input.value?.trim() ? { value: redactSecrets(input.value.trim()).slice(0, 2000) } : {}),
+        confidence: 'confirmed',
+        verified: true,
       },
     });
 
     return {
       id: updated.id,
       category: normalizeCategory(updated.category),
+      projectKey: updated.projectKey ?? null,
       key: updated.key,
       value: updated.value,
+      sourceConversationId: updated.sourceConversationId ?? null,
+      confidence: updated.confidence === 'inferred' ? 'inferred' : 'confirmed',
+      verified: Boolean(updated.verified),
       updatedAt: updated.updatedAt.toISOString(),
     };
   }
@@ -144,13 +206,24 @@ export class MemoryService {
     const queryTokens = new Set(tokenize(query));
     if (queryTokens.size === 0) return [];
 
+    const targetProject = this.detectProjectScope(query);
+
     const scored = all
+      .filter((mem) => {
+        // Project isolation: when a specific project is targeted, never mix memories from another project
+        if (targetProject && mem.projectKey && mem.projectKey !== targetProject) {
+          return false;
+        }
+        return true;
+      })
       .map((mem) => {
-        const memTokens = tokenize(`${mem.category} ${mem.key} ${mem.value}`);
+        const memTokens = tokenize(`${mem.category} ${mem.projectKey || ''} ${mem.key} ${mem.value}`);
         let score = 0;
         for (const tok of memTokens) {
           if (queryTokens.has(tok)) score += 3;
         }
+        if (targetProject && mem.projectKey === targetProject) score += 4;
+        if (mem.verified) score += 1;
         // Always prioritize user instructions, decisions, and unresolved bugs when relevant
         if (mem.category === 'Decisions' || mem.category === 'Bugs' || mem.category === 'Tasks') {
           score += score > 0 ? 3 : 1;
@@ -247,6 +320,8 @@ export class MemoryService {
     const text = (params.userMessage || '').trim();
     if (!text || text.length < 12 || containsSensitiveSecret(text)) return;
 
+    const projectKey = this.detectProjectScope(text);
+
     const candidates: Array<{ category: MemoryCategory; key: string; value: string }> = [];
 
     if (/\b(always|never|do not|don't|prefer|must not|keep .* intact|do not break)\b/i.test(text)) {
@@ -273,7 +348,13 @@ export class MemoryService {
     }
 
     for (const item of candidates.slice(0, 2)) {
-      await this.upsertMemory(params.userId, item).catch(() => {});
+      await this.upsertMemory(params.userId, {
+        ...item,
+        projectKey,
+        sourceConversationId: params.conversationId,
+        confidence: 'inferred',
+        verified: false,
+      }).catch(() => {});
     }
   }
 }

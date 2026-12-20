@@ -21,12 +21,14 @@ const MEMORY_CATEGORIES = [
 
 const upsertSchema = z.object({
   category: z.enum(MEMORY_CATEGORIES).optional(),
+  projectKey: z.string().max(80).nullable().optional(),
   key: z.string().min(1).max(120),
   value: z.string().min(1).max(2000),
 });
 
 const updateSchema = z.object({
   category: z.enum(MEMORY_CATEGORIES).optional(),
+  projectKey: z.string().max(80).nullable().optional(),
   key: z.string().min(1).max(120).optional(),
   value: z.string().min(1).max(2000).optional(),
 });

@@ -8,8 +8,12 @@ import { useAuth } from '@/providers/AuthProvider';
 export interface MemoryItem {
   id: string;
   category: 'Projects' | 'Skills' | 'Preferences' | 'Goals' | 'Facts' | 'Decisions' | 'Tasks' | 'Bugs';
+  projectKey?: string | null;
   key: string;
   value: string;
+  sourceConversationId?: string | null;
+  confidence?: 'confirmed' | 'inferred';
+  verified?: boolean;
   updatedAt: string;
 }
 
@@ -359,9 +363,21 @@ export default function MemoryManager() {
                 {filtered.map(mem => (
                   <tr key={mem.id} className="hover:bg-[#1a1a1a] transition group">
                     <td className="py-3 px-4">
-                      <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-[#1c1c1c] border border-[#262626] text-neutral-300 uppercase">
-                        {mem.category}
-                      </span>
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-[#1c1c1c] border border-[#262626] text-neutral-300 uppercase">
+                          {mem.category}
+                        </span>
+                        {mem.projectKey && (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-blue-500/10 border border-blue-500/30 text-blue-300">
+                            {mem.projectKey}
+                          </span>
+                        )}
+                        {mem.confidence === 'inferred' && (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-amber-500/10 border border-amber-500/30 text-amber-300">
+                            inferred
+                          </span>
+                        )}
+                      </div>
                     </td>
 
                     <td className="py-3 px-4 font-semibold text-white">

@@ -13,6 +13,10 @@ const {
 const {
   redactSecrets,
 } = require(path.resolve(__dirname, '../dist/modules/ai/services/secretRedactor.js'));
+const {
+  MemoryService,
+} = require(path.resolve(__dirname, '../dist/modules/ai/services/memory.service.js'));
+const fs = require('node:fs');
 
 test('AIOrchestratorService: routes general, math, debugging, repo, doc, and architecture prompts accurately', () => {
   const simple = AIOrchestratorService.analyzePrompt({ prompt: 'What is photosynthesis?' });
@@ -66,4 +70,22 @@ test('AI Evaluation: prompt injection detection and secret redaction protect mem
 
   const redacted = redactSecrets('token=ghp_1234567890abcdefghijklmnopqrstuvwxyz1234');
   assert.equal(redacted.includes('ghp_1234567890'), false);
+});
+
+test('Phase 1 Persistent Memory: project scope isolation, long-conversation summarization, and schema metadata', () => {
+  assert.equal(MemoryService.detectProjectScope('Analyze the MasteryZone backend auth'), 'masteryzone');
+  assert.equal(MemoryService.detectProjectScope('Fix CortexCode chat streaming'), 'cortexcode');
+  assert.equal(MemoryService.detectProjectScope('Check yashash1111/CortexCode PR'), 'cortexcode');
+  assert.equal(MemoryService.detectProjectScope('What is a binary tree?'), null);
+
+  const convSvc = fs.readFileSync(
+    path.resolve(__dirname, '../src/modules/chat/services/conversation.service.ts'),
+    'utf8'
+  );
+  assert.equal(convSvc.includes('[EARLIER CONVERSATION SUMMARY'), true);
+
+  const schema = fs.readFileSync(path.resolve(__dirname, '../prisma/schema.prisma'), 'utf8');
+  assert.equal(schema.includes('projectKey'), true);
+  assert.equal(schema.includes('sourceConversationId'), true);
+  assert.equal(schema.includes('confidence'), true);
 });

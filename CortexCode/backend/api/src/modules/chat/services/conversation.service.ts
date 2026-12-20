@@ -302,10 +302,28 @@ export class ConversationService {
         conv.title = autoTitle;
       }
 
-      const priorHistory: GatewayMessage[] = conv.messages.slice(-12).map((m) => ({
-        role: m.role === 'assistant' ? 'assistant' : 'user',
-        content: m.content,
-      }));
+      const recentWindow = conv.messages.slice(-12);
+      const olderMessages = conv.messages.length > 12 ? conv.messages.slice(0, -12) : [];
+      const earlierSummary: GatewayMessage[] =
+        olderMessages.length > 0
+          ? [
+              {
+                role: 'system',
+                content: `[EARLIER CONVERSATION SUMMARY — ${olderMessages.length} prior messages]\n${olderMessages
+                  .slice(-10)
+                  .map((m) => `- ${m.role}: ${m.content.replace(/\s+/g, ' ').slice(0, 180)}`)
+                  .join('\n')}`,
+              },
+            ]
+          : [];
+
+      const priorHistory: GatewayMessage[] = [
+        ...earlierSummary,
+        ...recentWindow.map((m) => ({
+          role: (m.role === 'assistant' ? 'assistant' : 'user') as 'assistant' | 'user',
+          content: m.content,
+        })),
+      ];
 
       const userMsg = await tx.message.create({
         data: {

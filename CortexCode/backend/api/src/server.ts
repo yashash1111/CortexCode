@@ -38,6 +38,17 @@ async function ensureCriticalSchemaColumns() {
       CREATE INDEX IF NOT EXISTS "Message_feedback_feedbackUpdatedAt_idx"
         ON "Message"("feedback", "feedbackUpdatedAt");
     `);
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "UserMemory"
+        ADD COLUMN IF NOT EXISTS "projectKey" TEXT,
+        ADD COLUMN IF NOT EXISTS "sourceConversationId" TEXT,
+        ADD COLUMN IF NOT EXISTS "confidence" TEXT NOT NULL DEFAULT 'confirmed',
+        ADD COLUMN IF NOT EXISTS "verified" BOOLEAN NOT NULL DEFAULT true;
+    `);
+    await prisma.$executeRawUnsafe(`
+      CREATE INDEX IF NOT EXISTS "UserMemory_userId_projectKey_idx"
+        ON "UserMemory"("userId", "projectKey");
+    `);
   } catch (err: any) {
     console.warn('[SchemaGuard] Non-fatal startup schema check failed:', err?.message || err);
   }
