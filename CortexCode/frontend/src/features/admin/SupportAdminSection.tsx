@@ -27,6 +27,7 @@ import { UserAvatar } from '@/components/UserAvatar';
 import { useToast } from '@/providers/ToastProvider';
 import { SupportFilePicker } from '@/features/support/SupportFilePicker';
 import { SupportAttachmentViewer } from '@/features/support/SupportAttachmentViewer';
+import { SupportAttachmentThumb } from '@/features/support/SupportAttachmentThumb';
 import { applySentenceCaseChange } from '@/features/support/sentenceCase.mjs';
 import {
   SUPPORT_CATEGORY_LABELS,
@@ -34,7 +35,6 @@ import {
   SUPPORT_STATUS_META,
   formatFileSize,
   formatSupportDateTime,
-  resolveSupportAssetUrl,
   type SupportAttachment,
   type SupportTicketDetail,
   type SupportTicketSummary,
@@ -108,7 +108,6 @@ export function SupportAdminSection({
   const [internalNotesInput, setInternalNotesInput] = useState('');
 
   const [viewerState, setViewerState] = useState<{ attachments: SupportAttachment[]; index: number } | null>(null);
-  const [failedThumbIds, setFailedThumbIds] = useState<Record<string, boolean>>({});
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const detailAbortRef = useRef<AbortController | null>(null);
   const detailReqSeqRef = useRef(0);
@@ -125,7 +124,6 @@ export function SupportAdminSection({
     const seq = ++detailReqSeqRef.current;
 
     setLoadingDetail(true);
-    setFailedThumbIds({});
     try {
       const res = await apiClient.get(`/api/support/admin/tickets/${ticketId}`, {
         signal: controller.signal,
@@ -415,15 +413,8 @@ export function SupportAdminSection({
                                       : 'bg-[var(--bg-card)] border-[var(--border-default)] hover:border-[#2563EB]'
                                   }`}
                                 >
-                                  {isImg && !failedThumbIds[att.id] ? (
-                                    <img
-                                      src={resolveSupportAssetUrl(att.previewUrl)}
-                                      alt={att.fileName}
-                                      onError={() =>
-                                        setFailedThumbIds((prev) => ({ ...prev, [att.id]: true }))
-                                      }
-                                      className="w-9 h-9 rounded-lg object-cover shrink-0"
-                                    />
+                                  {isImg ? (
+                                    <SupportAttachmentThumb attachment={att} className="w-9 h-9 rounded-lg object-cover shrink-0" />
                                   ) : (
                                     <div className="w-9 h-9 rounded-lg bg-black/15 flex items-center justify-center shrink-0">
                                       <FileText className="w-4 h-4" />

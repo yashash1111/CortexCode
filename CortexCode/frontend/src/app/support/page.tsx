@@ -33,6 +33,7 @@ import NotificationBell from '@/components/NotificationBell';
 import UserAvatarDropdown from '@/components/UserAvatarDropdown';
 import { SupportFilePicker } from '@/features/support/SupportFilePicker';
 import { SupportAttachmentViewer } from '@/features/support/SupportAttachmentViewer';
+import { SupportAttachmentThumb } from '@/features/support/SupportAttachmentThumb';
 import { applySentenceCaseChange } from '@/features/support/sentenceCase.mjs';
 import {
   SUPPORT_CATEGORY_LABELS,
@@ -40,7 +41,6 @@ import {
   SUPPORT_STATUS_META,
   formatFileSize,
   formatSupportDateTime,
-  resolveSupportAssetUrl,
   type SupportAttachment,
   type SupportTicketDetail,
   type SupportTicketSummary,
@@ -87,7 +87,6 @@ function UserSupportCenterInner() {
 
   // Full-screen attachment viewer
   const [viewerState, setViewerState] = useState<{ attachments: SupportAttachment[]; index: number } | null>(null);
-  const [failedThumbIds, setFailedThumbIds] = useState<Record<string, boolean>>({});
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const detailAbortRef = useRef<AbortController | null>(null);
@@ -121,7 +120,6 @@ function UserSupportCenterInner() {
     const seq = ++detailReqSeqRef.current;
 
     setLoadingDetail(true);
-    setFailedThumbIds({});
     try {
       const res = await apiClient.get(`/api/support/tickets/${ticketId}`, {
         signal: controller.signal,
@@ -655,15 +653,8 @@ function UserSupportCenterInner() {
                                       : 'bg-white/15 border-white/25 hover:bg-white/25 text-white'
                                   }`}
                                 >
-                                  {isImg && !failedThumbIds[att.id] ? (
-                                    <img
-                                      src={resolveSupportAssetUrl(att.previewUrl)}
-                                      alt={att.fileName}
-                                      onError={() =>
-                                        setFailedThumbIds((prev) => ({ ...prev, [att.id]: true }))
-                                      }
-                                      className="w-9 h-9 rounded-lg object-cover shrink-0 border border-black/10"
-                                    />
+                                  {isImg ? (
+                                    <SupportAttachmentThumb attachment={att} />
                                   ) : (
                                     <div className="w-9 h-9 rounded-lg bg-black/15 flex items-center justify-center shrink-0">
                                       <FileText className="w-4 h-4" />

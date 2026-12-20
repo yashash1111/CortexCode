@@ -1055,64 +1055,66 @@ export class SupportService {
         timeZone: ticket.timezone || 'UTC',
       });
 
-      await prisma.supportTicket
+      void prisma.supportTicket
         .update({
           where: { id: ticket.id },
-          data: { emailDeliveryStatus: 'pending', lastEmailError: null },
+          data: { emailDeliveryStatus: 'queued', lastEmailError: null },
         })
         .catch(() => {});
 
-      try {
-        const notifyRes = await NotificationService.notify({
-          userId: ticket.user.id,
-          eventId: `support_user_reply_${msg.id}`,
-          type: 'system',
-          category: 'system',
-          critical: true,
-          channels: { inApp: true, email: true, push: true },
-          title: `Support Reply on ${ticket.ticketCode}`,
-          content: `CortexCode Support replied: "${(body || 'Sent an attachment').slice(0, 140)}"`,
-          link: `/support?ticket=${ticket.id}`,
-          metadata: {
-            ticketId: ticket.id,
-            ticketCode: ticket.ticketCode,
-            messageId: msg.id,
-            senderRole: 'admin',
-          },
-          email: buildSupportTicketEmail({
-            recipientName: ticket.user.name,
-            subject: `[${ticket.ticketCode}] New Reply from CortexCode Support — ${ticket.subject}`,
-            title: 'New Support Reply',
-            message: body || 'CortexCode Support attached supporting files for your request.',
-            ticketCode: ticket.ticketCode,
-            ticketSubject: ticket.subject,
-            status: nextStatus,
-            priority: ticket.priority,
-            replyTimestampText,
-            attachmentLinks,
-            ctaLabel: 'View Reply & Respond',
-            ctaPath: `/support?ticket=${ticket.id}`,
-          }),
-        });
-        if (notifyRes && !notifyRes.deduplicated) {
-          await prisma.supportTicket
+      void NotificationService.notify({
+        userId: ticket.user.id,
+        eventId: `support_user_reply_${msg.id}`,
+        type: 'system',
+        category: 'system',
+        critical: true,
+        channels: { inApp: true, email: true, push: true },
+        title: `Support Reply on ${ticket.ticketCode}`,
+        content: `CortexCode Support replied: "${(body || 'Sent an attachment').slice(0, 140)}"`,
+        link: `/support?ticket=${ticket.id}`,
+        metadata: {
+          ticketId: ticket.id,
+          ticketCode: ticket.ticketCode,
+          messageId: msg.id,
+          senderRole: 'admin',
+        },
+        email: buildSupportTicketEmail({
+          recipientName: ticket.user.name,
+          subject: `[${ticket.ticketCode}] New Reply from CortexCode Support — ${ticket.subject}`,
+          title: 'New Support Reply',
+          message: body || 'CortexCode Support attached supporting files for your request.',
+          ticketCode: ticket.ticketCode,
+          ticketSubject: ticket.subject,
+          status: nextStatus,
+          priority: ticket.priority,
+          replyTimestampText,
+          attachmentLinks,
+          ctaLabel: 'View Reply & Respond',
+          ctaPath: `/support?ticket=${ticket.id}`,
+        }),
+      })
+        .then((notifyRes) => {
+          if (notifyRes && !notifyRes.deduplicated) {
+            return prisma.supportTicket
+              .update({
+                where: { id: ticket.id },
+                data: { emailDeliveryStatus: 'sent', lastEmailSentAt: new Date(), lastEmailError: null },
+              })
+              .catch(() => {});
+          }
+          return undefined;
+        })
+        .catch((emailErr: any) => {
+          return prisma.supportTicket
             .update({
               where: { id: ticket.id },
-              data: { emailDeliveryStatus: 'sent', lastEmailSentAt: new Date(), lastEmailError: null },
+              data: {
+                emailDeliveryStatus: 'failed',
+                lastEmailError: String(emailErr?.message || 'Notification dispatch failed').slice(0, 300),
+              },
             })
             .catch(() => {});
-        }
-      } catch (emailErr: any) {
-        await prisma.supportTicket
-          .update({
-            where: { id: ticket.id },
-            data: {
-              emailDeliveryStatus: 'failed',
-              lastEmailError: String(emailErr?.message || 'Notification dispatch failed').slice(0, 300),
-            },
-          })
-          .catch(() => {});
-      }
+        });
     }
 
     return this.getAdminTicketDetail(adminCtx.userId, ticket.id);

@@ -358,6 +358,20 @@ test('Settings performance & Logo consistency: lazy per-section loading and unif
   assert.equal(githubSettingsSrc.includes('<GitHubLogo'), true);
 });
 
+test('Support thumbnails & non-blocking reply email: authenticated fallback and per-reply notification', () => {
+  const thumbSrc = readRepo('frontend/src/features/support/SupportAttachmentThumb.tsx');
+  const adminSupportSrc = readRepo('frontend/src/features/admin/SupportAdminSection.tsx');
+  const userSupportSrc = readRepo('frontend/src/app/support/page.tsx');
+  const supportSvcSrc = readRepo('backend/api/src/modules/support/support.service.ts');
+
+  assert.equal(thumbSrc.includes('toDirectAttachmentPath'), true);
+  assert.equal(thumbSrc.includes("responseType: 'blob'"), true);
+  assert.equal(adminSupportSrc.includes('<SupportAttachmentThumb'), true);
+  assert.equal(userSupportSrc.includes('<SupportAttachmentThumb'), true);
+  assert.equal(supportSvcSrc.includes('void NotificationService.notify('), true);
+  assert.equal(supportSvcSrc.includes('eventId: `support_user_reply_${msg.id}`'), true);
+});
+
 test('OTP validation performance & safety: non-blocking audit/metadata updates, parallel session revocation, and UI dedup', () => {
   const authSvc = readRepo('backend/api/src/modules/auth/services/auth.service.ts');
   const authCtrl = readRepo('backend/api/src/modules/auth/controllers/auth.controller.ts');
