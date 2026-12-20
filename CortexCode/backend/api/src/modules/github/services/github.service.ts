@@ -14,34 +14,55 @@ export class GitHubService {
 
   private static async upsertAccountFromToken(userId: string, token: string) {
     const githubUser = await GitHubClient.getAuthenticatedUser(token);
+    const githubUserId = githubUser.id.toString();
     const accessTokenEncrypted = encryptToken(token);
 
-    const account = await prisma.gitHubAccount.upsert({
-      where: { userId },
-      update: {
-        githubUserId: githubUser.id.toString(),
-        username: githubUser.login,
-        accessTokenEncrypted,
-        avatarUrl: githubUser.avatar_url,
-      },
-      create: {
-        userId,
-        githubUserId: githubUser.id.toString(),
-        username: githubUser.login,
-        accessTokenEncrypted,
-        avatarUrl: githubUser.avatar_url,
-      },
-      select: {
-        id: true,
-        userId: true,
-        githubUserId: true,
-        username: true,
-        avatarUrl: true,
-        createdAt: true,
-        updatedAt: true,
-      },
+    let previousOwnerId: string | null = null;
+
+    const account = await prisma.$transaction(async (tx) => {
+      // If this GitHub account was previously linked to another CortexCode user,
+      // transfer ownership atomically now that the current user proved live OAuth/PAT ownership.
+      const existingByGithub = await tx.gitHubAccount.findUnique({
+        where: { githubUserId },
+        select: { id: true, userId: true },
+      });
+      if (existingByGithub && existingByGithub.userId !== userId) {
+        previousOwnerId = existingByGithub.userId;
+        await tx.gitHubAccount.delete({
+          where: { id: existingByGithub.id },
+        });
+      }
+
+      return tx.gitHubAccount.upsert({
+        where: { userId },
+        update: {
+          githubUserId,
+          username: githubUser.login,
+          accessTokenEncrypted,
+          avatarUrl: githubUser.avatar_url,
+        },
+        create: {
+          userId,
+          githubUserId,
+          username: githubUser.login,
+          accessTokenEncrypted,
+          avatarUrl: githubUser.avatar_url,
+        },
+        select: {
+          id: true,
+          userId: true,
+          githubUserId: true,
+          username: true,
+          avatarUrl: true,
+          createdAt: true,
+          updatedAt: true,
+        },
+      });
     });
 
+    if (previousOwnerId) {
+      this.invalidateUserRepoCache(previousOwnerId);
+    }
     this.invalidateUserRepoCache(userId);
 
     emitRealtimeEvent({

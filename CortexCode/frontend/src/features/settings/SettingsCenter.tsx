@@ -30,7 +30,8 @@ import {
 import { apiClient } from '@/lib/apiClient';
 import { getRealtimeSocket, type RealtimeAdminEvent } from '@/lib/socketClient';
 import { useTheme, type AccentColor, type DensityMode, type ThemeMode } from '@/providers/ThemeProvider';
-import { requestFcmPushToken } from '@/lib/firebase';
+import { useToast } from '@/providers/ToastProvider';
+import { requestFcmPushToken, signInWithGitHubFirebase } from '@/lib/firebase';
 import {
   changeAccountPassword,
   deleteUserAccount,
@@ -87,7 +88,9 @@ function formatBytes(bytes: number) {
 
 export function SettingsCenter() {
   const { theme: activeTheme, setTheme, setAccentColor, setDensity, setReducedMotion, applyPreferences } = useTheme();
+  const toast = useToast();
   const [section, setSection] = useState<SettingsSectionId>('account');
+  const [githubConnecting, setGithubConnecting] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -1011,12 +1014,64 @@ function getSettingsErr(err: unknown, fallback: string): string {
                     </div>
                   </div>
                 </div>
-                <Link
-                  href="/settings/github"
-                  className="px-3 py-1.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-default)] font-semibold"
-                >
-                  {connected?.github?.connected ? 'Manage' : 'Connect'}
-                </Link>
+                <div className="flex items-center gap-2 shrink-0">
+                  {!connected?.github?.connected && (
+                    <button
+                      type="button"
+                      disabled={githubConnecting}
+                      onClick={async () => {
+                        setGithubConnecting(true);
+                        try {
+                          const oauthRes = await signInWithGitHubFirebase({ includeRepoScope: true });
+                          if (!oauthRes?.githubAccessToken) {
+                            throw new Error('GitHub sign-in was cancelled or did not return a token.');
+                          }
+                          const tokenRes = await apiClient.post(
+                            '/api/github/connect-token',
+                            { token: oauthRes.githubAccessToken },
+                            { timeout: 20000 }
+                          );
+                          const acc = tokenRes.data?.data;
+                          if (tokenRes.data?.success && acc) {
+                            setConnected((prev) => ({
+                              ...(prev || {
+                                emailPassword: { connected: true, email: null },
+                                google: { connected: false, email: null },
+                                github: { connected: false, username: null, avatarUrl: null, connectedAt: null },
+                              }),
+                              github: {
+                                connected: true,
+                                username: acc.username,
+                                avatarUrl: acc.avatarUrl || null,
+                                connectedAt: acc.updatedAt || new Date().toISOString(),
+                              },
+                            }));
+                            toast.showSuccess('GitHub Connected', `Connected as @${acc.username}. AI Chat can now access your repositories.`);
+                          }
+                        } catch (err: unknown) {
+                          const msg = getSettingsErr(err, 'Could not connect GitHub. Try Manage to use a Personal Access Token.');
+                          toast.showError('GitHub Connection Failed', msg);
+                        } finally {
+                          setGithubConnecting(false);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#24292F] hover:bg-[#1b1f23] text-white font-semibold cursor-pointer disabled:opacity-60 transition"
+                    >
+                      {githubConnecting ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <GitHubLogo className="w-3.5 h-3.5" />
+                      )}
+                      {githubConnecting ? 'Connecting...' : 'Connect GitHub'}
+                    </button>
+                  )}
+                  <Link
+                    href="/settings/github"
+                    className="px-3 py-1.5 rounded-xl bg-[var(--bg-card)] border border-[var(--border-default)] font-semibold hover:bg-[var(--bg-hover)] transition"
+                  >
+                    {connected?.github?.connected ? 'Manage' : 'Options'}
+                  </Link>
+                </div>
               </div>
 
               <div className="p-4 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] flex items-center justify-between gap-3">

@@ -29,8 +29,13 @@ export class GitHubController {
       const account = await GitHubService.connectWithToken(userId, token);
       return res.json({ success: true, data: account });
     } catch (error: any) {
+      console.error('[GitHubController.connectToken] Failed:', error?.message || error);
       const status = typeof error?.status === 'number' ? error.status : 400;
-      return res.status(status).json({ success: false, error: { message: error.message || 'Invalid GitHub token' } });
+      const rawMsg = typeof error?.message === 'string' ? error.message : '';
+      const safeMsg = /prisma\.|invocation|Unique constraint/i.test(rawMsg)
+        ? 'Could not link this GitHub account right now. Please try again.'
+        : rawMsg || 'Invalid GitHub token';
+      return res.status(status).json({ success: false, error: { message: safeMsg } });
     }
   }
 
