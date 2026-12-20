@@ -61,16 +61,37 @@ async function recordProfileActivity(params: {
 export const AVATAR_UPLOAD_DIR = path.resolve(__dirname, '../../../../uploads/avatars');
 const LOCAL_AVATAR_PREFIX = '/api/profile/avatar/';
 
-const optionalUrlSchema = z
-  .string()
-  .trim()
-  .max(255)
-  .refine(
-    (val) => val === '' || /^https?:\/\/.+/i.test(val),
-    { message: 'URL must start with http:// or https://' }
-  )
-  .optional()
-  .nullable();
+const optionalUrlSchema = z.preprocess(
+  (raw) => {
+    if (raw === null || raw === undefined) return raw;
+    if (typeof raw !== 'string') return raw;
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    // Auto-prepend https:// for bare domains/handles (e.g. github.com/user) while leaving explicit schemes intact
+    if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:/i.test(trimmed)) {
+      return `https://${trimmed}`;
+    }
+    return trimmed;
+  },
+  z
+    .string()
+    .max(1024, 'URL must contain at most 1024 character(s)')
+    .refine(
+      (val) => {
+        if (val === '') return true;
+        if (!/^https?:\/\/.+/i.test(val) || /\s/.test(val)) return false;
+        try {
+          const parsed = new URL(val);
+          return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname.includes('.');
+        } catch {
+          return false;
+        }
+      },
+      { message: 'Please enter a valid URL (e.g. https://github.com/username)' }
+    )
+    .optional()
+    .nullable()
+);
 
 export const updateProfileSchema = z.object({
   name: z.string().trim().min(1, 'Full name is required').max(100, 'Full name must be under 100 characters'),
