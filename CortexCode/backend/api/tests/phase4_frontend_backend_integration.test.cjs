@@ -747,6 +747,96 @@ test('Secondary Admin: durable outbox OTP/invite/create, no plaintext password i
   assert.equal(adminSectionUi.includes('onRefreshAdmins?.()'), true);
 });
 
+test('Email Infrastructure: missing outbox recovery, exact sender domain, out-of-order webhook guard, and resume critical email', async () => {
+  const prisma = require(path.resolve(__dirname, '../dist/config/prisma.js')).default;
+  const { NotificationService } = require(
+    path.resolve(__dirname, '../dist/modules/notifications/services/notification.service.js')
+  );
+  const { EmailOutboxService } = require(
+    path.resolve(__dirname, '../dist/modules/notifications/services/emailOutbox.service.js')
+  );
+  const { extractEmailDomain, shouldTransitionEmailStatus } = require(
+    path.resolve(__dirname, '../dist/modules/notifications/services/emailDispatcher.service.js')
+  );
+
+  // 1. Exact sender domain extraction & out-of-order webhook monotonic transition guard
+  assert.equal(extractEmailDomain('CortexCode <noreply@mail.cortexcode.dev>'), 'mail.cortexcode.dev');
+  assert.equal(extractEmailDomain('plain@example.org'), 'example.org');
+  assert.equal(shouldTransitionEmailStatus('delivered', 'sent'), false);
+  assert.equal(shouldTransitionEmailStatus('delivered', 'delayed'), false);
+  assert.equal(shouldTransitionEmailStatus('provider_accepted', 'delivered'), true);
+  assert.equal(shouldTransitionEmailStatus('delivered', 'bounced'), true);
+
+  // 2. Resume completion notification is critical so optional AI prefs cannot suppress it
+  const resumeSrc = readRepo('backend/api/src/modules/resume-analyzer/services/resumePipeline.ts');
+  assert.equal(resumeSrc.includes('critical: true'), true);
+
+  // 3. Existing notification with missing EmailOutboxJob recovers and dispatches the missing job
+  const origFindUser = prisma.user.findUnique;
+  const origFindNotif = prisma.notification.findUnique;
+  const origFindJob = prisma.emailOutboxJob.findUnique;
+  const origEnqueue = EmailOutboxService.enqueue;
+  const origProcessNow = EmailOutboxService.processJobNow;
+
+  let recoveredEventId = null;
+  let processedJobId = null;
+
+  prisma.user.findUnique = async () => ({
+    id: 'user-rec-1',
+    email: 'recover@example.com',
+    name: 'Recover User',
+    preferences: { emailNotifications: true },
+    accountStatus: 'active',
+  });
+  prisma.notification.findUnique = async () => ({
+    id: 'notif-existing-1',
+    userId: 'user-rec-1',
+    eventId: 'auth_welcome_user-rec-1',
+  });
+  prisma.emailOutboxJob.findUnique = async () => null;
+  EmailOutboxService.enqueue = async (input) => {
+    recoveredEventId = input.eventId;
+    return {
+      job: {
+        id: 'recovered-job-1',
+        eventId: input.eventId,
+        status: 'queued',
+        provider: null,
+        providerMessageId: null,
+        lastError: null,
+      },
+      deduplicated: false,
+    };
+  };
+  EmailOutboxService.processJobNow = async (jobId) => {
+    processedJobId = jobId;
+    return { success: true, provider: 'resend_api', providerMessageId: 're_rec_1' };
+  };
+
+  try {
+    const res = await NotificationService.notify({
+      userId: 'user-rec-1',
+      eventId: 'auth_welcome_user-rec-1',
+      type: 'system',
+      category: 'auth',
+      critical: true,
+      title: 'Welcome',
+      content: 'Welcome to CortexCode',
+      email: { subject: 'Welcome', html: '<p>Hi</p>', text: 'Hi' },
+    });
+    const emailRes = await res?.emailDeliveryPromise;
+    assert.equal(recoveredEventId, 'auth_welcome_user-rec-1');
+    assert.equal(processedJobId, 'recovered-job-1');
+    assert.equal(emailRes?.success, true);
+  } finally {
+    prisma.user.findUnique = origFindUser;
+    prisma.notification.findUnique = origFindNotif;
+    prisma.emailOutboxJob.findUnique = origFindJob;
+    EmailOutboxService.enqueue = origEnqueue;
+    EmailOutboxService.processJobNow = origProcessNow;
+  }
+});
+
 test.after(async () => {
   try {
     const { closeRedisConnection } = require(path.resolve(__dirname, '../dist/config/redis.js'));

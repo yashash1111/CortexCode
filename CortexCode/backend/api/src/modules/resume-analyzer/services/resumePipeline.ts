@@ -155,11 +155,13 @@ export async function processResumeAnalysisPipeline(params: {
     });
 
     const userRow = await prisma.user.findUnique({ where: { id: params.userId }, select: { name: true } });
-    void NotificationService.notify({
+    await NotificationService.notify({
       userId: params.userId,
       eventId: `resume_done_${analysisId}`,
       type: 'ai',
       category: 'resume',
+      critical: true,
+      channels: { inApp: true, email: true, push: true },
       title: 'Resume Analysis Complete',
       content: `Your resume analysis scored ${analysis.overallScore ?? 'N/A'}% overall and ${analysis.atsScore ?? 'N/A'}% ATS.`,
       link: `/resume-analyzer?id=${analysisId}`,
@@ -173,8 +175,11 @@ export async function processResumeAnalysisPipeline(params: {
           { label: 'ATS Score', value: `${analysis.atsScore ?? 'N/A'}%` },
         ],
         ctaLabel: 'View Resume Report',
+        ctaUrl: `${(process.env.FRONTEND_URL || process.env.CLIENT_URL || 'https://cortexcode-frontend.vercel.app').replace(/\/+$/, '')}/resume-analyzer?id=${analysisId}`,
       }),
-    }).catch(() => {});
+    }).catch((notifyErr) => {
+      console.error('[ResumePipeline] Failed to enqueue completion notification:', notifyErr?.message || notifyErr);
+    });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Resume processing failed.';
     await prisma.resumeAnalysis

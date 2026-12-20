@@ -130,16 +130,8 @@ async function runEmailWithRetry(
 export class NotificationService {
   static async notify(input: NotifyInput) {
     const eventId = input.eventId || `evt_${crypto.randomUUID()}`;
-
-    // Idempotency check
-    const existing = await prisma.notification.findUnique({ where: { eventId } });
-    if (existing) {
-      return {
-        notification: existing,
-        deduplicated: true,
-        emailDeliveryPromise: Promise.resolve<EmailDispatchResult | null>(null),
-      };
-    }
+    const ticketId =
+      typeof input.metadata?.ticketId === 'string' ? input.metadata.ticketId : undefined;
 
     const user = await prisma.user.findUnique({
       where: { id: input.userId },
@@ -157,23 +149,172 @@ export class NotificationService {
     const wantEmail = Boolean(input.email) && (input.channels?.email ?? true) && (input.critical || (prefs.emailNotifications && categoryAllowed));
     const wantPush = (input.channels?.push ?? true) && (input.critical || (prefs.pushNotifications && categoryAllowed));
 
-    let notification = null;
-    if (wantInApp) {
-      notification = await prisma.notification.create({
-        data: {
-          userId: user.id,
-          eventId,
-          type: input.type,
-          category: input.category,
-          title: input.title,
-          content: input.content,
-          link: input.link || null,
-          emailStatus: wantEmail ? 'queued' : 'skipped',
-          pushStatus: wantPush ? 'queued' : 'skipped',
-          metadata: (input.metadata || {}) as Prisma.InputJsonValue,
-        },
+    // Idempotency check WITH missing-outbox recovery (Phase 1 fix)
+    const existing = await prisma.notification.findUnique({ where: { eventId } });
+    if (existing) {
+      let emailDeliveryPromise: Promise<EmailDispatchResult | null> = Promise.resolve(null);
+      if (wantEmail && input.email) {
+        const existingJob = await prisma.emailOutboxJob
+          .findUnique({
+            where: { eventId },
+            select: { id: true, status: true, provider: true, providerMessageId: true, lastError: true },
+          })
+          .catch(() => null);
+
+        if (!existingJob) {
+          // Recover missing outbox job using original eventId and verified recipient
+          emailDeliveryPromise = EmailOutboxService.enqueue({
+            eventId,
+            notificationId: existing.id,
+            userId: user.id,
+            supportTicketId: ticketId,
+            to: user.email,
+            subject: input.email.subject,
+            html: input.email.html,
+            text: input.email.text,
+            attachments: input.email.attachments,
+            tags: [
+              { name: 'category', value: input.category },
+              { name: 'event_id', value: eventId },
+            ],
+          }).then(({ job }) => EmailOutboxService.processJobNow(job.id));
+          void emailDeliveryPromise.catch(() => {});
+        } else if (existingJob.status === 'queued') {
+          emailDeliveryPromise = EmailOutboxService.processJobNow(existingJob.id);
+          void emailDeliveryPromise.catch(() => {});
+        } else {
+          if (ticketId) {
+            void EmailOutboxService.reconcileSupportTicketStatus(
+              ticketId,
+              existingJob.status,
+              existingJob.lastError
+            );
+          }
+          emailDeliveryPromise = Promise.resolve({
+            success: existingJob.status === 'provider_accepted' || existingJob.status === 'delivered',
+            provider: (existingJob.provider as EmailDispatchResult['provider']) || 'smtp',
+            providerMessageId: existingJob.providerMessageId || undefined,
+            skippedDuplicate: true,
+            error: existingJob.lastError || undefined,
+          });
+        }
+      }
+
+      return {
+        notification: existing,
+        deduplicated: true,
+        emailDeliveryPromise,
+      };
+    }
+
+    const serializedAttachments =
+      wantEmail && input.email?.attachments && input.email.attachments.length > 0
+        ? input.email.attachments.map((att) => ({
+            filename: att.filename,
+            contentBase64: att.content.toString('base64'),
+            contentType: att.contentType,
+          }))
+        : undefined;
+
+    let notification: Awaited<ReturnType<typeof prisma.notification.create>> | null = null;
+    let outboxJobId: string | null = null;
+
+    // Atomically persist Notification + EmailOutboxJob in one transaction when both are needed
+    try {
+      const txResult = await prisma.$transaction(async (tx) => {
+        let createdNotif = null;
+        if (wantInApp) {
+          createdNotif = await tx.notification.create({
+            data: {
+              userId: user.id,
+              eventId,
+              type: input.type,
+              category: input.category,
+              title: input.title,
+              content: input.content,
+              link: input.link || null,
+              emailStatus: wantEmail ? 'queued' : 'skipped',
+              pushStatus: wantPush ? 'queued' : 'skipped',
+              metadata: (input.metadata || {}) as Prisma.InputJsonValue,
+            },
+          });
+        }
+
+        let createdJobId: string | null = null;
+        if (wantEmail && input.email) {
+          const createdJob = await tx.emailOutboxJob.create({
+            data: {
+              eventId,
+              notificationId: createdNotif?.id || null,
+              userId: user.id,
+              supportTicketId: ticketId || null,
+              to: user.email,
+              subject: input.email.subject,
+              html: input.email.html,
+              text: input.email.text,
+              tags: [
+                { name: 'category', value: input.category },
+                { name: 'event_id', value: eventId },
+              ] as Prisma.InputJsonValue,
+              attachments: serializedAttachments as unknown as Prisma.InputJsonValue | undefined,
+              status: 'queued',
+              maxAttempts: 5,
+              nextAttemptAt: new Date(),
+            },
+            select: { id: true },
+          });
+          createdJobId = createdJob.id;
+        }
+
+        return { createdNotif, createdJobId };
       });
 
+      notification = txResult.createdNotif;
+      outboxJobId = txResult.createdJobId;
+    } catch (err: any) {
+      if (err?.code === 'P2002') {
+        // Concurrent request created the notification/outbox job first; recover/reconcile safely
+        const concurrentNotif = await prisma.notification.findUnique({ where: { eventId } });
+        const concurrentJob = await prisma.emailOutboxJob.findUnique({
+          where: { eventId },
+          select: { id: true, status: true, provider: true, providerMessageId: true, lastError: true },
+        });
+        if (!concurrentJob && wantEmail && input.email) {
+          const { job } = await EmailOutboxService.enqueue({
+            eventId,
+            notificationId: concurrentNotif?.id,
+            userId: user.id,
+            supportTicketId: ticketId,
+            to: user.email,
+            subject: input.email.subject,
+            html: input.email.html,
+            text: input.email.text,
+            attachments: input.email.attachments,
+          });
+          const p = EmailOutboxService.processJobNow(job.id);
+          void p.catch(() => {});
+          return { notification: concurrentNotif, deduplicated: true, emailDeliveryPromise: p };
+        }
+        return {
+          notification: concurrentNotif,
+          deduplicated: true,
+          emailDeliveryPromise: Promise.resolve(
+            concurrentJob
+              ? {
+                  success: concurrentJob.status === 'provider_accepted' || concurrentJob.status === 'delivered',
+                  provider: (concurrentJob.provider as EmailDispatchResult['provider']) || 'smtp',
+                  providerMessageId: concurrentJob.providerMessageId || undefined,
+                  skippedDuplicate: true,
+                  error: concurrentJob.lastError || undefined,
+                }
+              : null
+          ),
+        };
+      }
+      throw err;
+    }
+
+    if (notification) {
       // Mirror to Firestore user-scoped inbox asynchronously
       void FirebaseAdminService.syncNotificationToFirestore(user.id, notification);
 
@@ -202,39 +343,10 @@ export class NotificationService {
       });
     }
 
-    // Enqueue email in durable PostgreSQL outbox and trigger immediate dispatch
+    // Trigger immediate outbox processing (worker also retries durably across restarts)
     let emailDeliveryPromise: Promise<EmailDispatchResult | null> = Promise.resolve(null);
-    if (wantEmail && input.email) {
-      const emailPayload = input.email;
-      const notifId = notification?.id;
-      const ticketId =
-        typeof input.metadata?.ticketId === 'string' ? input.metadata.ticketId : undefined;
-      emailDeliveryPromise = EmailOutboxService.enqueue({
-        eventId,
-        notificationId: notifId,
-        userId: user.id,
-        supportTicketId: ticketId,
-        to: user.email,
-        subject: emailPayload.subject,
-        html: emailPayload.html,
-        text: emailPayload.text,
-        attachments: emailPayload.attachments,
-        tags: [
-          { name: 'category', value: input.category },
-          { name: 'event_id', value: eventId },
-        ],
-      }).then(async ({ job, deduplicated }) => {
-        if (deduplicated) {
-          return {
-            success: job.status === 'provider_accepted' || job.status === 'delivered',
-            provider: (job.provider as EmailDispatchResult['provider']) || 'smtp',
-            providerMessageId: job.providerMessageId || undefined,
-            skippedDuplicate: true,
-            error: job.lastError || undefined,
-          };
-        }
-        return EmailOutboxService.processJobNow(job.id);
-      });
+    if (outboxJobId) {
+      emailDeliveryPromise = EmailOutboxService.processJobNow(outboxJobId);
       void emailDeliveryPromise.catch(() => {});
     }
 

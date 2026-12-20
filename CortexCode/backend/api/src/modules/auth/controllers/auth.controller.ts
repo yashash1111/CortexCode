@@ -65,8 +65,8 @@ export class AuthController {
         data: { email: user.email, name: user.name },
       });
 
-      // Trigger Welcome & Verification Notification (in-app + Resend email)
-      void NotificationService.notify({
+      // Trigger Welcome & Verification Notification (atomic Notification + durable EmailOutboxJob)
+      await NotificationService.notify({
         userId: user.id,
         eventId: `auth_welcome_${user.id}`,
         type: 'system',
@@ -75,6 +75,7 @@ export class AuthController {
         content: 'Your account is active. Verify your email and configure your notification preferences.',
         link: '/workspace',
         critical: true,
+        channels: { inApp: true, email: true, push: true },
         email: buildWelcomeEmail(user.name),
       }).catch(console.error);
 
@@ -106,7 +107,7 @@ export class AuthController {
           ipAddress: req.ip,
         });
 
-        const emailRes = await EmailDispatcherService.sendEmail({
+        const { job } = await EmailOutboxService.enqueue({
           eventId: `admin_login_otp_${challenge.challengeId}`,
           userId: adminUser.id,
           to: adminUser.email,
@@ -121,9 +122,11 @@ export class AuthController {
           `,
           text: `Your CortexCode Admin 2FA verification code is ${challenge.otpCode}. It expires in ${OTP_VALIDITY_SECONDS} seconds.`,
           tags: [{ name: 'category', value: 'admin_login_otp' }],
+          maxAttempts: 2,
         });
+        const emailRes = await EmailOutboxService.processJobNow(job.id, { interactiveFast: true });
 
-        if (!emailRes.success) {
+        if (!emailRes?.success) {
           return res.status(503).json({
             success: false,
             error: {
@@ -269,7 +272,7 @@ export class AuthController {
         ipAddress: req.ip,
       });
 
-      const emailRes = await EmailDispatcherService.sendEmail({
+      const { job } = await EmailOutboxService.enqueue({
         eventId: `admin_login_otp_${challenge.challengeId}`,
         userId: adminUser.id,
         to: adminUser.email,
@@ -283,9 +286,11 @@ export class AuthController {
         `,
         text: `Your new CortexCode Admin 2FA verification code is ${challenge.otpCode}. It expires in ${OTP_VALIDITY_SECONDS} seconds.`,
         tags: [{ name: 'category', value: 'admin_login_otp' }],
+        maxAttempts: 2,
       });
+      const emailRes = await EmailOutboxService.processJobNow(job.id, { interactiveFast: true });
 
-      if (!emailRes.success) {
+      if (!emailRes?.success) {
         return res.status(503).json({
           success: false,
           error: { message: 'Unable to send verification email right now. Please try again shortly.' },
@@ -350,7 +355,7 @@ export class AuthController {
           ipAddress: req.ip,
         });
 
-        const emailRes = await EmailDispatcherService.sendEmail({
+        const { job } = await EmailOutboxService.enqueue({
           eventId: `oauth_2fa_otp_${challenge.challengeId}`,
           userId: oauthUser.id,
           to: oauthUser.email,
@@ -365,13 +370,15 @@ export class AuthController {
           `,
           text: `Your CortexCode GitHub 2FA code is: ${challenge.otpCode} (valid for ${challenge.expiresInSeconds} seconds).`,
           tags: [{ name: 'category', value: 'oauth_2fa_otp' }],
+          maxAttempts: 2,
         });
+        const emailRes = await EmailOutboxService.processJobNow(job.id, { interactiveFast: true });
 
-        if (!emailRes.success) {
+        if (!emailRes?.success) {
           console.error('[AuthController.firebaseLogin] OAuth 2FA OTP email delivery failed:', {
             userId: oauthUser.id,
-            provider: emailRes.provider,
-            error: emailRes.error,
+            provider: emailRes?.provider,
+            error: emailRes?.error,
           });
           await prisma.authChallenge
             .updateMany({
@@ -516,7 +523,7 @@ export class AuthController {
         ipAddress: req.ip,
       });
 
-      const emailRes = await EmailDispatcherService.sendEmail({
+      const { job } = await EmailOutboxService.enqueue({
         eventId: `oauth_2fa_otp_${challenge.challengeId}`,
         userId: oauthUser.id,
         to: oauthUser.email,
@@ -530,13 +537,15 @@ export class AuthController {
         `,
         text: `Your new CortexCode GitHub 2FA code is: ${challenge.otpCode} (valid for ${challenge.expiresInSeconds} seconds).`,
         tags: [{ name: 'category', value: 'oauth_2fa_otp' }],
+        maxAttempts: 2,
       });
+      const emailRes = await EmailOutboxService.processJobNow(job.id, { interactiveFast: true });
 
-      if (!emailRes.success) {
+      if (!emailRes?.success) {
         console.error('[AuthController.resendOAuthOtp] OAuth 2FA OTP resend failed:', {
           userId: oauthUser.id,
-          provider: emailRes.provider,
-          error: emailRes.error,
+          provider: emailRes?.provider,
+          error: emailRes?.error,
         });
         await prisma.authChallenge
           .updateMany({

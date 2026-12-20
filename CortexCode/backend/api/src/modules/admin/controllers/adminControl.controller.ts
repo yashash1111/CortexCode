@@ -574,4 +574,20 @@ export class AdminControlController {
       });
     }
   }
+
+  static async retryEmailOutboxJob(req: Request, res: Response) {
+    try {
+      const jobId = String(req.params.jobId || '').trim();
+      if (!jobId) {
+        return res.status(400).json({ success: false, error: { message: 'Outbox jobId is required.' } });
+      }
+      const result = await EmailOutboxService.retryFailedJob(jobId);
+      return res.status(result.ok ? 200 : 400).json({ success: result.ok, data: result });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        error: { message: err?.message || 'Failed to retry email outbox job.' },
+      });
+    }
+  }
 }

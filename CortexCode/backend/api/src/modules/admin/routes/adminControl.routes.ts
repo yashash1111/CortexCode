@@ -44,6 +44,7 @@ router.get('/notifications', requireAdminPermission('monitoring.read'), AdminCon
 router.get('/diagnostics', requireAdminPermission('monitoring.read'), AdminControlController.getDiagnostics);
 router.get('/email-diagnostics', requireMainSuperAdmin, AdminControlController.getEmailDiagnostics);
 router.post('/email-diagnostics/send-test', adminOtpRateLimiter, requireMainSuperAdmin, AdminControlController.sendDiagnosticEmail);
+router.post('/email-diagnostics/retry/:jobId', adminOtpRateLimiter, requireMainSuperAdmin, AdminControlController.retryEmailOutboxJob);
 router.get('/audit-logs', requireAdminPermission('audit.read'), AdminControlController.listAuditLogs);
 
 // Exclusive Main Super Admin Controls (Secondary Admins strictly managed by Main Admin)

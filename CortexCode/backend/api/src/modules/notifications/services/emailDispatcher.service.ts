@@ -81,6 +81,33 @@ export interface EmailDispatchResult {
   error?: string;
 }
 
+const EMAIL_STATUS_RANK: Record<string, number> = {
+  queued: 0,
+  processing: 1,
+  sent: 2,
+  provider_accepted: 2,
+  delayed: 2,
+  delivered: 3,
+  bounced: 4,
+  complained: 4,
+  failed: 4,
+  dead_letter: 4,
+};
+
+export function extractEmailDomain(fromHeader: string): string | null {
+  const angleMatch = fromHeader.match(/<([^>]+)>/);
+  const addr = (angleMatch ? angleMatch[1] : fromHeader).trim().toLowerCase();
+  const atIdx = addr.lastIndexOf('@');
+  if (atIdx < 1 || atIdx === addr.length - 1) return null;
+  return addr.slice(atIdx + 1).replace(/[>\s'"]/g, '') || null;
+}
+
+export function shouldTransitionEmailStatus(currentStatus: string | null | undefined, nextStatus: string): boolean {
+  const curRank = EMAIL_STATUS_RANK[String(currentStatus || '').toLowerCase()] ?? 0;
+  const nextRank = EMAIL_STATUS_RANK[String(nextStatus || '').toLowerCase()] ?? 0;
+  return nextRank >= curRank;
+}
+
 export function getEmailProviderConfig() {
   const resendApiKey = (process.env.RESEND_API_KEY || process.env.EMAIL_PROVIDER_API_KEY || '').trim();
   const smtpHost = (process.env.SMTP_HOST || '').trim();
@@ -793,17 +820,20 @@ export class EmailDispatcherService {
         }
 
         // Reconcile durable EmailOutboxJob and SupportTicket from verified provider delivery events
+        // Guard against out-of-order webhooks downgrading terminal/higher-precedence states
         const outboxJobs = await prisma.emailOutboxJob
           .findMany({
             where: { providerMessageId: emailId },
-            select: { id: true, supportTicketId: true },
+            select: { id: true, status: true, supportTicketId: true },
           })
           .catch(() => []);
 
-        if (outboxJobs.length > 0) {
+        const eligibleJobs = outboxJobs.filter((j) => shouldTransitionEmailStatus(j.status, mappedStatus));
+        if (eligibleJobs.length > 0) {
+          const eligibleIds = eligibleJobs.map((j) => j.id);
           await prisma.emailOutboxJob
             .updateMany({
-              where: { providerMessageId: emailId },
+              where: { id: { in: eligibleIds } },
               data: {
                 status: mappedStatus,
                 ...(mappedStatus === 'delivered' ? { deliveredAt: new Date() } : {}),
@@ -812,7 +842,7 @@ export class EmailDispatcherService {
             })
             .catch(() => {});
 
-          const ticketIds = outboxJobs.map((j) => j.supportTicketId).filter(Boolean) as string[];
+          const ticketIds = eligibleJobs.map((j) => j.supportTicketId).filter(Boolean) as string[];
           if (ticketIds.length > 0) {
             await prisma.supportTicket
               .updateMany({
@@ -838,6 +868,9 @@ export class EmailDispatcherService {
    */
   static async diagnoseConnectivity(): Promise<{
     config: {
+      selectedProvider: string;
+      senderDomain: string | null;
+      senderDomainVerified: boolean | null;
       resendApiConfigured: boolean;
       resendSandboxSender: boolean;
       gmailSmtpConfigured: boolean;
@@ -853,7 +886,27 @@ export class EmailDispatcherService {
     }>;
   }> {
     const cfg = getEmailProviderConfig();
-    const isResendSandbox = cfg.from.toLowerCase().includes('onboarding@resend.dev');
+    const resendSender = cfg.resendFrom || cfg.from;
+    const isResendSandbox = !resendSender || resendSender.toLowerCase().includes('onboarding@resend.dev');
+    const resendSenderDomain = extractEmailDomain(resendSender);
+    const activeSenderDomain =
+      cfg.preferredTransport === 'gmail'
+        ? extractEmailDomain(cfg.gmailFrom)
+        : cfg.preferredTransport === 'smtp'
+          ? extractEmailDomain(cfg.smtpFrom)
+          : resendSenderDomain || extractEmailDomain(cfg.smtpFrom) || extractEmailDomain(cfg.gmailFrom);
+    const selectedProvider =
+      cfg.preferredTransport !== 'auto'
+        ? cfg.preferredTransport
+        : cfg.resendApiConfigured && !isResendSandbox
+          ? 'resend_api'
+          : cfg.customSmtpConfigured
+            ? 'smtp'
+            : cfg.gmailSmtpConfigured
+              ? 'gmail'
+              : 'unconfigured';
+
+    let senderDomainVerified: boolean | null = null;
     const checks: Array<{ name: string; ok: boolean; detail: string; latencyMs: number }> = [];
 
     if (cfg.resendApiConfigured) {
@@ -866,16 +919,27 @@ export class EmailDispatcherService {
         });
         const data = (await res.json().catch(() => ({}))) as { data?: Array<{ name?: string; status?: string }>; message?: string };
         if (res.ok) {
-          const verifiedDomains = (data.data || []).filter((d) => d.status === 'verified').map((d) => d.name);
+          const verifiedDomains = (data.data || [])
+            .filter((d) => d.status === 'verified' && d.name)
+            .map((d) => String(d.name).toLowerCase());
+          const exactVerified = Boolean(
+            resendSenderDomain &&
+              !isResendSandbox &&
+              verifiedDomains.some((d) => resendSenderDomain === d || resendSenderDomain.endsWith(`.${d}`))
+          );
+          senderDomainVerified = exactVerified;
           checks.push({
             name: 'resend_api',
-            ok: !isResendSandbox || verifiedDomains.length > 0,
+            ok: exactVerified,
             detail: isResendSandbox
               ? `Resend API reachable, but sender is onboarding@resend.dev (sandbox). Verified domains: ${verifiedDomains.join(', ') || 'none'}`
-              : `Resend API reachable; verified domains: ${verifiedDomains.join(', ') || 'none'}`,
+              : exactVerified
+                ? `Resend API reachable; configured sender domain (${resendSenderDomain}) is verified.`
+                : `Resend API reachable, but configured sender domain (${resendSenderDomain || 'unset'}) is NOT in verified domains (${verifiedDomains.join(', ') || 'none'}).`,
             latencyMs: Date.now() - start,
           });
         } else {
+          senderDomainVerified = false;
           checks.push({
             name: 'resend_api',
             ok: false,
@@ -884,6 +948,7 @@ export class EmailDispatcherService {
           });
         }
       } catch (err: any) {
+        senderDomainVerified = false;
         checks.push({
           name: 'resend_api',
           ok: false,
@@ -911,7 +976,7 @@ export class EmailDispatcherService {
           checks.push({
             name: `smtp_${port}`,
             ok: true,
-            detail: `${hostname}:${port} IPv4 TLS/auth verified`,
+            detail: `${hostname}:${port} IPv4 TLS/auth handshake verified (handshake only; run send-test to verify delivery)`,
             latencyMs: Date.now() - start,
           });
         } catch (err: any) {
@@ -927,6 +992,9 @@ export class EmailDispatcherService {
 
     return {
       config: {
+        selectedProvider,
+        senderDomain: activeSenderDomain,
+        senderDomainVerified,
         resendApiConfigured: cfg.resendApiConfigured,
         resendSandboxSender: isResendSandbox,
         gmailSmtpConfigured: cfg.gmailSmtpConfigured,

@@ -393,8 +393,41 @@ export class EmailOutboxService {
     }
   }
 
+  static async retryFailedJob(jobId: string): Promise<{
+    ok: boolean;
+    jobId: string;
+    status: string;
+    error?: string;
+  }> {
+    const job = await prisma.emailOutboxJob.findUnique({ where: { id: jobId } });
+    if (!job) {
+      return { ok: false, jobId, status: 'not_found', error: 'Outbox job not found.' };
+    }
+    if (job.status === 'provider_accepted' || job.status === 'delivered') {
+      return { ok: false, jobId, status: job.status, error: 'Job already accepted/delivered; skipping duplicate send.' };
+    }
+    await prisma.emailOutboxJob.update({
+      where: { id: job.id },
+      data: {
+        status: 'queued',
+        attempts: 0,
+        nextAttemptAt: new Date(),
+        lockedAt: null,
+        lockedBy: null,
+        lastError: null,
+      },
+    });
+    const res = await this.processJobNow(job.id, { interactiveFast: true });
+    return {
+      ok: Boolean(res?.success),
+      jobId: job.id,
+      status: res?.success ? 'provider_accepted' : 'failed',
+      error: res?.success ? undefined : res?.error || 'Retry dispatch failed',
+    };
+  }
+
   static async getQueueHealth() {
-    const [grouped, recentFailures, recentEvents] = await Promise.all([
+    const [grouped, recentFailures, recentEvents, lastSuccess, allRecentForWorkflows] = await Promise.all([
       prisma.emailOutboxJob.groupBy({
         by: ['status'],
         _count: { id: true },
@@ -436,6 +469,25 @@ export class EmailOutboxService {
           updatedAt: true,
         },
       }),
+      prisma.emailOutboxJob.findFirst({
+        where: { status: { in: ['delivered', 'provider_accepted'] } },
+        orderBy: { updatedAt: 'desc' },
+        select: {
+          id: true,
+          eventId: true,
+          to: true,
+          status: true,
+          provider: true,
+          providerMessageId: true,
+          sentAt: true,
+          deliveredAt: true,
+        },
+      }),
+      prisma.emailOutboxJob.findMany({
+        orderBy: { createdAt: 'desc' },
+        take: 500,
+        select: { eventId: true, status: true },
+      }),
     ]);
 
     const counts: Record<string, number> = {
@@ -451,9 +503,43 @@ export class EmailOutboxService {
       counts[row.status] = row._count.id;
     }
 
+    const workflows: Record<string, { total: number; acceptedOrDelivered: number; failed: number; queued: number }> = {
+      welcome: { total: 0, acceptedOrDelivered: 0, failed: 0, queued: 0 },
+      login_security: { total: 0, acceptedOrDelivered: 0, failed: 0, queued: 0 },
+      resume: { total: 0, acceptedOrDelivered: 0, failed: 0, queued: 0 },
+      secondary_admin: { total: 0, acceptedOrDelivered: 0, failed: 0, queued: 0 },
+      forgot_password: { total: 0, acceptedOrDelivered: 0, failed: 0, queued: 0 },
+      support: { total: 0, acceptedOrDelivered: 0, failed: 0, queued: 0 },
+    };
+
+    for (const item of allRecentForWorkflows) {
+      const eid = item.eventId || '';
+      const bucketKey = eid.startsWith('auth_welcome_')
+        ? 'welcome'
+        : eid.startsWith('admin_login_otp_') || eid.startsWith('oauth_2fa_') || eid.startsWith('login_')
+          ? 'login_security'
+          : eid.startsWith('resume_')
+            ? 'resume'
+            : eid.startsWith('admin_invite_') || eid.startsWith('admin_created_') || eid.startsWith('admin_otp_') || eid.startsWith('admin_pw_reset_')
+              ? 'secondary_admin'
+              : eid.startsWith('pwd_reset_')
+                ? 'forgot_password'
+                : eid.startsWith('support_')
+                  ? 'support'
+                  : null;
+      if (!bucketKey) continue;
+      const b = workflows[bucketKey];
+      b.total += 1;
+      if (item.status === 'delivered' || item.status === 'provider_accepted') b.acceptedOrDelivered += 1;
+      else if (item.status === 'failed' || item.status === 'dead_letter' || item.status === 'bounced') b.failed += 1;
+      else b.queued += 1;
+    }
+
     return {
       workerRunning: Boolean(workerTimer),
       counts,
+      workflows,
+      lastSuccessfulDelivery: lastSuccess,
       recentFailures,
       recentEvents,
     };
