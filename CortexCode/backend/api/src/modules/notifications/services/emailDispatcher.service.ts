@@ -75,6 +75,7 @@ function getSmtpTransporter(): { transporter: nodemailer.Transporter; provider: 
         host: 'smtp.resend.com',
         port,
         secure: port === 465,
+        family: 4,
         pool: true,
         maxConnections: 5,
         connectionTimeout: 8000,
@@ -83,7 +84,7 @@ function getSmtpTransporter(): { transporter: nodemailer.Transporter; provider: 
           user: 'resend',
           pass: cfg.resendSmtpPass,
         },
-      });
+      } as any);
       smtpTransporterKey = key;
     }
     return { transporter: smtpTransporter, provider: 'resend_smtp' };
@@ -97,11 +98,12 @@ function getSmtpTransporter(): { transporter: nodemailer.Transporter; provider: 
         host: cfg.smtpHost,
         port,
         secure: port === 465 || process.env.SMTP_SECURE === 'true',
+        family: 4,
         pool: true,
         connectionTimeout: 8000,
         socketTimeout: 8000,
         auth: { user: cfg.smtpUser, pass: cfg.smtpPass },
-      });
+      } as any);
       smtpTransporterKey = key;
     }
     return { transporter: smtpTransporter, provider: 'smtp' };
@@ -114,11 +116,12 @@ function getSmtpTransporter(): { transporter: nodemailer.Transporter; provider: 
         host: 'smtp.gmail.com',
         port: 465,
         secure: true,
+        family: 4,
         pool: true,
         connectionTimeout: 8000,
         socketTimeout: 8000,
         auth: { user: cfg.gmailUser, pass: cfg.gmailPass },
-      });
+      } as any);
       smtpTransporterKey = key;
     }
     return { transporter: smtpTransporter, provider: 'smtp' };
