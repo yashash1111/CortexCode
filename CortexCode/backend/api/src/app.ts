@@ -36,6 +36,7 @@ import { BillingController } from './modules/billing/billing.controller';
 import notificationRoutes from './modules/notifications/routes/notification.routes';
 import { NotificationController } from './modules/notifications/controllers/notification.controller';
 import supportRoutes from './modules/support/support.routes';
+import interviewerRoutes from './modules/interviewer/interviewer.routes';
 
 const app: Application = express();
 app.set('trust proxy', 1);
@@ -148,6 +149,7 @@ app.use('/api/billing', billingRoutes);
 app.use('/api/memories', memoryRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/support', supportRoutes);
+app.use('/api/interviewer', interviewerRoutes);
 
 // Liveness Health Check (process alive, no external dependency checks)
 app.get('/health/live', (_req: Request, res: Response) => {

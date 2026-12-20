@@ -130,3 +130,41 @@ test('Main Super Admin data isolation from secondary admins', () => {
   assert.equal(adminDashSrc.includes('Main Super Admin profile is protected'), true);
   assert.equal(adminCtrlSrc.includes('req.adminContext?.isMainSuperAdmin'), true);
 });
+
+test('One-Click Interviewer Login: single-use HMAC token, RBAC, Main Super Admin protection, and proxy wiring', () => {
+  const challengeSrc = readApi('src/modules/auth/services/authChallenge.service.ts');
+  const interviewerSvcSrc = readApi('src/modules/interviewer/interviewer.service.ts');
+  const interviewerCtrlSrc = readApi('src/modules/interviewer/interviewer.controller.ts');
+  const interviewerRoutesSrc = readApi('src/modules/interviewer/interviewer.routes.ts');
+  const appSrc = readApi('src/app.ts');
+  const nextCfgSrc = fs.readFileSync(path.resolve(__dirname, '../../../frontend/next.config.ts'), 'utf8');
+  const apiClientSrc = fs.readFileSync(path.resolve(__dirname, '../../../frontend/src/lib/apiClient.ts'), 'utf8');
+
+  // Challenge service: single-use atomic consumption + HMAC hashing
+  assert.equal(challengeSrc.includes("'INTERVIEWER_ONE_CLICK_LOGIN'"), true);
+  assert.equal(challengeSrc.includes("hmacSha256Hex('interviewer_login'"), true);
+  assert.equal(challengeSrc.includes('consumedAt: null'), true);
+  assert.equal(challengeSrc.includes('invalidatedAt: null'), true);
+  assert.equal(challengeSrc.includes('verifyAndConsumeOneClickInterviewerChallenge'), true);
+
+  // Service & controller: strict INTERVIEWER role, active status, emailVerified, Main Super Admin exclusion, audit logs
+  assert.equal(interviewerSvcSrc.includes("user.role !== 'INTERVIEWER'"), true);
+  assert.equal(interviewerSvcSrc.includes("user.accountStatus !== 'active'"), true);
+  assert.equal(interviewerSvcSrc.includes('isMainSuperAdminEmail'), true);
+  assert.equal(interviewerSvcSrc.includes("action: 'INTERVIEWER_ONE_CLICK_LOGIN'"), true);
+  assert.equal(interviewerSvcSrc.includes("action: 'INTERVIEWER_INVITED'"), true);
+  assert.equal(interviewerSvcSrc.includes("action: 'INTERVIEWER_REVOKED'"), true);
+  assert.equal(interviewerCtrlSrc.includes('requireInterviewerRole'), true);
+  assert.equal(interviewerCtrlSrc.includes("redirectTo: '/interviewer'"), true);
+
+  // Routes: rate limiters + RBAC + admin guards
+  assert.equal(interviewerRoutesSrc.includes("router.post('/auth/request-link', adminOtpRateLimiter"), true);
+  assert.equal(interviewerRoutesSrc.includes("router.post('/auth/verify-link', authRateLimiter"), true);
+  assert.equal(interviewerRoutesSrc.includes("router.get('/dashboard', authenticate, requireInterviewerRole"), true);
+  assert.equal(interviewerRoutesSrc.includes("requireAdminContext,\n  requireUnlockedAdminSession,\n  requireAdminPermission('users.manage')"), true);
+
+  // Express mount + Next.js proxy + apiClient auth-route guard
+  assert.equal(appSrc.includes("app.use('/api/interviewer', interviewerRoutes)"), true);
+  assert.equal(nextCfgSrc.includes("source: '/api/interviewer/:path*'"), true);
+  assert.equal(apiClientSrc.includes("urlStr.includes('/api/interviewer/auth/')"), true);
+});

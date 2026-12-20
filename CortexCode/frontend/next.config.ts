@@ -116,6 +116,14 @@ const nextConfig: NextConfig = {
         destination: `${backendUrl}/api/assessments/:path*`,
       },
       {
+        source: '/api/interviewer',
+        destination: `${backendUrl}/api/interviewer`,
+      },
+      {
+        source: '/api/interviewer/:path*',
+        destination: `${backendUrl}/api/interviewer/:path*`,
+      },
+      {
         source: '/api/backend-health',
         destination: `${backendUrl}/health`,
       },

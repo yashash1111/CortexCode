@@ -1,7 +1,11 @@
 import crypto from 'crypto';
 import prisma from '../../../config/prisma';
 
-export type AuthChallengePurpose = 'ADMIN_LOGIN_OTP' | 'PASSWORD_RESET' | 'OAUTH_2FA_OTP';
+export type AuthChallengePurpose =
+  | 'ADMIN_LOGIN_OTP'
+  | 'PASSWORD_RESET'
+  | 'OAUTH_2FA_OTP'
+  | 'INTERVIEWER_ONE_CLICK_LOGIN';
 
 export const OTP_VALIDITY_SECONDS = 30;
 export const OTP_VALIDITY_MS = OTP_VALIDITY_SECONDS * 1000;
@@ -489,5 +493,147 @@ export class AuthChallengeService {
     }
 
     return { ok: true, email: challenge.email, userId: challenge.userId };
+  }
+
+  /**
+   * Issue a single-use, time-limited (10-minute) one-click login token for an authorized interviewer.
+   * Invalidates any prior unconsumed interviewer login challenges for the same user/email.
+   */
+  static async issueOneClickInterviewerChallenge(params: {
+    userId: string;
+    email: string;
+    ipAddress?: string | null;
+    ttlMs?: number;
+  }): Promise<{
+    challengeId: string;
+    token: string;
+    expiresAt: Date;
+  }> {
+    const normalizedEmail = params.email.trim().toLowerCase();
+    const token = generateOpaqueChallengeToken();
+    const challengeTokenHash = hmacSha256Hex('interviewer_login', token);
+    // Placeholder OTP hash — one-click login verifies the opaque challengeTokenHash, never an OTP
+    const otpHash = hmacSha256Hex(`otp:INTERVIEWER_ONE_CLICK_LOGIN:${normalizedEmail}`, generateOpaqueChallengeToken());
+    const now = new Date();
+    const ttlMs = params.ttlMs ?? 10 * 60 * 1000;
+    const expiresAt = new Date(now.getTime() + ttlMs);
+
+    await prisma.authChallenge.updateMany({
+      where: {
+        email: normalizedEmail,
+        purpose: 'INTERVIEWER_ONE_CLICK_LOGIN',
+        consumedAt: null,
+        invalidatedAt: null,
+      },
+      data: { invalidatedAt: now },
+    });
+
+    const created = await prisma.authChallenge.create({
+      data: {
+        userId: params.userId,
+        email: normalizedEmail,
+        purpose: 'INTERVIEWER_ONE_CLICK_LOGIN',
+        challengeTokenHash,
+        otpHash,
+        maxAttempts: 1,
+        attempts: 0,
+        expiresAt,
+        ipAddress: params.ipAddress ?? null,
+      },
+    });
+
+    return {
+      challengeId: created.id,
+      token,
+      expiresAt,
+    };
+  }
+
+  /**
+   * Atomically verify and consume a single-use one-click interviewer login token.
+   */
+  static async verifyAndConsumeOneClickInterviewerChallenge(rawToken: string): Promise<
+    | { ok: true; challengeId: string; email: string; userId: string | null }
+    | { ok: false; status: number; code: string; message: string }
+  > {
+    const trimmed = String(rawToken || '').trim();
+    if (trimmed.length < 32) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'INVALID_TOKEN',
+        message: 'Invalid or malformed one-click login link.',
+      };
+    }
+
+    const challengeTokenHash = hmacSha256Hex('interviewer_login', trimmed);
+    const challenge = await prisma.authChallenge.findFirst({
+      where: {
+        purpose: 'INTERVIEWER_ONE_CLICK_LOGIN',
+        challengeTokenHash,
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    if (!challenge) {
+      return {
+        ok: false,
+        status: 401,
+        code: 'TOKEN_INVALID',
+        message: 'One-click login link is invalid or has already been replaced.',
+      };
+    }
+
+    if (challenge.invalidatedAt || challenge.consumedAt) {
+      return {
+        ok: false,
+        status: 401,
+        code: 'TOKEN_USED',
+        message: 'This one-click login link has already been used or revoked. Please request a new link.',
+      };
+    }
+
+    const now = new Date();
+    if (challenge.expiresAt <= now) {
+      await prisma.authChallenge.updateMany({
+        where: { id: challenge.id, invalidatedAt: null },
+        data: { invalidatedAt: now },
+      });
+      return {
+        ok: false,
+        status: 401,
+        code: 'TOKEN_EXPIRED',
+        message: 'This one-click login link has expired. Please request a new link.',
+      };
+    }
+
+    const consumed = await prisma.authChallenge.updateMany({
+      where: {
+        id: challenge.id,
+        consumedAt: null,
+        invalidatedAt: null,
+        expiresAt: { gt: now },
+      },
+      data: {
+        consumedAt: now,
+        attempts: { increment: 1 },
+      },
+    });
+
+    if (consumed.count !== 1) {
+      return {
+        ok: false,
+        status: 401,
+        code: 'TOKEN_USED',
+        message: 'This one-click login link has already been used. Please request a new link.',
+      };
+    }
+
+    return {
+      ok: true,
+      challengeId: challenge.id,
+      email: challenge.email,
+      userId: challenge.userId,
+    };
   }
 }

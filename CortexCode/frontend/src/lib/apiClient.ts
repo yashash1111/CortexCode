@@ -182,7 +182,8 @@ apiClient.interceptors.response.use(
       urlStr.includes('/api/auth/forgot-password') ||
       urlStr.includes('/api/auth/reset-password') ||
       urlStr.includes('/api/auth/refresh') ||
-      urlStr.includes('/api/auth/logout');
+      urlStr.includes('/api/auth/logout') ||
+      urlStr.includes('/api/interviewer/auth/');
 
     if (error.response?.status === 401 && originalRequest && !originalRequest._retry && !isAuthRoute) {
       originalRequest._retry = true;

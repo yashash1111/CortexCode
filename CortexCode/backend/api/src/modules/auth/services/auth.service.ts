@@ -84,12 +84,35 @@ export class AuthService {
     });
 
     const accessToken = generateAccessToken(user.id, createdSession.id);
-    if (isMainAdmin || user.role === 'USER') {
+    if (isMainAdmin || user.role === 'USER' || user.role === 'INTERVIEWER') {
       primeAuthSessionCache(user.id, createdSession.id, user);
     }
 
     const { passwordHash, ...safeUser } = user;
     return { user: safeUser, accessToken, refreshToken };
+  }
+
+  /**
+   * Issue a standard authenticated session for a verified INTERVIEWER account.
+   */
+  static async issueInterviewerSession(user: {
+    id: string;
+    email: string;
+    role: string;
+    accountStatus: string;
+    emailVerified: boolean;
+    [key: string]: unknown;
+  }) {
+    if (isMainSuperAdminEmail(user.email) || user.role !== 'INTERVIEWER') {
+      throw new Error('Account is not authorized for interviewer login.');
+    }
+    if (user.accountStatus !== 'active') {
+      throw new Error('Account is suspended or inactive.');
+    }
+    if (!user.emailVerified) {
+      throw new Error('Email address must be verified before signing in.');
+    }
+    return this.issueSession(user);
   }
 
   static async register(data: { name: string; email: string; password: string }) {

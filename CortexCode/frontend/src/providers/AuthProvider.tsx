@@ -60,6 +60,7 @@ interface AuthContextType {
   loginWithFirebase: (idToken: string, githubAccessToken?: string) => Promise<AdminOtpChallenge | void>;
   loginDemo: () => Promise<void>;
   register: (name: string, email: string, password: string) => Promise<void>;
+  completeInterviewerLogin: (token: string) => Promise<void>;
   logout: () => Promise<void>;
   checkAuth: () => Promise<void>;
   setUserProfile: (userData: Partial<User>) => void;
@@ -355,6 +356,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const completeInterviewerLogin = useCallback(async (token: string) => {
+    setAuthStatus('initializing');
+    try {
+      const response = await apiClient.post(
+        '/api/interviewer/auth/verify-link',
+        { token },
+        { timeout: 45000 },
+      );
+      applyAuthResponse(response, undefined, 'One-click interviewer login failed.');
+    } catch (err) {
+      setAuthStatus('unauthenticated');
+      throw err;
+    }
+  }, [applyAuthResponse]);
+
   const logout = async () => {
     const refreshTok = readStoredRefreshToken();
     try {
@@ -399,6 +415,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         loginWithFirebase,
         loginDemo,
         register,
+        completeInterviewerLogin,
         logout,
         checkAuth,
         setUserProfile
