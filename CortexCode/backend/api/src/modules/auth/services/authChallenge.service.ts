@@ -9,6 +9,8 @@ export type AuthChallengePurpose =
 
 export const OTP_VALIDITY_SECONDS = 30;
 export const OTP_VALIDITY_MS = OTP_VALIDITY_SECONDS * 1000;
+export const PASSWORD_RESET_OTP_VALIDITY_SECONDS = 300; // 5 minutes for password reset email OTP
+export const PASSWORD_RESET_OTP_VALIDITY_MS = PASSWORD_RESET_OTP_VALIDITY_SECONDS * 1000;
 const RESET_LINK_VALIDITY_MS = 15 * 60 * 1000; // 15 minutes for email link token, while OTP is strictly 30s
 const VERIFIED_RESET_GRACE_MS = 5 * 60 * 1000; // 5 minutes to submit new password after 30s OTP is verified
 const DEFAULT_MAX_ATTEMPTS = 5;
@@ -97,7 +99,11 @@ export class AuthChallengeService {
   }) {
     const normalizedEmail = params.email.trim().toLowerCase();
     const now = new Date();
-    const expiresAt = new Date(now.getTime() + OTP_VALIDITY_MS);
+    const validitySeconds =
+      params.purpose === 'PASSWORD_RESET'
+        ? PASSWORD_RESET_OTP_VALIDITY_SECONDS
+        : OTP_VALIDITY_SECONDS;
+    const expiresAt = new Date(now.getTime() + validitySeconds * 1000);
 
     const otpCode = generateCryptographicOtp();
     const challengeToken = generateOpaqueChallengeToken();
@@ -142,7 +148,7 @@ export class AuthChallengeService {
       otpCode,
       resetToken,
       expiresAt,
-      expiresInSeconds: OTP_VALIDITY_SECONDS,
+      expiresInSeconds: validitySeconds,
       emailMasked: maskEmail(normalizedEmail),
     };
   }

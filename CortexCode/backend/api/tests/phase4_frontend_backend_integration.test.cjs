@@ -697,6 +697,11 @@ test('EmailDispatcher: never defaults to onboarding@resend.dev and does not trea
     });
     assert.equal(res.success, false);
     assert.equal(String(res.error).includes('onboarding@resend.dev'), true);
+
+    const { PASSWORD_RESET_OTP_VALIDITY_SECONDS } = require(
+      path.resolve(__dirname, '../dist/modules/auth/services/authChallenge.service.js')
+    );
+    assert.equal(PASSWORD_RESET_OTP_VALIDITY_SECONDS, 300);
   } finally {
     process.env = savedEnv;
     prisma.notificationDeliveryLog.findUnique = origFindLog;
