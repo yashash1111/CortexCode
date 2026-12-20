@@ -85,6 +85,63 @@ export class HybridRagService {
   }
 
   /**
+   * Retrieves relevant user-uploaded documents & KnowledgeChunk entries (PDF, DOCX, CSV, XLSX, TXT, code)
+   * strictly scoped by `userId` / user-owned workspaces.
+   */
+  static async retrieveDocumentAndKnowledgeChunks(userId: string, query: string, limit = 4): Promise<string> {
+    const tokens = extractCodeQueryTokens(query);
+    if (tokens.length === 0) return '';
+
+    const workspaces = await prisma.workspace.findMany({
+      where: { userId },
+      select: { id: true },
+      take: 20,
+    });
+    const workspaceIds = workspaces.map((w) => w.id);
+
+    const [chunks, docs] = await Promise.all([
+      workspaceIds.length > 0
+        ? prisma.knowledgeChunk.findMany({
+            where: {
+              workspaceId: { in: workspaceIds },
+              OR: tokens.map((tok) => ({
+                content: { contains: tok, mode: 'insensitive' as const },
+              })),
+            },
+            take: 16,
+            select: { sourcePath: true, moduleType: true, content: true },
+          })
+        : Promise.resolve([]),
+      prisma.document.findMany({
+        where: {
+          userId,
+          status: 'INDEXED',
+          OR: tokens.flatMap((tok) => [
+            { title: { contains: tok, mode: 'insensitive' as const } },
+            { fileName: { contains: tok, mode: 'insensitive' as const } },
+            { content: { contains: tok, mode: 'insensitive' as const } },
+          ]),
+        },
+        take: 6,
+        select: { title: true, fileName: true, mimeType: true, content: true },
+      }),
+    ]);
+
+    const entries: string[] = [];
+    for (const c of chunks.slice(0, limit)) {
+      entries.push(`--- Document Chunk (${c.moduleType}) :: ${c.sourcePath} ---\n${c.content.slice(0, 900)}`);
+    }
+    for (const d of docs.slice(0, Math.max(1, limit - entries.length))) {
+      if (d.content) {
+        entries.push(`--- Uploaded Document :: ${d.fileName} (${d.mimeType}) ---\n${d.content.slice(0, 900)}`);
+      }
+    }
+
+    if (entries.length === 0) return '';
+    return `\n\n[USER DOCUMENTS & KNOWLEDGE BASE — VERIFIED EXCERPTS]\n${entries.join('\n\n')}`;
+  }
+
+  /**
    * Builds unified, source-verified context combining:
    * 1. Persistent Memory Layers (Projects, Decisions, Tasks, Bugs, Preferences, Goals, Skills, Facts)
    * 2. Cross-Conversation Continuity (previous relevant conversations)
@@ -96,7 +153,7 @@ export class HybridRagService {
     conversationId: string;
     query: string;
   }): Promise<string> {
-    const [memories, priorSnippets, indexedCode, githubContext] = await Promise.all([
+    const [memories, priorSnippets, indexedCode, docContext, githubContext] = await Promise.all([
       MemoryService.retrieveRelevantMemories(params.userId, params.query, 6).catch(() => []),
       MemoryService.retrieveRelevantConversationSnippets(
         params.userId,
@@ -105,6 +162,7 @@ export class HybridRagService {
         4
       ).catch(() => []),
       this.retrieveIndexedCodeChunks(params.userId, params.query, 5).catch(() => ''),
+      this.retrieveDocumentAndKnowledgeChunks(params.userId, params.query, 4).catch(() => ''),
       GitHubService.getChatContextForUser(params.userId, params.query).catch(() => ''),
     ]);
 
@@ -123,10 +181,10 @@ export class HybridRagService {
         : '';
 
     const verificationPolicy =
-      memorySection || continuitySection || indexedCode || githubContext
-        ? `\n\n[SOURCE VERIFICATION POLICY]\nCite exact file paths, symbol names, and line ranges when referencing code. Distinguish verified repository/memory facts from assumptions. Never invent files, functions, or commits that are not present in the verified context.`
+      memorySection || continuitySection || indexedCode || docContext || githubContext
+        ? `\n\n[SOURCE VERIFICATION POLICY]\nCite exact file paths, symbol names, and line ranges when referencing code. Distinguish verified repository/memory/document facts from assumptions. Never invent files, functions, or commits that are not present in the verified context.`
         : '';
 
-    return `${memorySection}${continuitySection}${indexedCode}${githubContext}${verificationPolicy}`;
+    return `${memorySection}${continuitySection}${indexedCode}${docContext}${githubContext}${verificationPolicy}`;
   }
 }

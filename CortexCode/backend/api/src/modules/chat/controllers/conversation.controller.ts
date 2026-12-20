@@ -8,6 +8,7 @@ import { classifyImageIntent } from '../../ai/services/imageIntent';
 import { ImageGenerationService } from '../../ai/services/imageGeneration.service';
 import { MemoryService } from '../../ai/services/memory.service';
 import { HybridRagService } from '../../ai/services/hybridRag.service';
+import { AIOrchestratorService } from '../../ai/services/aiOrchestrator.service';
 import { emitSharedConversationStream } from '../../realtime/socket.service';
 
 function writeSseEvent(res: Response, event: string, data: unknown) {
@@ -277,18 +278,26 @@ export class ConversationController {
         ];
       }
 
+      const orchestration = AIOrchestratorService.analyzePrompt({
+        prompt: content,
+        mode: activeMode,
+        requestedModel: model || ctx.conversation.model,
+      });
+
       writeSseEvent(res, 'activity', {
-        stage: 'generating',
-        detail: `Running ${activeMode.toUpperCase()} mode via centralized AI gateway...`,
+        stage: 'orchestrating',
+        detail: orchestration.stageLabel,
       });
 
       const [systemPromptBase, unifiedContext] = await Promise.all([
         Promise.resolve(AIService.buildSystemInstructions(activeMode, content)),
-        HybridRagService.buildUnifiedContext({
-          userId,
-          conversationId: ctx.conversation.id,
-          query: content,
-        }).catch(() => ''),
+        orchestration.needsRag
+          ? HybridRagService.buildUnifiedContext({
+              userId,
+              conversationId: ctx.conversation.id,
+              query: content,
+            }).catch(() => '')
+          : Promise.resolve(''),
       ]);
       const systemPrompt = `${systemPromptBase}${unifiedContext}`;
       const gatewayMessages: GatewayMessage[] = [
@@ -308,8 +317,10 @@ export class ConversationController {
 
       const gen = AIGateway.stream({
         messages: gatewayMessages,
-        model: model || ctx.conversation.model,
+        model: orchestration.recommendedModel || model || ctx.conversation.model,
         provider,
+        maxTokens: orchestration.maxTokens,
+        temperature: orchestration.temperature,
         userId,
         requestType: activeMode,
         feature: typeof feature === 'string' && feature.trim() ? feature.trim() : 'workspace_chat',

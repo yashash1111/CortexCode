@@ -8,7 +8,7 @@ const repoCache = new Map<string, { repos: GitHubRepository[]; expiresAt: number
 const REPO_CACHE_TTL_MS = 60 * 1000;
 
 export class GitHubService {
-  private static invalidateUserRepoCache(userId: string) {
+  static invalidateUserRepoCache(userId: string) {
     repoCache.delete(userId);
   }
 
