@@ -98,7 +98,7 @@ test('Chat feedback: classifies content type, persists via API, and exposes admi
   const messageItem = readRepo('frontend/src/features/chat/MessageItem.tsx');
   assert.equal(messageItem.includes('/messages/${message.id}/feedback'), true);
 
-  const adminPage = readRepo('frontend/src/app/admin/page.tsx');
+  const adminPage = readRepo('frontend/src/features/admin/AdminControlCenter.tsx');
   assert.equal(adminPage.includes('/api/admin/control/chat-feedback'), true);
   assert.equal(adminPage.includes('ChatFeedbackSection'), true);
 });
