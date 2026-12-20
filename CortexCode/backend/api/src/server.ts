@@ -85,6 +85,27 @@ async function ensureCriticalSchemaColumns() {
     await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "EmailOutboxJob_supportTicketId_idx" ON "EmailOutboxJob"("supportTicketId");`);
     await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "EmailOutboxJob_userId_idx" ON "EmailOutboxJob"("userId");`);
     await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "EmailOutboxJob_providerMessageId_idx" ON "EmailOutboxJob"("providerMessageId");`);
+    await prisma.$executeRawUnsafe(`
+      CREATE TABLE IF NOT EXISTS "SupportFeedback" (
+        "id" TEXT NOT NULL,
+        "userId" TEXT,
+        "ticketId" TEXT,
+        "category" TEXT NOT NULL DEFAULT 'general',
+        "rating" INTEGER,
+        "content" TEXT NOT NULL,
+        "status" TEXT NOT NULL DEFAULT 'new',
+        "adminNotes" TEXT,
+        "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT "SupportFeedback_pkey" PRIMARY KEY ("id"),
+        CONSTRAINT "SupportFeedback_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE SET NULL ON UPDATE CASCADE,
+        CONSTRAINT "SupportFeedback_ticketId_fkey" FOREIGN KEY ("ticketId") REFERENCES "SupportTicket"("id") ON DELETE SET NULL ON UPDATE CASCADE
+      );
+    `);
+    await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "SupportFeedback_userId_createdAt_idx" ON "SupportFeedback"("userId", "createdAt");`);
+    await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "SupportFeedback_ticketId_idx" ON "SupportFeedback"("ticketId");`);
+    await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "SupportFeedback_status_createdAt_idx" ON "SupportFeedback"("status", "createdAt");`);
+    await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "SupportFeedback_category_createdAt_idx" ON "SupportFeedback"("category", "createdAt");`);
   } catch (err: any) {
     console.warn('[SchemaGuard] Non-fatal startup schema check failed:', err?.message || err);
   }
