@@ -17,21 +17,26 @@ export async function enqueueResumeAnalysisJob(params: {
   const { analysisId, userId, storagePath, buffer } = params;
 
   try {
-    await resumeAnalysisQueue.add(
-      'analyze-resume',
-      {
-        analysisId,
-        userId,
-        storagePath,
-      },
-      {
-        jobId: `resume_${analysisId}`,
-        attempts: 2,
-        backoff: { type: 'exponential', delay: 2000 },
-        removeOnComplete: 50,
-        removeOnFail: 50,
-      }
-    );
+    await Promise.race([
+      resumeAnalysisQueue.add(
+        'analyze-resume',
+        {
+          analysisId,
+          userId,
+          storagePath,
+        },
+        {
+          jobId: `resume_${analysisId}`,
+          attempts: 2,
+          backoff: { type: 'exponential', delay: 2000 },
+          removeOnComplete: 50,
+          removeOnFail: 50,
+        }
+      ),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('Redis queue enqueue timeout')), 2500)
+      ),
+    ]);
     return { mode: 'queued' as const };
   } catch {
     // Graceful async in-process fallback when Redis/BullMQ is unavailable

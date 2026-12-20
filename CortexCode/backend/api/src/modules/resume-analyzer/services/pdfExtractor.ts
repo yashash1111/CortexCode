@@ -47,8 +47,8 @@ async function runGeminiPdfOcr(buffer: Buffer): Promise<string> {
   }
 
   const base64Pdf = buffer.toString('base64');
-  const model = process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite';
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const model = process.env.GEMINI_OCR_MODEL || process.env.GEMINI_MODEL || 'gemini-3-flash-preview';
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
 
   const response = await axios.post(
     endpoint,
@@ -74,7 +74,12 @@ async function runGeminiPdfOcr(buffer: Buffer): Promise<string> {
         maxOutputTokens: 8192,
       },
     },
-    { timeout: 45000 }
+    {
+      timeout: 45000,
+      headers: {
+        'x-goog-api-key': apiKey,
+      },
+    }
   );
 
   const parts = response.data?.candidates?.[0]?.content?.parts || [];

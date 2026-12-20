@@ -79,7 +79,21 @@ export async function processResumeAnalysisPipeline(params: {
       },
     });
 
-    const { jobs } = await findLiveMatchingJobs(analysis.parsedProfile, 12);
+    let jobs: Awaited<ReturnType<typeof findLiveMatchingJobs>>['jobs'] = [];
+    let jobMatchNote: string | null = null;
+    try {
+      const matchRes = await Promise.race([
+        findLiveMatchingJobs(analysis.parsedProfile, 12),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error('Live job matching timed out')), 15000)
+        ),
+      ]);
+      jobs = matchRes.jobs;
+    } catch (jobErr: unknown) {
+      jobMatchNote =
+        jobErr instanceof Error ? jobErr.message : 'Live job providers were temporarily unavailable.';
+      console.warn(`[ResumePipeline] Non-fatal job match failure for ${analysisId}: ${jobMatchNote}`);
+    }
 
     await prisma.resumeJobMatch.deleteMany({
       where: { resumeAnalysisId: analysisId },
@@ -116,7 +130,9 @@ export async function processResumeAnalysisPipeline(params: {
       data: {
         status: 'completed',
         progress: 100,
-        stageDetail: 'Resume analysis and live job matching complete.',
+        stageDetail: jobMatchNote
+          ? 'Resume analysis complete. Live job matching timed out — click Refresh Jobs to retry.'
+          : 'Resume analysis and live job matching complete.',
         completedAt: new Date(),
       },
     });

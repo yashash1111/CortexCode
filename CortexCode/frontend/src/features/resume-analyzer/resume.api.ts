@@ -12,16 +12,22 @@ function extractErr(err: unknown, fallback: string): Error {
 
 export async function listSavedResumeAnalyses(): Promise<ResumeAnalysisRecord[]> {
   try {
-    const res = await apiClient.get('/api/resume-analyzer/analyses');
+    const res = await apiClient.get('/api/resume-analyzer/analyses', { timeout: 45000 });
     return Array.isArray(res.data?.data) ? res.data.data : [];
   } catch (err) {
     throw extractErr(err, 'Failed to load saved resume analyses.');
   }
 }
 
-export async function getResumeAnalysisById(id: string): Promise<ResumeAnalysisRecord> {
+export async function getResumeAnalysisById(
+  id: string,
+  signal?: AbortSignal
+): Promise<ResumeAnalysisRecord> {
   try {
-    const res = await apiClient.get(`/api/resume-analyzer/analyses/${id}`);
+    const res = await apiClient.get(`/api/resume-analyzer/analyses/${id}`, {
+      timeout: 45000,
+      signal,
+    });
     return res.data?.data;
   } catch (err) {
     throw extractErr(err, 'Failed to load resume analysis.');
@@ -65,7 +71,6 @@ export async function uploadAndAnalyzeResume(
   let analysisId: string;
   try {
     const uploadRes = await apiClient.post('/api/resume-analyzer/upload', formData, {
-      headers: { 'Content-Type': 'multipart/form-data' },
       timeout: 60000,
       signal,
     });
@@ -94,10 +99,23 @@ export async function uploadAndAnalyzeResume(
       throw new Error('Analysis cancelled.');
     }
 
-    const latest = (await getResumeAnalysisById(analysisId)) as ResumeAnalysisRecord & {
-      stageDetail?: string;
-      errorMessage?: string;
-    };
+    let latest: (ResumeAnalysisRecord & { stageDetail?: string; errorMessage?: string }) | null = null;
+    try {
+      latest = (await getResumeAnalysisById(analysisId, signal)) as ResumeAnalysisRecord & {
+        stageDetail?: string;
+        errorMessage?: string;
+      };
+    } catch (pollErr: unknown) {
+      if (signal?.aborted) {
+        throw new Error('Analysis cancelled.');
+      }
+      // Tolerate transient poll timeouts/502s while backend worker continues processing
+      if (i < maxPolls - 1) {
+        continue;
+      }
+      throw pollErr;
+    }
+
     onStage?.({
       progress: latest.progress ?? Math.min(95, 15 + i * 3),
       label: latest.stageDetail || `Processing (${latest.status})...`,

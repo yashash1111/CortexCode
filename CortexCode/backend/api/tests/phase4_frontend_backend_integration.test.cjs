@@ -132,3 +132,20 @@ test('Persistent AI Memory, Hybrid RAG, GitHub Intelligence, and safe schema gua
   assert.equal(memRoutes.includes("router.post('/sync'"), true);
   assert.equal(serverSrc.includes('ensureCriticalSchemaColumns'), true);
 });
+
+test('Resume Analyzer: bounded queue enqueue, duplicate prevention, decoupled live job matching, and safe OCR header', () => {
+  const queueSrc = readRepo('backend/api/src/jobs/queues/resume_analysis.queue.ts');
+  const ctrlSrc = readRepo('backend/api/src/modules/resume-analyzer/controllers/resume.controller.ts');
+  const pipelineSrc = readRepo('backend/api/src/modules/resume-analyzer/services/resumePipeline.ts');
+  const extractorSrc = readRepo('backend/api/src/modules/resume-analyzer/services/pdfExtractor.ts');
+  const frontendApiSrc = readRepo('frontend/src/features/resume-analyzer/resume.api.ts');
+
+  assert.equal(queueSrc.includes('Redis queue enqueue timeout'), true);
+  assert.equal(ctrlSrc.includes('existingActive'), true);
+  assert.equal(ctrlSrc.includes("processingMode: 'deduplicated'"), true);
+  assert.equal(pipelineSrc.includes('Non-fatal job match failure'), true);
+  assert.equal(extractorSrc.includes("'x-goog-api-key': apiKey"), true);
+  assert.equal(extractorSrc.includes('?key='), false);
+  assert.equal(frontendApiSrc.includes('timeout: 45000'), true);
+  assert.equal(frontendApiSrc.includes('timeout: 60000'), true);
+});

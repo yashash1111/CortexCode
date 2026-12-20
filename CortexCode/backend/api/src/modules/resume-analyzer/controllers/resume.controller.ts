@@ -43,6 +43,26 @@ export class ResumeController {
         return res.status(400).json({ success: false, error: { message: validation.reason } });
       }
 
+      // Duplicate-job prevention: reuse an active in-flight analysis for the same PDF hash within 5 minutes
+      const existingActive = await prisma.resumeAnalysis.findFirst({
+        where: {
+          userId,
+          fileHash: validation.fileHash,
+          status: { in: ['queued', 'extracting', 'ocr_fallback', 'analyzing', 'matching_jobs'] },
+          createdAt: { gte: new Date(Date.now() - 5 * 60 * 1000) },
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+      if (existingActive) {
+        return res.status(202).json({
+          success: true,
+          data: {
+            analysis: existingActive,
+            processingMode: 'deduplicated',
+          },
+        });
+      }
+
       const analysis = await prisma.resumeAnalysis.create({
         data: {
           userId,
