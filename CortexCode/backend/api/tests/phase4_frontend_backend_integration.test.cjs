@@ -210,9 +210,11 @@ test('Auth, OAuth, One-Click Login & Email Delivery: envelope, race guard, welco
   assert.equal(authCtrl.includes("eventId: `auth_welcome_${user.id}`"), true);
   assert.equal(authCtrl.includes("user.accountStatus === 'suspended'"), true);
 
-  // 5. EmailDispatcher resolves Gmail From on Resend sandbox fallback, retries SMTP with 465 fallback, and bounds Resend HTTP fetch
+  // 5. EmailDispatcher resolves Gmail From on Resend sandbox fallback, bypasses Resend sandbox when Gmail/SMTP is configured, and bounds Resend HTTP fetch
   assert.equal(emailDispatcher.includes('resolveSmtpFrom'), true);
   assert.equal(emailDispatcher.includes('sendViaSmtpWithFallback'), true);
+  assert.equal(emailDispatcher.includes('excludeResendSmtp'), true);
+  assert.equal(emailDispatcher.includes('getSmtpTransporter(undefined, true)'), true);
   assert.equal(emailDispatcher.includes('AbortSignal.timeout('), true);
   assert.equal(emailDispatcher.includes('input.interactiveFast ? 6000 : 10000'), true);
 

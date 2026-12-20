@@ -149,7 +149,10 @@ async function createIpv4SmtpTransport(opts: {
   } as any);
 }
 
-async function getSmtpTransporter(overridePort?: number): Promise<{
+async function getSmtpTransporter(
+  overridePort?: number,
+  excludeResendSmtp: boolean = false
+): Promise<{
   transporter: nodemailer.Transporter;
   provider: 'resend_smtp' | 'smtp';
   hostname: string;
@@ -159,8 +162,8 @@ async function getSmtpTransporter(overridePort?: number): Promise<{
 } | null> {
   const cfg = getEmailProviderConfig();
 
-  // Resend SMTP takes priority when RESEND_API_KEY / RESEND_SMTP_PASS is present and SMTP_HOST is unset or smtp.resend.com
-  if (cfg.resendSmtpPass && (!cfg.smtpHost || cfg.smtpHost === 'smtp.resend.com')) {
+  // Resend SMTP takes priority ONLY when not excluded (e.g. fallback from Resend API) and SMTP_HOST is unset or smtp.resend.com
+  if (!excludeResendSmtp && cfg.resendSmtpPass && (!cfg.smtpHost || cfg.smtpHost === 'smtp.resend.com')) {
     const port = overridePort ?? Number(process.env.RESEND_SMTP_PORT || process.env.SMTP_PORT || 465);
     const key = `resend:${port}:${cfg.resendSmtpPass.slice(0, 8)}`;
     if (!smtpTransporter || smtpTransporterKey !== key) {
@@ -296,14 +299,15 @@ export class EmailDispatcherService {
       }
     }
 
-    // If port 587 failed (e.g. outbound 587 blocked on host), try SMTPS port 465 over IPv4 for supported hosts
-    if (smtp.port === 587 && (smtp.hostname === 'smtp.gmail.com' || smtp.hostname === 'smtp.resend.com')) {
-      console.warn(`[EmailDispatcher] Port 587 failed for ${smtp.hostname}; retrying over SMTPS port 465 (IPv4)`);
-      const smtps = await getSmtpTransporter(465).catch(() => null);
-      if (smtps) {
-        const smtpsRes = await this.sendViaSmtp(input, fromAddr, smtps.transporter, smtps.provider);
-        if (smtpsRes.success) return smtpsRes;
-        lastSmtpResult = smtpsRes;
+    // If port 587 or 465 failed on Gmail/Resend SMTP, try the alternate port over IPv4
+    const altPort = smtp.port === 587 ? 465 : smtp.port === 465 ? 587 : null;
+    if (altPort && (smtp.hostname === 'smtp.gmail.com' || smtp.hostname === 'smtp.resend.com')) {
+      console.warn(`[EmailDispatcher] Port ${smtp.port} failed for ${smtp.hostname}; retrying over port ${altPort} (IPv4)`);
+      const altSmtp = await getSmtpTransporter(altPort, smtp.provider === 'smtp').catch(() => null);
+      if (altSmtp) {
+        const altRes = await this.sendViaSmtp(input, fromAddr, altSmtp.transporter, altSmtp.provider);
+        if (altRes.success) return altRes;
+        lastSmtpResult = altRes;
       }
     }
 
@@ -338,7 +342,14 @@ export class EmailDispatcherService {
       };
     }
 
-    const useResendApi = cfg.resendApiConfigured && cfg.preferredTransport !== 'smtp';
+    const hasNonResendSmtp = cfg.customSmtpConfigured || cfg.gmailSmtpConfigured;
+    const isResendSandboxFrom = cfg.from.toLowerCase().includes('onboarding@resend.dev');
+    // If Resend is still using its onboarding@resend.dev sandbox sender and Gmail/custom SMTP is configured,
+    // route directly to Gmail/custom SMTP so real-user recipients are not rejected by Resend's sandbox.
+    const useResendApi =
+      cfg.resendApiConfigured &&
+      cfg.preferredTransport !== 'smtp' &&
+      !(isResendSandboxFrom && hasNonResendSmtp && cfg.preferredTransport !== 'resend');
     const maxAttempts = input.interactiveFast ? 1 : this.MAX_RETRIES;
 
     if (useResendApi) {
@@ -373,8 +384,8 @@ export class EmailDispatcherService {
       }
 
       // If Resend API rejects (e.g. unverified sender or network outage), fall back to custom/Gmail SMTP if configured
-      if (cfg.customSmtpConfigured || cfg.gmailSmtpConfigured) {
-        const fallbackSmtp = await getSmtpTransporter().catch((err) => {
+      if (hasNonResendSmtp) {
+        const fallbackSmtp = await getSmtpTransporter(undefined, true).catch((err) => {
           console.error('[EmailDispatcher] Failed to initialize fallback SMTP transport:', err?.message || err);
           return null;
         });
@@ -386,7 +397,7 @@ export class EmailDispatcherService {
       return lastResult;
     }
 
-    const smtp = await getSmtpTransporter().catch((err) => {
+    const smtp = await getSmtpTransporter(undefined, isResendSandboxFrom && hasNonResendSmtp).catch((err) => {
       console.error('[EmailDispatcher] Failed to initialize SMTP transport:', err?.message || err);
       return null;
     });
