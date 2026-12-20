@@ -33,6 +33,7 @@ import NotificationBell from '@/components/NotificationBell';
 import UserAvatarDropdown from '@/components/UserAvatarDropdown';
 import { SupportFilePicker } from '@/features/support/SupportFilePicker';
 import { SupportAttachmentViewer } from '@/features/support/SupportAttachmentViewer';
+import { applySentenceCaseChange } from '@/features/support/sentenceCase.mjs';
 import {
   SUPPORT_CATEGORY_LABELS,
   SUPPORT_PRIORITY_META,
@@ -66,6 +67,11 @@ function UserSupportCenterInner() {
 
   // New Ticket modal state
   const [showNewModal, setShowNewModal] = useState(false);
+  const [showFeedbackModal, setShowFeedbackModal] = useState(false);
+  const [feedbackCategory, setFeedbackCategory] = useState('support_experience');
+  const [feedbackRating, setFeedbackRating] = useState<number>(5);
+  const [feedbackContent, setFeedbackContent] = useState('');
+  const [submittingFeedback, setSubmittingFeedback] = useState(false);
   const [newSubject, setNewSubject] = useState('');
   const [newCategory, setNewCategory] = useState('account_login');
   const [newCustomReason, setNewCustomReason] = useState('');
@@ -351,6 +357,13 @@ function UserSupportCenterInner() {
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <button
             type="button"
+            onClick={() => setShowFeedbackModal(true)}
+            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] hover:border-[#2563EB]/40 text-[var(--text-primary)] text-xs font-semibold cursor-pointer shrink-0"
+          >
+            <span>Feedback</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setShowNewModal(true)}
             className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold shadow-sm cursor-pointer shrink-0"
           >
@@ -389,7 +402,7 @@ function UserSupportCenterInner() {
               <input
                 type="text"
                 value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                onChange={(e) => applySentenceCaseChange(e.currentTarget, setSearch)}
                 placeholder="Search ticket ID or subject..."
                 className="w-full pl-8 pr-3 py-2 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[#2563EB]"
               />
@@ -905,6 +918,115 @@ function UserSupportCenterInner() {
                 {confirmStatus === 'resolved' ? 'Confirm Resolved' : 'Confirm Reopen'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* User Feedback Modal */}
+      {showFeedbackModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setShowFeedbackModal(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] p-5 space-y-4 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-bold text-[var(--text-primary)]">Submit Support Feedback</h2>
+              <button
+                type="button"
+                onClick={() => setShowFeedbackModal(false)}
+                className="text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                Close
+              </button>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!feedbackContent.trim() || submittingFeedback) return;
+                setSubmittingFeedback(true);
+                try {
+                  await apiClient.post('/api/support/feedback', {
+                    category: feedbackCategory,
+                    rating: feedbackRating,
+                    content: feedbackContent.trim(),
+                    ticketId: detail?.id || null,
+                  });
+                  toast.showSuccess('Feedback Submitted', 'Thank you! Your feedback has been recorded for our team.');
+                  setFeedbackContent('');
+                  setShowFeedbackModal(false);
+                } catch (err: unknown) {
+                  toast.showError('Feedback Failed', getSupportApiError(err, 'Could not submit feedback.'));
+                } finally {
+                  setSubmittingFeedback(false);
+                }
+              }}
+              className="space-y-3"
+            >
+              <div>
+                <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">Category</label>
+                <select
+                  value={feedbackCategory}
+                  onChange={(e) => setFeedbackCategory(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] text-xs text-[var(--text-primary)]"
+                >
+                  <option value="support_experience">Support Experience</option>
+                  <option value="bug_report">Bug Report</option>
+                  <option value="feature_request">Feature Request</option>
+                  <option value="ui_ux">UI / UX</option>
+                  <option value="general">General</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">Rating (1–5)</label>
+                <select
+                  value={feedbackRating}
+                  onChange={(e) => setFeedbackRating(Number(e.target.value))}
+                  className="w-full px-3 py-2 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] text-xs text-[var(--text-primary)]"
+                >
+                  <option value={5}>5 — Excellent</option>
+                  <option value={4}>4 — Good</option>
+                  <option value={3}>3 — Okay</option>
+                  <option value={2}>2 — Needs Improvement</option>
+                  <option value={1}>1 — Poor</option>
+                </select>
+              </div>
+              {detail && (
+                <div className="text-[11px] text-[var(--text-muted)]">
+                  Linked Ticket: <strong className="text-[var(--text-primary)]">{detail.ticketCode}</strong>
+                </div>
+              )}
+              <div>
+                <label className="block text-xs font-medium text-[var(--text-muted)] mb-1">Your Feedback</label>
+                <textarea
+                  rows={4}
+                  required
+                  value={feedbackContent}
+                  onChange={(e) => setFeedbackContent(e.target.value)}
+                  placeholder="Share your experience, issue, or suggestion..."
+                  className="w-full px-3 py-2 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] text-xs text-[var(--text-primary)] resize-none"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowFeedbackModal(false)}
+                  className="px-3 py-2 rounded-xl border border-[var(--border-default)] text-xs"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submittingFeedback || !feedbackContent.trim()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold disabled:opacity-50"
+                >
+                  {submittingFeedback && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  Submit Feedback
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

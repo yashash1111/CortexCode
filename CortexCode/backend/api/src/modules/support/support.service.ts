@@ -978,15 +978,17 @@ export class SupportService {
       return createdMsg;
     });
 
+    const savedAttachments: Array<{ id: string; fileName: string }> = [];
     for (const file of files) {
       const saved = await savePrivateSupportFile(ticket.id, file);
-      await createSupportAttachmentWithFallback({
+      const att = await createSupportAttachmentWithFallback({
         ticketId: ticket.id,
         messageId: msg.id,
         uploaderId: adminCtx.userId,
         file,
         saved,
       });
+      savedAttachments.push({ id: att.id, fileName: saved.originalFileName || att.fileName });
     }
 
     emitRealtimeEvent({
@@ -1008,8 +1010,29 @@ export class SupportService {
     });
 
     if (ticket.user) {
+      const appBaseUrl = (process.env.CLIENT_URL || process.env.FRONTEND_URL || 'https://cortexcode-frontend.vercel.app').replace(/\/+$/, '');
+      const attachmentLinks = savedAttachments.map((att) => {
+        const signed = buildSignedAttachmentUrl(att.id, ticket.user!.id, 86400);
+        return {
+          fileName: att.fileName,
+          url: `${appBaseUrl}${signed.downloadUrl}`,
+        };
+      });
+      const replyTimestampText = new Date().toLocaleString('en-US', {
+        dateStyle: 'medium',
+        timeStyle: 'short',
+        timeZone: ticket.timezone || 'UTC',
+      });
+
+      await prisma.supportTicket
+        .update({
+          where: { id: ticket.id },
+          data: { emailDeliveryStatus: 'pending', lastEmailError: null },
+        })
+        .catch(() => {});
+
       try {
-        await NotificationService.notify({
+        const notifyRes = await NotificationService.notify({
           userId: ticket.user.id,
           eventId: `support_user_reply_${msg.id}`,
           type: 'system',
@@ -1029,17 +1052,35 @@ export class SupportService {
             recipientName: ticket.user.name,
             subject: `[${ticket.ticketCode}] New Reply from CortexCode Support — ${ticket.subject}`,
             title: 'New Support Reply',
-            message: `CortexCode Support replied to your ticket: "${(body || 'Attached supporting files for your request.').slice(0, 320)}"`,
+            message: body || 'CortexCode Support attached supporting files for your request.',
             ticketCode: ticket.ticketCode,
             ticketSubject: ticket.subject,
             status: nextStatus,
             priority: ticket.priority,
+            replyTimestampText,
+            attachmentLinks,
             ctaLabel: 'View Reply & Respond',
             ctaPath: `/support?ticket=${ticket.id}`,
           }),
         });
-      } catch {
-        // Keep reply persisted even if notification dispatch encounters a transient error
+        if (notifyRes && !notifyRes.deduplicated) {
+          await prisma.supportTicket
+            .update({
+              where: { id: ticket.id },
+              data: { emailDeliveryStatus: 'sent', lastEmailSentAt: new Date(), lastEmailError: null },
+            })
+            .catch(() => {});
+        }
+      } catch (emailErr: any) {
+        await prisma.supportTicket
+          .update({
+            where: { id: ticket.id },
+            data: {
+              emailDeliveryStatus: 'failed',
+              lastEmailError: String(emailErr?.message || 'Notification dispatch failed').slice(0, 300),
+            },
+          })
+          .catch(() => {});
       }
     }
 
@@ -1264,5 +1305,202 @@ export class SupportService {
     }
 
     return this.getAdminTicketDetail(adminCtx.userId, ticket.id);
+  }
+
+  static async submitFeedback(
+    userId: string,
+    input: {
+      category?: string;
+      rating?: number | null;
+      content: string;
+      ticketId?: string | null;
+    }
+  ) {
+    const content = sanitizeText(input.content || '', 4000);
+    if (!content) {
+      const err = new Error('Please enter your feedback before submitting.');
+      (err as any).status = 400;
+      throw err;
+    }
+
+    const allowedCategories = new Set([
+      'support_experience',
+      'bug_report',
+      'feature_request',
+      'ui_ux',
+      'general',
+    ]);
+    const category = input.category && allowedCategories.has(input.category) ? input.category : 'general';
+    const rating =
+      typeof input.rating === 'number' && Number.isInteger(input.rating) && input.rating >= 1 && input.rating <= 5
+        ? input.rating
+        : null;
+
+    let linkedTicketId: string | null = null;
+    if (input.ticketId) {
+      const owned = await prisma.supportTicket.findFirst({
+        where: { id: input.ticketId, userId },
+        select: { id: true },
+      });
+      if (!owned) {
+        const err = new Error('Associated support ticket not found.');
+        (err as any).status = 404;
+        throw err;
+      }
+      linkedTicketId = owned.id;
+    }
+
+    const created = await prisma.supportFeedback.create({
+      data: {
+        userId,
+        ticketId: linkedTicketId,
+        category,
+        rating,
+        content,
+        status: 'new',
+      },
+      include: {
+        user: { select: { id: true, name: true, email: true } },
+        ticket: { select: { id: true, ticketCode: true, subject: true } },
+      },
+    });
+
+    emitRealtimeEvent({
+      eventId: `support_feedback_${created.id}`,
+      type: 'support_ticket',
+      action: 'feedback_submitted',
+      entityType: 'support_feedback',
+      entityId: created.id,
+      userId,
+      title: 'New User Feedback Submitted',
+      summary: `${created.user?.name || 'User'} submitted ${category.replace(/_/g, ' ')} feedback`,
+      data: { feedbackId: created.id, category },
+    });
+
+    return created;
+  }
+
+  static async listAdminFeedback(params: {
+    status?: string;
+    category?: string;
+    search?: string;
+    sortOrder?: 'asc' | 'desc';
+    page?: number;
+    limit?: number;
+  }) {
+    const page = Math.max(1, Number(params.page || 1));
+    const limit = Math.min(50, Math.max(1, Number(params.limit || 25)));
+    const skip = (page - 1) * limit;
+    const orderDir = params.sortOrder === 'asc' ? 'asc' : 'desc';
+
+    const where: any = {};
+    if (params.status && params.status !== 'all') where.status = params.status;
+    if (params.category && params.category !== 'all') where.category = params.category;
+    const q = (params.search || '').trim();
+    if (q) {
+      where.OR = [
+        { content: { contains: q, mode: 'insensitive' } },
+        { category: { contains: q, mode: 'insensitive' } },
+        { user: { name: { contains: q, mode: 'insensitive' } } },
+        { user: { email: { contains: q, mode: 'insensitive' } } },
+        { ticket: { ticketCode: { contains: q, mode: 'insensitive' } } },
+      ];
+    }
+
+    try {
+      const [total, items, statusGroups] = await Promise.all([
+        prisma.supportFeedback.count({ where }),
+        prisma.supportFeedback.findMany({
+          where,
+          orderBy: { createdAt: orderDir },
+          skip,
+          take: limit,
+          include: {
+            user: { select: { id: true, name: true, email: true } },
+            ticket: { select: { id: true, ticketCode: true, subject: true } },
+          },
+        }),
+        prisma.supportFeedback.groupBy({
+          by: ['status'],
+          _count: { id: true },
+        }),
+      ]);
+
+      const counts: Record<string, number> = { new: 0, reviewed: 0, resolved: 0 };
+      for (const g of statusGroups) {
+        counts[g.status] = g._count.id;
+      }
+
+      return {
+        summary: {
+          total: counts.new + counts.reviewed + counts.resolved,
+          newCount: counts.new,
+          reviewedCount: counts.reviewed,
+          resolvedCount: counts.resolved,
+        },
+        items,
+        pagination: {
+          page,
+          limit,
+          total,
+          totalPages: Math.max(1, Math.ceil(total / limit)),
+        },
+      };
+    } catch (err: any) {
+      if (err?.code === 'P2021' || err?.code === 'P2022') {
+        return {
+          summary: { total: 0, newCount: 0, reviewedCount: 0, resolvedCount: 0 },
+          items: [],
+          pagination: { page: 1, limit, total: 0, totalPages: 1 },
+        };
+      }
+      throw err;
+    }
+  }
+
+  static async updateAdminFeedback(
+    adminCtx: AdminAuthContext,
+    feedbackId: string,
+    updates: { status?: string; adminNotes?: string | null },
+    ipAddress?: string
+  ) {
+    const allowedStatuses = new Set(['new', 'reviewed', 'resolved']);
+    const data: Record<string, any> = {};
+    if (updates.status && allowedStatuses.has(updates.status)) {
+      data.status = updates.status;
+    }
+    if (updates.adminNotes !== undefined) {
+      data.adminNotes = updates.adminNotes === null ? null : sanitizeText(updates.adminNotes, 2000);
+    }
+    if (Object.keys(data).length === 0) {
+      const err = new Error('No valid feedback updates provided.');
+      (err as any).status = 400;
+      throw err;
+    }
+
+    const updated = await prisma.supportFeedback.update({
+      where: { id: feedbackId },
+      data,
+      include: {
+        user: { select: { id: true, name: true, email: true } },
+        ticket: { select: { id: true, ticketCode: true, subject: true } },
+      },
+    });
+
+    await prisma.adminAuditLog.create({
+      data: {
+        actorId: adminCtx.userId,
+        actorEmail: adminCtx.email,
+        actorLevel: adminCtx.level,
+        action: 'SUPPORT_FEEDBACK_UPDATE',
+        targetType: 'support_feedback',
+        targetId: feedbackId,
+        outcome: 'success',
+        ipAddress: ipAddress || null,
+        metadata: { status: updated.status },
+      },
+    });
+
+    return updated;
   }
 }

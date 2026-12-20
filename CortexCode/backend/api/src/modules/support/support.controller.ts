@@ -384,4 +384,56 @@ export class SupportController {
       return sendSupportError(req, res, err, 'Failed to update ticket.');
     }
   }
+
+  static async submitFeedback(req: Request, res: Response) {
+    try {
+      const feedback = await SupportService.submitFeedback(req.user!.userId, {
+        category: req.body?.category ? String(req.body.category) : undefined,
+        rating: req.body?.rating !== undefined && req.body?.rating !== null ? Number(req.body.rating) : null,
+        content: String(req.body?.content || ''),
+        ticketId: req.body?.ticketId ? String(req.body.ticketId) : null,
+      });
+      return res.status(201).json({ success: true, data: feedback });
+    } catch (err: any) {
+      return sendSupportError(req, res, err, 'Failed to submit feedback.');
+    }
+  }
+
+  static async listAdminFeedback(req: Request, res: Response) {
+    try {
+      const data = await SupportService.listAdminFeedback({
+        status: req.query.status ? String(req.query.status) : undefined,
+        category: req.query.category ? String(req.query.category) : undefined,
+        search: req.query.search ? String(req.query.search) : undefined,
+        sortOrder: req.query.sortOrder === 'asc' ? 'asc' : 'desc',
+        page: req.query.page ? Number(req.query.page) : 1,
+        limit: req.query.limit ? Number(req.query.limit) : 25,
+      });
+      return res.json({ success: true, data });
+    } catch (err: any) {
+      return sendSupportError(req, res, err, 'Failed to load support feedback.');
+    }
+  }
+
+  static async updateAdminFeedback(req: Request, res: Response) {
+    try {
+      const updated = await SupportService.updateAdminFeedback(
+        req.adminContext!,
+        req.params.feedbackId,
+        {
+          status: req.body?.status ? String(req.body.status) : undefined,
+          adminNotes:
+            req.body?.adminNotes !== undefined
+              ? req.body.adminNotes !== null
+                ? String(req.body.adminNotes)
+                : null
+              : undefined,
+        },
+        req.ip
+      );
+      return res.json({ success: true, data: updated });
+    } catch (err: any) {
+      return sendSupportError(req, res, err, 'Failed to update feedback.');
+    }
+  }
 }

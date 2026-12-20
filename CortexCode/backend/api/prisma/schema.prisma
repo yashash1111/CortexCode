@@ -70,6 +70,7 @@ model User {
   adminInvitationsSent   AdminInvitation[]
   userPresence           UserPresence?
   supportTickets         SupportTicket[]              @relation("UserSupportTickets")
+  supportFeedbacks       SupportFeedback[]
   assignedSupportTickets SupportTicket[]              @relation("AssignedSupportTickets")
   supportMessages        SupportTicketMessage[]       @relation("SupportMessageSender")
   supportAttachments     SupportTicketAttachment[]    @relation("SupportAttachmentUploader")
@@ -1424,6 +1425,7 @@ model SupportTicket {
   messages      SupportTicketMessage[]
   attachments   SupportTicketAttachment[]
   statusHistory SupportTicketStatusHistory[]
+  feedbacks     SupportFeedback[]
 
   @@index([userId, lastMessageAt])
   @@index([userId, status, lastMessageAt])
@@ -1524,4 +1526,25 @@ model AuthChallenge {
   @@index([email, purpose, expiresAt])
   @@index([email, purpose, consumedAt, invalidatedAt, createdAt])
   @@index([userId])
+}
+
+model SupportFeedback {
+  id         String   @id @default(uuid())
+  userId     String?
+  ticketId   String?
+  category   String   @default("general")
+  rating     Int?
+  content    String   @db.Text
+  status     String   @default("new") // new | reviewed | resolved
+  adminNotes String?  @db.Text
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  user   User?          @relation(fields: [userId], references: [id], onDelete: SetNull)
+  ticket SupportTicket? @relation(fields: [ticketId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([ticketId])
+  @@index([status, createdAt])
+  @@index([category, createdAt])
 }

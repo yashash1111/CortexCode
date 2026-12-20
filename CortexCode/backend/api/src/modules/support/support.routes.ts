@@ -61,6 +61,7 @@ router.post('/tickets', authenticate, handleSupportUpload, SupportController.cre
 router.get('/tickets/:ticketId', authenticate, SupportController.getUserTicket);
 router.post('/tickets/:ticketId/messages', authenticate, handleSupportUpload, SupportController.addUserMessage);
 router.patch('/tickets/:ticketId/status', authenticate, SupportController.updateUserStatus);
+router.post('/feedback', authenticate, SupportController.submitFeedback);
 
 // Dedicated Admin Support Routes (strictly require AdminContext + Unlocked Session + Granular Permission)
 router.get('/admin/unread-count', authenticate, requireAdminContext, requireUnlockedAdminSession, requireAdminPermission('users.read'), SupportController.getAdminUnreadCount);
@@ -68,5 +69,7 @@ router.get('/admin/tickets', authenticate, requireAdminContext, requireUnlockedA
 router.get('/admin/tickets/:ticketId', authenticate, requireAdminContext, requireUnlockedAdminSession, requireAdminPermission('users.read'), SupportController.getAdminTicket);
 router.post('/admin/tickets/:ticketId/replies', authenticate, requireAdminContext, requireUnlockedAdminSession, requireAdminPermission('users.manage'), handleSupportUpload, SupportController.addAdminReply);
 router.patch('/admin/tickets/:ticketId', authenticate, requireAdminContext, requireUnlockedAdminSession, requireAdminPermission('users.manage'), SupportController.updateAdminTicket);
+router.get('/admin/feedback', authenticate, requireAdminContext, requireUnlockedAdminSession, requireAdminPermission('users.read'), SupportController.listAdminFeedback);
+router.patch('/admin/feedback/:feedbackId', authenticate, requireAdminContext, requireUnlockedAdminSession, requireAdminPermission('users.manage'), SupportController.updateAdminFeedback);
 
 export default router;

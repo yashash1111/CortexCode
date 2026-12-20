@@ -206,6 +206,8 @@ export function buildSupportTicketEmail(params: {
   customReason?: string | null;
   issueDescription?: string;
   submittedAtText?: string;
+  replyTimestampText?: string;
+  attachmentLinks?: Array<{ fileName: string; url: string }>;
   expectedResolutionText?: string;
   previousEtaText?: string;
   etaDisclaimer?: string;
@@ -230,6 +232,9 @@ export function buildSupportTicketEmail(params: {
   if (params.submittedAtText) {
     details.push({ label: 'Submitted', value: params.submittedAtText });
   }
+  if (params.replyTimestampText) {
+    details.push({ label: 'Reply Time', value: params.replyTimestampText });
+  }
   if (params.previousEtaText) {
     details.push({ label: 'Previous Target', value: params.previousEtaText });
   }
@@ -237,6 +242,11 @@ export function buildSupportTicketEmail(params: {
     details.push({ label: 'Estimated Resolution', value: params.expectedResolutionText });
   }
   const paragraphs = [params.message];
+  if (params.attachmentLinks && params.attachmentLinks.length > 0) {
+    paragraphs.push(
+      `Attached Files:\n${params.attachmentLinks.map((a) => `• ${a.fileName}: ${a.url}`).join('\n')}`
+    );
+  }
   if (params.issueDescription) {
     paragraphs.push(`Submitted Issue Details:\n"${params.issueDescription.slice(0, 600)}${params.issueDescription.length > 600 ? '...' : ''}"`);
   }

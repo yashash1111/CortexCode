@@ -27,6 +27,7 @@ import { UserAvatar } from '@/components/UserAvatar';
 import { useToast } from '@/providers/ToastProvider';
 import { SupportFilePicker } from '@/features/support/SupportFilePicker';
 import { SupportAttachmentViewer } from '@/features/support/SupportAttachmentViewer';
+import { applySentenceCaseChange } from '@/features/support/sentenceCase.mjs';
 import {
   SUPPORT_CATEGORY_LABELS,
   SUPPORT_PRIORITY_META,
@@ -713,7 +714,7 @@ export function SupportAdminSection({
           <input
             type="text"
             value={search}
-            onChange={(e) => onSearchChange(e.target.value)}
+            onChange={(e) => applySentenceCaseChange(e.currentTarget, onSearchChange)}
             placeholder="Search ticket ID, subject, user name, email, or user ID..."
             className="w-full pl-8 pr-3 py-2 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[#2563EB]"
           />

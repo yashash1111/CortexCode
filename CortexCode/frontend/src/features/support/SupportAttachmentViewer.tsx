@@ -59,12 +59,19 @@ export function SupportAttachmentViewer({
     mimeLower.startsWith('image/') ||
     /\.(png|jpe?g|webp|gif|svg|bmp|ico|avif)$/i.test(fileNameLower);
   const isPdf = mimeLower === 'application/pdf' || fileNameLower.endsWith('.pdf');
+  const isAudio =
+    mimeLower.startsWith('audio/') ||
+    /\.(mp3|wav|ogg|m4a|aac|flac)$/i.test(fileNameLower);
+  const isVideo =
+    mimeLower.startsWith('video/') ||
+    /\.(mp4|webm|mov|avi|mkv)$/i.test(fileNameLower);
   const isText =
     mimeLower.startsWith('text/') ||
     mimeLower === 'application/json' ||
     mimeLower === 'application/xml' ||
     mimeLower === 'application/x-yaml' ||
-    /\.(txt|csv|md|json|log|ts|tsx|js|jsx|py|yml|yaml|xml|html|css|sql|sh|ini|conf)$/i.test(fileNameLower);
+    mimeLower === 'application/rtf' ||
+    /\.(txt|csv|md|json|log|rtf|ts|tsx|js|jsx|py|yml|yaml|xml|html|css|sql|sh|ini|conf)$/i.test(fileNameLower);
 
   const previewUrl = current ? resolveSupportAssetUrl(current.previewUrl) : '';
   const downloadUrl = current ? resolveSupportAssetUrl(current.downloadUrl) : '';
@@ -108,7 +115,7 @@ export function SupportAttachmentViewer({
             window.clearTimeout(timeoutId);
             if (!controller.signal.aborted) setTextLoading(false);
           });
-      } else if (isImage || isPdf) {
+      } else if (isImage || isPdf || isAudio || isVideo) {
         setMediaLoading(true);
         fetch(previewUrl, { credentials: 'include', headers, signal: controller.signal })
           .then((r) => (r.ok ? r.blob() : Promise.reject(new Error('Failed to load file'))))
@@ -138,7 +145,7 @@ export function SupportAttachmentViewer({
       controller.abort();
       if (createdBlobUrl) URL.revokeObjectURL(createdBlobUrl);
     };
-  }, [current?.id, isImage, isPdf, isText, previewUrl]);
+  }, [current?.id, isAudio, isImage, isPdf, isText, isVideo, previewUrl]);
 
   useEffect(() => {
     const prevOverflow = document.body.style.overflow;
@@ -289,6 +296,29 @@ export function SupportAttachmentViewer({
               src={blobUrl || previewUrl}
               title={current.fileName}
               className="w-full max-w-5xl h-[82vh] rounded-xl bg-white border border-white/15"
+            />
+          )
+        ) : isAudio ? (
+          mediaLoading && !blobUrl ? (
+            <div className="flex items-center gap-2 text-zinc-300 text-xs">
+              <Loader2 className="w-5 h-5 animate-spin" /> Loading audio...
+            </div>
+          ) : (
+            <div className="max-w-md w-full rounded-2xl bg-zinc-900 border border-white/15 p-6 text-center space-y-4 text-white">
+              <div className="text-sm font-semibold truncate">{current.fileName}</div>
+              <audio controls src={blobUrl || previewUrl} className="w-full" />
+            </div>
+          )
+        ) : isVideo ? (
+          mediaLoading && !blobUrl ? (
+            <div className="flex items-center gap-2 text-zinc-300 text-xs">
+              <Loader2 className="w-5 h-5 animate-spin" /> Loading video...
+            </div>
+          ) : (
+            <video
+              controls
+              src={blobUrl || previewUrl}
+              className="max-w-full max-h-[82vh] rounded-xl bg-black border border-white/15 shadow-2xl"
             />
           )
         ) : isText ? (
