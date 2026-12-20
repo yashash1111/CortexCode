@@ -958,6 +958,7 @@ export class EmailDispatcherService {
       selectedProvider: string;
       senderDomain: string | null;
       senderDomainVerified: boolean | null;
+      brevoApiConfigured: boolean;
       resendApiConfigured: boolean;
       resendSandboxSender: boolean;
       gmailSmtpConfigured: boolean;
@@ -977,24 +978,64 @@ export class EmailDispatcherService {
     const isResendSandbox = !resendSender || resendSender.toLowerCase().includes('onboarding@resend.dev');
     const resendSenderDomain = extractEmailDomain(resendSender);
     const activeSenderDomain =
-      cfg.preferredTransport === 'gmail'
-        ? extractEmailDomain(cfg.gmailFrom)
-        : cfg.preferredTransport === 'smtp'
-          ? extractEmailDomain(cfg.smtpFrom)
-          : resendSenderDomain || extractEmailDomain(cfg.smtpFrom) || extractEmailDomain(cfg.gmailFrom);
+      cfg.preferredTransport === 'brevo' || cfg.preferredTransport === 'brevo_api'
+        ? extractEmailDomain(cfg.brevoFrom)
+        : cfg.preferredTransport === 'gmail'
+          ? extractEmailDomain(cfg.gmailFrom)
+          : cfg.preferredTransport === 'smtp'
+            ? extractEmailDomain(cfg.smtpFrom)
+            : cfg.brevoApiConfigured
+              ? extractEmailDomain(cfg.brevoFrom)
+              : resendSenderDomain || extractEmailDomain(cfg.smtpFrom) || extractEmailDomain(cfg.gmailFrom);
     const selectedProvider =
       cfg.preferredTransport !== 'auto'
         ? cfg.preferredTransport
-        : cfg.resendApiConfigured && !isResendSandbox
-          ? 'resend_api'
-          : cfg.customSmtpConfigured
-            ? 'smtp'
-            : cfg.gmailSmtpConfigured
-              ? 'gmail'
-              : 'unconfigured';
+        : cfg.brevoApiConfigured
+          ? 'brevo_api'
+          : cfg.resendApiConfigured && !isResendSandbox
+            ? 'resend_api'
+            : cfg.customSmtpConfigured
+              ? 'smtp'
+              : cfg.gmailSmtpConfigured
+                ? 'gmail'
+                : 'unconfigured';
 
     let senderDomainVerified: boolean | null = null;
     const checks: Array<{ name: string; ok: boolean; detail: string; latencyMs: number }> = [];
+
+    if (cfg.brevoApiConfigured) {
+      const start = Date.now();
+      try {
+        const res = await fetch('https://api.brevo.com/v3/account', {
+          method: 'GET',
+          headers: { Accept: 'application/json', 'api-key': cfg.brevoApiKey },
+          signal: AbortSignal.timeout(5000),
+        });
+        const data = (await res.json().catch(() => ({}))) as { email?: string; message?: string };
+        if (res.ok) {
+          checks.push({
+            name: 'brevo_api',
+            ok: true,
+            detail: `Brevo HTTPS API authenticated (account domain: ${extractEmailDomain(data.email || '') || 'verified'})`,
+            latencyMs: Date.now() - start,
+          });
+        } else {
+          checks.push({
+            name: 'brevo_api',
+            ok: false,
+            detail: data.message || `HTTP ${res.status}`,
+            latencyMs: Date.now() - start,
+          });
+        }
+      } catch (err: any) {
+        checks.push({
+          name: 'brevo_api',
+          ok: false,
+          detail: err?.message || 'Brevo API unreachable',
+          latencyMs: Date.now() - start,
+        });
+      }
+    }
 
     if (cfg.resendApiConfigured) {
       const start = Date.now();
@@ -1082,6 +1123,7 @@ export class EmailDispatcherService {
         selectedProvider,
         senderDomain: activeSenderDomain,
         senderDomainVerified,
+        brevoApiConfigured: cfg.brevoApiConfigured,
         resendApiConfigured: cfg.resendApiConfigured,
         resendSandboxSender: isResendSandbox,
         gmailSmtpConfigured: cfg.gmailSmtpConfigured,
