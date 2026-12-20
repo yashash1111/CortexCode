@@ -1,61 +1,271 @@
 'use client';
 
-import { useEffect, useState, use } from 'react';
+import React, { use, useCallback, useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { CheckCircle, XCircle, Loader2 } from 'lucide-react';
 import Link from 'next/link';
+import {
+  ArrowLeft,
+  CheckCircle2,
+  ExternalLink,
+  GitBranch,
+  KeyRound,
+  Loader2,
+  Unplug,
+  AlertCircle,
+} from 'lucide-react';
+import { ProtectedRoute } from '@/features/auth/ProtectedRoute';
+import { apiClient } from '@/lib/apiClient';
+import { useToast } from '@/providers/ToastProvider';
 
-export default function GitHubCallbackPage({ searchParams }: { searchParams: Promise<{ success?: string, error?: string }> }) {
+interface GitHubAccountInfo {
+  id: string;
+  username: string;
+  avatarUrl?: string | null;
+  githubUserId: string;
+  createdAt?: string;
+}
+
+function GitHubIntegrationInner({
+  isSuccess,
+  errorMsg,
+}: {
+  isSuccess: boolean;
+  errorMsg?: string;
+}) {
   const router = useRouter();
-  const unwrappedParams = use(searchParams);
-  const isSuccess = unwrappedParams.success === 'true';
-  const errorMsg = unwrappedParams.error;
-  
-  const [countdown, setCountdown] = useState(3);
+  const toast = useToast();
+  const [loading, setLoading] = useState(true);
+  const [account, setAccount] = useState<GitHubAccountInfo | null>(null);
+  const [oauthLoading, setOauthLoading] = useState(false);
+  const [disconnecting, setDisconnecting] = useState(false);
+  const [patToken, setPatToken] = useState('');
+  const [connectingPat, setConnectingPat] = useState(false);
+  const [statusError, setStatusError] = useState<string | null>(errorMsg || null);
+
+  const loadAccount = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await apiClient.get('/api/github/account', { timeout: 15000 });
+      setAccount(res.data?.data || null);
+    } catch {
+      setAccount(null);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    if (isSuccess) {
-      const timer = setInterval(() => {
-        setCountdown((prev) => {
-          if (prev <= 1) {
-            clearInterval(timer);
-            router.push('/workspace');
-            return 0;
-          }
-          return prev - 1;
-        });
-      }, 1000);
-      
-      return () => clearInterval(timer);
+    queueMicrotask(() => {
+      void loadAccount();
+    });
+  }, [loadAccount]);
+
+  const handleOAuthConnect = async () => {
+    setOauthLoading(true);
+    setStatusError(null);
+    try {
+      const res = await apiClient.get('/api/github/connect', { timeout: 15000 });
+      const url = res.data?.data?.url;
+      if (!url) throw new Error('Could not obtain GitHub authorization URL.');
+      window.location.href = url;
+    } catch (err: unknown) {
+      const apiErr = err as { response?: { data?: { error?: { message?: string } } }; message?: string };
+      const msg =
+        apiErr?.response?.data?.error?.message ||
+        apiErr?.message ||
+        'GitHub OAuth is unavailable. You can connect with a Personal Access Token below.';
+      setStatusError(msg);
+      toast.showError('GitHub OAuth Unavailable', msg);
+    } finally {
+      setOauthLoading(false);
     }
-  }, [isSuccess, router]);
+  };
+
+  const handleTokenConnect = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = patToken.trim();
+    if (!cleaned || connectingPat) return;
+    setConnectingPat(true);
+    setStatusError(null);
+    try {
+      const res = await apiClient.post('/api/github/connect-token', { token: cleaned }, { timeout: 20000 });
+      if (res.data?.success && res.data?.data) {
+        setAccount(res.data.data);
+        setPatToken('');
+        toast.showSuccess('GitHub Connected', `Connected as @${res.data.data.username}`);
+      }
+    } catch (err: unknown) {
+      const apiErr = err as { response?: { data?: { error?: { message?: string } } }; message?: string };
+      const msg = apiErr?.response?.data?.error?.message || 'Invalid GitHub Personal Access Token.';
+      setStatusError(msg);
+      toast.showError('Connection Failed', msg);
+    } finally {
+      setConnectingPat(false);
+    }
+  };
+
+  const handleDisconnect = async () => {
+    if (disconnecting) return;
+    setDisconnecting(true);
+    setStatusError(null);
+    try {
+      await apiClient.delete('/api/github/disconnect', { timeout: 15000 });
+      setAccount(null);
+      toast.showInfo('GitHub Disconnected', 'Your GitHub integration has been removed.');
+    } catch {
+      toast.showError('Disconnect Failed', 'Could not disconnect GitHub.');
+    } finally {
+      setDisconnecting(false);
+    }
+  };
 
   return (
-    <div className="min-h-screen bg-zinc-950 flex items-center justify-center text-white relative overflow-hidden">
-      <div className="absolute top-[-20%] left-[-10%] w-[50%] h-[50%] bg-purple-600/20 blur-[120px] rounded-full pointer-events-none" />
-      
-      <div className="z-10 p-8 bg-zinc-900/50 backdrop-blur-xl border border-white/10 rounded-2xl text-center max-w-md w-full shadow-2xl">
-        {isSuccess ? (
-          <>
-            <CheckCircle size={64} className="text-green-500 mx-auto mb-6" />
-            <h1 className="text-2xl font-bold mb-2">GitHub Connected!</h1>
-            <p className="text-zinc-400 mb-6">Your account has been successfully linked to CortexCode.</p>
-            <div className="flex items-center justify-center gap-2 text-sm text-zinc-500">
-              <Loader2 size={16} className="animate-spin" />
-              Redirecting to workspace in {countdown}...
+    <div className="min-h-screen bg-[var(--bg-primary)] text-[var(--text-primary)] p-4 sm:p-8 flex items-center justify-center">
+      <div className="w-full max-w-xl rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] p-6 sm:p-8 space-y-6 shadow-xl">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-zinc-900 dark:bg-white/10 border border-[var(--border-default)] flex items-center justify-center">
+              <GitBranch className="w-5 h-5" />
             </div>
-          </>
+            <div>
+              <h1 className="text-base font-bold">GitHub Integration</h1>
+              <p className="text-xs text-[var(--text-muted)]">
+                Connect GitHub to import, browse, and analyze repositories in real time.
+              </p>
+            </div>
+          </div>
+          <Link
+            href="/settings"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[var(--border-default)] text-xs font-medium hover:bg-[var(--bg-hover)]"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" /> Settings
+          </Link>
+        </div>
+
+        {isSuccess && (
+          <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 text-xs flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>GitHub account linked successfully!</span>
+          </div>
+        )}
+
+        {statusError && (
+          <div className="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400 text-xs flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{statusError}</span>
+          </div>
+        )}
+
+        {loading ? (
+          <div className="py-10 flex items-center justify-center gap-2 text-xs text-[var(--text-muted)]">
+            <Loader2 className="w-4 h-4 animate-spin" /> Checking GitHub connection...
+          </div>
+        ) : account ? (
+          <div className="space-y-4">
+            <div className="p-4 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                {account.avatarUrl ? (
+                  <img
+                    src={account.avatarUrl}
+                    alt={account.username}
+                    className="w-10 h-10 rounded-full object-cover border border-[var(--border-default)]"
+                  />
+                ) : (
+                  <div className="w-10 h-10 rounded-full bg-[#2563EB]/15 flex items-center justify-center">
+                    <GitBranch className="w-5 h-5 text-[#2563EB]" />
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <div className="text-sm font-bold truncate">@{account.username}</div>
+                  <div className="text-[11px] text-emerald-500 font-medium">Connected &amp; Active</div>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={disconnecting}
+                onClick={() => void handleDisconnect()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-rose-500/30 text-rose-500 hover:bg-rose-500/10 text-xs font-semibold cursor-pointer disabled:opacity-50"
+              >
+                {disconnecting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Unplug className="w-3.5 h-3.5" />}
+                Disconnect
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => router.push('/github')}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold cursor-pointer"
+              >
+                <ExternalLink className="w-3.5 h-3.5" /> Import &amp; Analyze Repositories
+              </button>
+              <Link
+                href="/workspace"
+                className="px-4 py-2 rounded-xl border border-[var(--border-default)] text-xs font-semibold hover:bg-[var(--bg-hover)]"
+              >
+                Open Workspace
+              </Link>
+            </div>
+          </div>
         ) : (
-          <>
-            <XCircle size={64} className="text-red-500 mx-auto mb-6" />
-            <h1 className="text-2xl font-bold mb-2">Connection Failed</h1>
-            <p className="text-zinc-400 mb-6">{errorMsg || 'Failed to connect your GitHub account.'}</p>
-            <Link href="/workspace" className="inline-block px-6 py-3 bg-white/10 hover:bg-white/20 border border-white/20 rounded-lg transition-all">
-              Return to Workspace
-            </Link>
-          </>
+          <div className="space-y-5">
+            <button
+              type="button"
+              disabled={oauthLoading}
+              onClick={() => void handleOAuthConnect()}
+              className="w-full py-2.5 px-4 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+            >
+              {oauthLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <GitBranch className="w-4 h-4" />}
+              Connect with GitHub OAuth
+            </button>
+
+            <div className="relative flex items-center py-1">
+              <div className="flex-grow border-t border-[var(--border-default)]" />
+              <span className="px-3 text-[11px] text-[var(--text-muted)]">or connect with Personal Access Token</span>
+              <div className="flex-grow border-t border-[var(--border-default)]" />
+            </div>
+
+            <form onSubmit={handleTokenConnect} className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
+                  GitHub Personal Access Token (repo scope)
+                </label>
+                <div className="relative">
+                  <KeyRound className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="password"
+                    value={patToken}
+                    onChange={(e) => setPatToken(e.target.value)}
+                    placeholder="ghp_... or github_pat_..."
+                    className="w-full pl-9 pr-3 py-2 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[#2563EB]"
+                  />
+                </div>
+              </div>
+              <button
+                type="submit"
+                disabled={connectingPat || !patToken.trim()}
+                className="w-full py-2 px-4 rounded-xl border border-[var(--border-default)] hover:bg-[var(--bg-hover)] text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              >
+                {connectingPat && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                Verify &amp; Connect Token
+              </button>
+            </form>
+          </div>
         )}
       </div>
     </div>
+  );
+}
+
+export default function GitHubSettingsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ success?: string; error?: string }>;
+}) {
+  const unwrapped = use(searchParams);
+  return (
+    <ProtectedRoute>
+      <GitHubIntegrationInner isSuccess={unwrapped.success === 'true'} errorMsg={unwrapped.error} />
+    </ProtectedRoute>
   );
 }

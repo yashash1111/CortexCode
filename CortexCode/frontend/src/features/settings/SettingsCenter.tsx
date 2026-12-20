@@ -27,6 +27,7 @@ import {
   Moon,
 } from 'lucide-react';
 import { apiClient } from '@/lib/apiClient';
+import { getRealtimeSocket, type RealtimeAdminEvent } from '@/lib/socketClient';
 import { useTheme, type AccentColor, type DensityMode, type ThemeMode } from '@/providers/ThemeProvider';
 import { requestFcmPushToken } from '@/lib/firebase';
 import {
@@ -209,6 +210,31 @@ function getSettingsErr(err: unknown, fallback: string): string {
       void loadAll();
     });
   }, [loadAll]);
+
+  useEffect(() => {
+    const socket = getRealtimeSocket();
+    if (!socket) return;
+    const onRealtime = (evt: RealtimeAdminEvent) => {
+      const ghFlag = evt?.data?.githubConnected;
+      if (typeof ghFlag === 'boolean') {
+        setConnected((prev) =>
+          prev
+            ? {
+                ...prev,
+                github: {
+                  connected: ghFlag,
+                  username: ghFlag ? String(evt.data?.username || prev.github?.username || '') : undefined,
+                },
+              }
+            : prev
+        );
+      }
+    };
+    socket.on('realtime:event', onRealtime);
+    return () => {
+      socket.off('realtime:event', onRealtime);
+    };
+  }, []);
 
   const savePreferencePatch = async (patch: Partial<ProfilePreferences>, successText = 'Preferences saved.') => {
     setSaving(true);

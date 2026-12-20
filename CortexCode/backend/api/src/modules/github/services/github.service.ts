@@ -1,10 +1,10 @@
 import prisma from '../../../config/prisma';
 import { GitHubClient } from './github.client';
 import { encryptToken, decryptToken } from '../../../shared/utils/crypto';
+import { emitRealtimeEvent } from '../../realtime/socket.service';
 
 export class GitHubService {
-  static async processCallback(userId: string, code: string) {
-    const token = await GitHubClient.exchangeCodeForToken(code);
+  private static async upsertAccountFromToken(userId: string, token: string) {
     const githubUser = await GitHubClient.getAuthenticatedUser(token);
     const accessTokenEncrypted = encryptToken(token);
 
@@ -34,7 +34,31 @@ export class GitHubService {
       },
     });
 
+    emitRealtimeEvent({
+      eventId: `github_connected_${userId}_${Date.now()}`,
+      type: 'activity',
+      userId,
+      title: 'GitHub Connected',
+      summary: `Connected GitHub account @${account.username}`,
+      data: { githubConnected: true, username: account.username },
+    });
+
     return account;
+  }
+
+  static async processCallback(userId: string, code: string) {
+    const token = await GitHubClient.exchangeCodeForToken(code);
+    return this.upsertAccountFromToken(userId, token);
+  }
+
+  static async connectWithToken(userId: string, rawToken: string) {
+    const token = (rawToken || '').trim();
+    if (!token || token.length < 10) {
+      const err = new Error('A valid GitHub Personal Access Token is required.') as Error & { status?: number };
+      err.status = 400;
+      throw err;
+    }
+    return this.upsertAccountFromToken(userId, token);
   }
 
   static async getAccount(userId: string) {
@@ -53,8 +77,16 @@ export class GitHubService {
   }
 
   static async disconnect(userId: string) {
-    await prisma.gitHubAccount.delete({
+    await prisma.gitHubAccount.deleteMany({
       where: { userId },
+    });
+    emitRealtimeEvent({
+      eventId: `github_disconnected_${userId}_${Date.now()}`,
+      type: 'activity',
+      userId,
+      title: 'GitHub Disconnected',
+      summary: 'Disconnected GitHub integration',
+      data: { githubConnected: false },
     });
   }
 

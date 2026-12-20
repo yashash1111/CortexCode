@@ -44,9 +44,29 @@ export class GitHubClient {
   }
 
   static getAuthUrl(state: string): string {
-    const clientId = process.env.GITHUB_CLIENT_ID;
-    const redirectUri = process.env.GITHUB_CALLBACK_URL;
-    return `${this.OAUTH_BASE_URL}/authorize?client_id=${clientId}&redirect_uri=${redirectUri}&scope=repo,user&state=${state}`;
+    const clientId = (process.env.GITHUB_CLIENT_ID || '').trim();
+    const clientSecret = (process.env.GITHUB_CLIENT_SECRET || '').trim();
+    const apiBase = (process.env.PUBLIC_API_URL || process.env.RENDER_EXTERNAL_URL || '').trim().replace(/\/+$/, '');
+    const redirectUri = (
+      process.env.GITHUB_CALLBACK_URL ||
+      (apiBase ? `${apiBase}/api/github/callback` : '')
+    ).trim();
+
+    if (!clientId || !clientSecret || !redirectUri) {
+      const err = new Error(
+        'GitHub OAuth App is not configured on the server (set GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, and GITHUB_CALLBACK_URL), or connect using a GitHub Personal Access Token.'
+      ) as Error & { status?: number };
+      err.status = 503;
+      throw err;
+    }
+
+    const params = new URLSearchParams({
+      client_id: clientId,
+      redirect_uri: redirectUri,
+      scope: 'repo,user:email',
+      state,
+    });
+    return `${this.OAUTH_BASE_URL}/authorize?${params.toString()}`;
   }
 
   static async exchangeCodeForToken(code: string): Promise<string> {

@@ -14,7 +14,23 @@ export class GitHubController {
       const url = GitHubClient.getAuthUrl(state);
       return res.json({ success: true, data: { url } });
     } catch (error: any) {
-      return res.status(500).json({ success: false, error: { message: error.message } });
+      const status = typeof error?.status === 'number' ? error.status : 500;
+      return res.status(status).json({ success: false, error: { message: error.message } });
+    }
+  }
+
+  static async connectToken(req: Request, res: Response) {
+    try {
+      const userId = req.user?.userId;
+      if (!userId) {
+        return res.status(401).json({ success: false, error: { message: 'Authentication required' } });
+      }
+      const token = typeof req.body?.token === 'string' ? req.body.token : '';
+      const account = await GitHubService.connectWithToken(userId, token);
+      return res.json({ success: true, data: account });
+    } catch (error: any) {
+      const status = typeof error?.status === 'number' ? error.status : 400;
+      return res.status(status).json({ success: false, error: { message: error.message || 'Invalid GitHub token' } });
     }
   }
 
