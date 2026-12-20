@@ -129,15 +129,13 @@ export class SupportController {
       const sig = req.query.sig ? String(req.query.sig) : '';
 
       if (uid && sig && Number.isFinite(exp)) {
-        if (!verifySignedAttachmentToken({ attachmentId, uid, exp, sig })) {
-          return res.status(403).json({
-            success: false,
-            error: { code: 'INVALID_SIGNATURE', message: 'Attachment link is invalid or expired.' },
-          });
+        if (verifySignedAttachmentToken({ attachmentId, uid, exp, sig })) {
+          viewerUserId = uid;
         }
-        viewerUserId = uid;
-      } else {
-        // Fallback to JWT Bearer or HttpOnly cookie
+      }
+
+      if (!viewerUserId) {
+        // Fallback to JWT Bearer or HttpOnly cookie (allows seamless preview/download even if signed URL expired)
         const authHeader = req.headers.authorization;
         const rawToken =
           (authHeader?.startsWith('Bearer ') ? authHeader.slice(7).trim() : null) ||
@@ -145,9 +143,20 @@ export class SupportController {
           (req as any).cookies?.access_token ||
           null;
         if (rawToken) {
-          const decoded = verifyAccessToken(rawToken);
-          if (decoded?.userId) viewerUserId = decoded.userId;
+          try {
+            const decoded = verifyAccessToken(rawToken);
+            if (decoded?.userId) viewerUserId = decoded.userId;
+          } catch {
+            // Invalid/expired JWT falls through to 401/403 below
+          }
         }
+      }
+
+      if (!viewerUserId && uid && sig && Number.isFinite(exp)) {
+        return res.status(403).json({
+          success: false,
+          error: { code: 'INVALID_SIGNATURE', message: 'Attachment link is invalid or expired.' },
+        });
       }
 
       if (!viewerUserId) {

@@ -13,18 +13,49 @@ import {
   Loader2,
   ExternalLink,
 } from 'lucide-react';
+import { apiClient } from '@/lib/apiClient';
 import {
   formatFileSize,
   resolveSupportAssetUrl,
   type SupportAttachment,
 } from './types';
 
-function readAuthToken(): string | null {
-  if (typeof window === 'undefined') return null;
+function toDirectAttachmentPath(assetUrl: string, download = false): string {
   try {
-    return sessionStorage.getItem('accessToken')?.trim() || localStorage.getItem('accessToken')?.trim() || null;
+    const u = new URL(assetUrl, typeof window !== 'undefined' ? window.location.origin : 'http://localhost');
+    const clean = `${u.pathname}${download ? '?download=1' : ''}`;
+    return clean;
   } catch {
-    return null;
+    const base = assetUrl.split('?')[0] || assetUrl;
+    return download ? `${base}?download=1` : base;
+  }
+}
+
+async function fetchAttachmentWithFallback<T extends 'blob' | 'text'>(
+  signedUrl: string,
+  responseType: T,
+  signal?: AbortSignal,
+  download = false
+): Promise<T extends 'blob' ? Blob : string> {
+  try {
+    const res = await apiClient.get(signedUrl, {
+      responseType,
+      signal,
+      timeout: 30000,
+    });
+    return res.data;
+  } catch (err: unknown) {
+    const status = (err as { response?: { status?: number } })?.response?.status;
+    if (status === 403 || status === 401) {
+      const directUrl = toDirectAttachmentPath(signedUrl, download);
+      const retryRes = await apiClient.get(directUrl, {
+        responseType,
+        signal,
+        timeout: 30000,
+      });
+      return retryRes.data;
+    }
+    throw err;
   }
 }
 
@@ -45,6 +76,7 @@ export function SupportAttachmentViewer({
   const [mediaLoading, setMediaLoading] = useState(false);
   const [imageError, setImageError] = useState(false);
   const [pdfError, setPdfError] = useState(false);
+  const [downloading, setDownloading] = useState(false);
 
   useEffect(() => {
     queueMicrotask(() => {
@@ -89,21 +121,13 @@ export function SupportAttachmentViewer({
       setPdfError(false);
       if (!current || !previewUrl) return;
 
-      const token = readAuthToken();
-      const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
-
       if (isText) {
         setTextLoading(true);
-        fetch(previewUrl, { credentials: 'include', headers, signal: controller.signal })
-          .then(async (r) => {
-            if (!r.ok) {
-              const errJson = await r.json().catch(() => null);
-              throw new Error(errJson?.error?.message || `HTTP ${r.status}: Failed to load preview`);
-            }
-            return r.text();
-          })
+        fetchAttachmentWithFallback(previewUrl, 'text', controller.signal)
           .then((txt) => {
-            if (!controller.signal.aborted) setTextContent(txt.slice(0, 60000));
+            if (!controller.signal.aborted) {
+              setTextContent(String(txt ?? '').slice(0, 60000));
+            }
           })
           .catch((err: unknown) => {
             if (!controller.signal.aborted) {
@@ -117,8 +141,7 @@ export function SupportAttachmentViewer({
           });
       } else if (isImage || isPdf || isAudio || isVideo) {
         setMediaLoading(true);
-        fetch(previewUrl, { credentials: 'include', headers, signal: controller.signal })
-          .then((r) => (r.ok ? r.blob() : Promise.reject(new Error('Failed to load file'))))
+        fetchAttachmentWithFallback(previewUrl, 'blob', controller.signal)
           .then((blob) => {
             if (controller.signal.aborted) return;
             const typedBlob = isPdf && blob.type !== 'application/pdf'
@@ -129,6 +152,7 @@ export function SupportAttachmentViewer({
           })
           .catch(() => {
             if (!controller.signal.aborted) {
+              if (isImage) setImageError(true);
               if (isPdf) setPdfError(true);
             }
           })
@@ -167,6 +191,42 @@ export function SupportAttachmentViewer({
   }, [attachments.length, index, onClose]);
 
   if (!current) return null;
+
+  const handleAuthenticatedDownload = async () => {
+    if (!downloadUrl || downloading) return;
+    setDownloading(true);
+    try {
+      const blob = await fetchAttachmentWithFallback(downloadUrl, 'blob', undefined, true);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = current.fileName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 10000);
+    } catch {
+      window.open(downloadUrl, '_blank', 'noopener,noreferrer');
+    } finally {
+      setDownloading(false);
+    }
+  };
+
+  const handleAuthenticatedOpen = async () => {
+    if (blobUrl) {
+      window.open(blobUrl, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    try {
+      const blob = await fetchAttachmentWithFallback(previewUrl, 'blob');
+      const typed = isPdf && blob.type !== 'application/pdf' ? new Blob([blob], { type: 'application/pdf' }) : blob;
+      const url = URL.createObjectURL(typed);
+      window.open(url, '_blank', 'noopener,noreferrer');
+      window.setTimeout(() => URL.revokeObjectURL(url), 30000);
+    } catch {
+      window.open(previewUrl, '_blank', 'noopener,noreferrer');
+    }
+  };
 
   return (
     <div
@@ -222,13 +282,14 @@ export function SupportAttachmentViewer({
             </>
           )}
 
-          <a
-            href={downloadUrl}
-            download={current.fileName}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold ml-1"
+          <button
+            type="button"
+            onClick={() => void handleAuthenticatedDownload()}
+            disabled={downloading}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold ml-1 cursor-pointer disabled:opacity-60"
           >
-            <Download className="w-3.5 h-3.5" /> Download
-          </a>
+            {downloading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />} Download
+          </button>
 
           <button
             type="button"
@@ -258,17 +319,24 @@ export function SupportAttachmentViewer({
         )}
 
         {isImage ? (
-          mediaLoading && !blobUrl ? (
+          mediaLoading || (!blobUrl && !imageError) ? (
             <div className="flex items-center gap-2 text-zinc-300 text-xs">
               <Loader2 className="w-5 h-5 animate-spin" /> Loading image preview...
             </div>
           ) : imageError ? (
-            <div className="rounded-xl bg-zinc-900 border border-white/15 p-6 text-center text-sm text-zinc-300">
-              Image preview unavailable or expired. Use Download to open this file.
+            <div className="rounded-xl bg-zinc-900 border border-white/15 p-6 text-center text-sm text-zinc-300 space-y-3">
+              <div>Image preview unavailable or expired. Use Download to open this file.</div>
+              <button
+                type="button"
+                onClick={() => void handleAuthenticatedDownload()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold cursor-pointer"
+              >
+                <Download className="w-4 h-4" /> Download Image
+              </button>
             </div>
           ) : (
             <img
-              src={blobUrl || previewUrl}
+              src={blobUrl!}
               alt={current.fileName}
               onError={() => setImageError(true)}
               style={{ transform: `scale(${zoom})`, transformOrigin: 'center center' }}
@@ -276,24 +344,33 @@ export function SupportAttachmentViewer({
             />
           )
         ) : isPdf ? (
-          mediaLoading && !blobUrl ? (
+          mediaLoading || (!blobUrl && !pdfError) ? (
             <div className="flex items-center gap-2 text-zinc-300 text-xs">
               <Loader2 className="w-5 h-5 animate-spin" /> Loading PDF preview...
             </div>
           ) : pdfError && !blobUrl ? (
             <div className="rounded-xl bg-zinc-900 border border-white/15 p-6 text-center text-sm text-zinc-300 space-y-3">
               <div>PDF preview could not be loaded inline. Use Download or Open to view it.</div>
-              <a
-                href={downloadUrl}
-                download={current.fileName}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold"
-              >
-                <Download className="w-4 h-4" /> Download PDF
-              </a>
+              <div className="flex items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleAuthenticatedDownload()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold cursor-pointer"
+                >
+                  <Download className="w-4 h-4" /> Download PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleAuthenticatedOpen()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-semibold cursor-pointer"
+                >
+                  <ExternalLink className="w-4 h-4" /> Open
+                </button>
+              </div>
             </div>
           ) : (
             <iframe
-              src={blobUrl || previewUrl}
+              src={blobUrl!}
               title={current.fileName}
               className="w-full max-w-5xl h-[82vh] rounded-xl bg-white border border-white/15"
             />
@@ -341,21 +418,20 @@ export function SupportAttachmentViewer({
               </div>
             </div>
             <div className="flex items-center justify-center gap-2">
-              <a
-                href={downloadUrl}
-                download={current.fileName}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-xs font-semibold"
+              <button
+                type="button"
+                onClick={() => void handleAuthenticatedDownload()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-xs font-semibold cursor-pointer"
               >
                 <Download className="w-4 h-4" /> Download File
-              </a>
-              <a
-                href={previewUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold"
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleAuthenticatedOpen()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold cursor-pointer"
               >
                 <ExternalLink className="w-4 h-4" /> Open
-              </a>
+              </button>
             </div>
           </div>
         )}

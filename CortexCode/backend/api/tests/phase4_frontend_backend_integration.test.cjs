@@ -251,3 +251,28 @@ test('Workspace: automatically creates a fresh empty conversation on login/entry
   assert.equal(workspaceSrc.includes("apiClient\n          .post('/api/conversations'"), true);
   assert.equal(workspaceSrc.includes('const firstConv = Object.values(grouped).flat()[0];'), false);
 });
+
+test('Super Admin switching, real-time chat feedback, and attachment preview/download fallback', () => {
+  const adminCenter = readRepo('frontend/src/features/admin/AdminControlCenter.tsx');
+  const messageItem = readRepo('frontend/src/features/chat/MessageItem.tsx');
+  const convCtrl = readRepo('backend/api/src/modules/chat/controllers/conversation.controller.ts');
+  const socketSvc = readRepo('backend/api/src/modules/realtime/socket.service.ts');
+  const supportCtrl = readRepo('backend/api/src/modules/support/support.controller.ts');
+  const viewer = readRepo('frontend/src/features/support/SupportAttachmentViewer.tsx');
+
+  // 1. AdminControlCenter hydrates cached admin context synchronously and unifies tab/URL navigation
+  assert.equal(adminCenter.includes('const navigateToTab = useCallback('), true);
+  assert.equal(adminCenter.includes('onNavigateTab={navigateToTab}'), true);
+  assert.equal(adminCenter.includes("chat_feedback: ['overview', 'feedback']"), true);
+
+  // 2. Chat feedback never fakes success on unsaved messages and emits realtime admin events
+  assert.equal(messageItem.includes("toast.showWarning('Feedback Not Saved'"), true);
+  assert.equal(convCtrl.includes("type: 'chat_feedback'"), true);
+  assert.equal(socketSvc.includes("'chat_feedback'"), true);
+
+  // 3. Support attachments fall back to authenticated JWT/cookie when signed URLs expire
+  assert.equal(supportCtrl.includes('if (!viewerUserId && uid && sig && Number.isFinite(exp))'), true);
+  assert.equal(viewer.includes('fetchAttachmentWithFallback'), true);
+  assert.equal(viewer.includes('handleAuthenticatedDownload'), true);
+  assert.equal(viewer.includes('handleAuthenticatedOpen'), true);
+});

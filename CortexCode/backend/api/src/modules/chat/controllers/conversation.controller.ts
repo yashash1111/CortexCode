@@ -9,7 +9,7 @@ import { ImageGenerationService } from '../../ai/services/imageGeneration.servic
 import { MemoryService } from '../../ai/services/memory.service';
 import { HybridRagService } from '../../ai/services/hybridRag.service';
 import { AIOrchestratorService } from '../../ai/services/aiOrchestrator.service';
-import { emitSharedConversationStream } from '../../realtime/socket.service';
+import { emitRealtimeEvent, emitSharedConversationStream } from '../../realtime/socket.service';
 
 function writeSseEvent(res: Response, event: string, data: unknown) {
   if (res.writableEnded) return;
@@ -507,6 +507,26 @@ export class ConversationController {
         });
       }
       const data = await ConversationService.submitMessageFeedback(userId, id, messageId, raw);
+
+      const feedbackLabel =
+        raw === 'like' ? 'Liked' : raw === 'dislike' ? 'Disliked' : 'Removed feedback on';
+      emitRealtimeEvent({
+        eventId: `chat_feedback_${messageId}_${Date.now()}`,
+        type: 'chat_feedback',
+        action: raw || 'removed',
+        entityType: 'message',
+        entityId: messageId,
+        userId,
+        title: `Chat Feedback: ${feedbackLabel}`,
+        summary: `${req.user?.email || 'User'} ${feedbackLabel.toLowerCase()} an AI response (${data.feedbackContentType || 'general'})`,
+        data: {
+          conversationId: id,
+          messageId,
+          feedback: raw,
+          feedbackContentType: data.feedbackContentType || null,
+        },
+      });
+
       return res.json({ success: true, data });
     } catch (err: any) {
       return res.status(err?.status || 500).json({

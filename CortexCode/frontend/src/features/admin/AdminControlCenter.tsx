@@ -101,8 +101,35 @@ function AdminControlCenterInner({ initialTab = 'overview' }: { initialTab?: Adm
   const { user, loading: authLoading } = useAuth();
   const toast = useToast();
   const [tab, setTab] = useState<AdminTab>(initialTab);
-  const [adminMe, setAdminMe] = useState<AdminMe | null>(null);
-  const [accessState, setAccessState] = useState<'loading' | 'authorized' | 'forbidden' | 'backend_offline'>('loading');
+  const [adminMe, setAdminMe] = useState<AdminMe | null>(() => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const raw = sessionStorage.getItem('cortexcode_admin_me_cache');
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as AdminMe;
+      if (parsed?.userId && (!user?.id || parsed.userId === user.id)) {
+        return parsed;
+      }
+    } catch {
+      // ignore invalid cache
+    }
+    return null;
+  });
+  const [accessState, setAccessState] = useState<'loading' | 'authorized' | 'forbidden' | 'backend_offline'>(() => {
+    if (typeof window === 'undefined') return 'loading';
+    try {
+      const raw = sessionStorage.getItem('cortexcode_admin_me_cache');
+      if (raw) {
+        const parsed = JSON.parse(raw) as AdminMe;
+        if (parsed?.userId && (!user?.id || parsed.userId === user.id)) {
+          return 'authorized';
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return 'loading';
+  });
   const [backendErrorDetail, setBackendErrorDetail] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
@@ -282,14 +309,15 @@ function AdminControlCenterInner({ initialTab = 'overview' }: { initialTab?: Adm
     });
   }, []);
 
+  const userId = user?.id;
   useEffect(() => {
-    if (authLoading || !user) return;
+    if (authLoading || !userId) return;
     let hasCachedAdmin = false;
     try {
       const raw = sessionStorage.getItem('cortexcode_admin_me_cache');
       if (raw) {
         const parsed = JSON.parse(raw) as AdminMe;
-        if (parsed?.userId && parsed.userId === user.id) {
+        if (parsed?.userId && parsed.userId === userId) {
           hasCachedAdmin = true;
           queueMicrotask(() => {
             setAdminMe(parsed);
@@ -303,7 +331,7 @@ function AdminControlCenterInner({ initialTab = 'overview' }: { initialTab?: Adm
     queueMicrotask(() => {
       void loadAdminContext({ background: hasCachedAdmin });
     });
-  }, [authLoading, user, loadAdminContext]);
+  }, [authLoading, userId, loadAdminContext]);
 
   const isMainSuperAdmin = adminMe?.isMainSuperAdmin;
 
@@ -574,6 +602,7 @@ function AdminControlCenterInner({ initialTab = 'overview' }: { initialTab?: Adm
       notification: ['monitoring'],
       admin_audit: ['overview', 'audit', 'admins'],
       support_ticket: ['overview', 'support'],
+      chat_feedback: ['overview', 'feedback'],
     };
 
     let lastEventAt = new Date().toISOString();
@@ -663,6 +692,15 @@ function AdminControlCenterInner({ initialTab = 'overview' }: { initialTab?: Adm
       clearInterval(timer);
     };
   }, [accessState]);
+
+  const navigateToTab = useCallback(
+    (nextTab: AdminTab) => {
+      setTab(nextTab);
+      const target = nextTab === 'overview' ? '/admin' : `/admin/${nextTab}`;
+      router.push(target);
+    },
+    [router]
+  );
 
   const handleRefresh = async () => {
     if (refreshing) return;
@@ -852,11 +890,7 @@ function AdminControlCenterInner({ initialTab = 'overview' }: { initialTab?: Adm
     <AdminShell
       adminMe={adminMe}
       activeTab={tab}
-      onTabChange={(nextTab) => {
-        setTab(nextTab);
-        const target = nextTab === 'overview' ? '/admin' : `/admin/${nextTab}`;
-        router.push(target);
-      }}
+      onTabChange={navigateToTab}
       dateRange={dateRange}
       onDateRangeChange={setDateRange}
       customFrom={customFrom}
@@ -937,7 +971,7 @@ function AdminControlCenterInner({ initialTab = 'overview' }: { initialTab?: Adm
         <OverviewSection
           data={overview}
           loading={tabLoading}
-          onNavigateTab={setTab}
+          onNavigateTab={navigateToTab}
           onRetry={() => void handleRefresh()}
         />
       )}

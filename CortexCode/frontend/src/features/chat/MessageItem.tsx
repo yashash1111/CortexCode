@@ -145,7 +145,8 @@ export default function MessageItem({ message, conversationId, userName, onRegen
 
     const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     if (!conversationId || !message.id || !uuidRegex.test(conversationId) || !uuidRegex.test(message.id)) {
-      toast.showInfo('Feedback Recorded', next === 'like' ? 'Thank you for your feedback!' : next === 'dislike' ? 'Feedback submitted.' : 'Feedback cleared.');
+      setFeedback(previous);
+      toast.showWarning('Feedback Not Saved', 'Please wait for this response to finish saving before rating it.');
       return;
     }
 
