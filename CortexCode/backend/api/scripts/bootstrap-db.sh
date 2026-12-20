@@ -123,6 +123,7 @@ MIGRATIONS=(
   "20261219_durable_storage_avatars_attachments"
   "20261219_support_ticket_eta_and_custom_reason"
   "20261219_phase3_billing_retention_indexes"
+  "20261220_add_message_feedback_metadata"
 )
 
 for m in "${MIGRATIONS[@]}"; do
