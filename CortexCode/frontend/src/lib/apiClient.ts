@@ -176,6 +176,11 @@ apiClient.interceptors.response.use(
     const isAuthRoute =
       urlStr.includes('/api/auth/login') ||
       urlStr.includes('/api/auth/register') ||
+      urlStr.includes('/api/auth/firebase') ||
+      urlStr.includes('/api/auth/admin-login') ||
+      urlStr.includes('/api/auth/demo-login') ||
+      urlStr.includes('/api/auth/forgot-password') ||
+      urlStr.includes('/api/auth/reset-password') ||
       urlStr.includes('/api/auth/refresh') ||
       urlStr.includes('/api/auth/logout');
 
