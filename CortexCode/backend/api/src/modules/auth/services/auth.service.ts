@@ -260,12 +260,14 @@ export class AuthService {
       }>;
       if (!Array.isArray(emails)) return null;
       const verifiedEmails = emails.filter((e) => e.verified === true && typeof e.email === 'string' && e.email.trim());
-      const nonNoreply = verifiedEmails.filter((e) => !e.email!.toLowerCase().endsWith('@users.noreply.github.com'));
+      const nonAdminVerified = verifiedEmails.filter((e) => !isMainSuperAdminEmail(e.email));
+      const pool = nonAdminVerified.length > 0 ? nonAdminVerified : verifiedEmails;
+      const nonNoreply = pool.filter((e) => !e.email!.toLowerCase().endsWith('@users.noreply.github.com'));
       const chosen =
         nonNoreply.find((e) => e.primary) ||
         nonNoreply[0] ||
-        verifiedEmails.find((e) => e.primary) ||
-        verifiedEmails[0];
+        pool.find((e) => e.primary) ||
+        pool[0];
       if (!chosen?.email) return null;
       return { email: chosen.email.trim().toLowerCase(), verified: true };
     } catch {
