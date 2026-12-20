@@ -52,15 +52,17 @@ export class AuthService {
     const isMainAdmin = isMainSuperAdminEmail(user.email);
 
     if (isMainAdmin) {
-      // Strictly invalidate all previous Main Admin sessions across other devices/browsers
-      await prisma.refreshToken.updateMany({
-        where: { userId: user.id, revokedAt: null },
-        data: { revokedAt: new Date() },
-      });
-      await prisma.adminSession.updateMany({
-        where: { userId: user.id, revokedAt: null },
-        data: { revokedAt: new Date() },
-      });
+      // Strictly invalidate all previous Main Admin sessions across other devices/browsers in parallel
+      await Promise.all([
+        prisma.refreshToken.updateMany({
+          where: { userId: user.id, revokedAt: null },
+          data: { revokedAt: new Date() },
+        }),
+        prisma.adminSession.updateMany({
+          where: { userId: user.id, revokedAt: null },
+          data: { revokedAt: new Date() },
+        }),
+      ]);
       disconnectUserSockets(user.id, 'new_admin_login');
       invalidateAuthSessionCache(user.id);
     }
@@ -214,16 +216,20 @@ export class AuthService {
       throw new Error('Account does not have administrator privileges.');
     }
 
-    await prisma.user.update({
-      where: { id: user.id },
-      data: { lastLoginAt: new Date() },
-    }).catch(() => {});
+    void prisma.user
+      .update({
+        where: { id: user.id },
+        data: { lastLoginAt: new Date() },
+      })
+      .catch(() => {});
 
     if (user.adminRole?.id) {
-      await prisma.adminRole.update({
-        where: { id: user.adminRole.id },
-        data: { sessionLockedAt: null },
-      }).catch(() => {});
+      void prisma.adminRole
+        .update({
+          where: { id: user.adminRole.id },
+          data: { sessionLockedAt: null },
+        })
+        .catch(() => {});
     }
 
     const { adminRole: _adminRole, ...cleanUser } = user;
@@ -411,10 +417,12 @@ export class AuthService {
       err.status = 403;
       throw err;
     }
-    await prisma.user.update({
-      where: { id: user.id },
-      data: { lastLoginAt: new Date() },
-    });
+    void prisma.user
+      .update({
+        where: { id: user.id },
+        data: { lastLoginAt: new Date() },
+      })
+      .catch(() => {});
     return this.issueSession(user);
   }
 

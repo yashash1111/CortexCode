@@ -218,3 +218,25 @@ test('Auth, OAuth, One-Click Login & Email Delivery: envelope, race guard, welco
   // 6. Forgot password UI preserves privacy-preserving response text
   assert.equal(forgotPwdPage.includes('If an account with that email exists'), true);
 });
+
+test('OTP validation performance & safety: non-blocking audit/metadata updates, parallel session revocation, and UI dedup', () => {
+  const authSvc = readRepo('backend/api/src/modules/auth/services/auth.service.ts');
+  const authCtrl = readRepo('backend/api/src/modules/auth/controllers/auth.controller.ts');
+  const otpInput = readRepo('frontend/src/features/admin/SixDigitOtpInput.tsx');
+  const lockScreen = readRepo('frontend/src/features/admin/AdminLockScreen.tsx');
+
+  // 1. Main Admin session revocation runs in parallel and lastLoginAt/sessionLockedAt updates are non-blocking
+  assert.equal(authSvc.includes('await Promise.all([\n        prisma.refreshToken.updateMany('), true);
+  assert.equal(authSvc.includes('void prisma.user\n      .update('), true);
+  assert.equal(authSvc.includes('void prisma.adminRole\n        .update('), true);
+
+  // 2. Admin login OTP audit logs do not block the verification response
+  assert.equal(authCtrl.includes('void prisma.adminAuditLog.create('), true);
+
+  // 3. SixDigitOtpInput prevents duplicate concurrent verification and supports multi-digit autofill
+  assert.equal(otpInput.includes('inFlightRef.current'), true);
+  assert.equal(otpInput.includes('maxLength={1}'), false);
+
+  // 4. AdminLockScreen prevents duplicate submit while unlock verification is in flight
+  assert.equal(lockScreen.includes("if (unlocking) {\n      return { ok: false, message: 'Verification already in progress.' };"), true);
+});

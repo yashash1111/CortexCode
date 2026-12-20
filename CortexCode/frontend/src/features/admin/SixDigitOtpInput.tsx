@@ -39,6 +39,7 @@ export function SixDigitOtpInput({
   const [hasSentOnce, setHasSentOnce] = useState(initialSent);
   const inputsRef = useRef<Array<HTMLInputElement | null>>([]);
   const lastVerifiedCodeRef = useRef<string | null>(null);
+  const inFlightRef = useRef(false);
 
   useEffect(() => {
     if (initialExpiresAt) {
@@ -92,9 +93,10 @@ export function SixDigitOtpInput({
 
   const triggerAutoVerify = useCallback(
     async (code: string) => {
-      if (!onComplete || code.length !== 6 || verifying || disabled) return;
+      if (!onComplete || code.length !== 6 || verifying || disabled || inFlightRef.current) return;
       if (lastVerifiedCodeRef.current === code) return;
 
+      inFlightRef.current = true;
       lastVerifiedCodeRef.current = code;
       setVerifying(true);
       setVerifyState('verifying');
@@ -119,6 +121,7 @@ export function SixDigitOtpInput({
         setFeedback({ type: 'error', text: 'OTP verification failed. Please retry.' });
         lastVerifiedCodeRef.current = null;
       } finally {
+        inFlightRef.current = false;
         setVerifying(false);
       }
     },
@@ -268,7 +271,6 @@ export function SixDigitOtpInput({
             type="text"
             inputMode="numeric"
             autoComplete={idx === 0 ? 'one-time-code' : 'off'}
-            maxLength={1}
             disabled={disabled || verifying || verifyState === 'success'}
             value={d}
             onChange={(e) => handleDigitChange(idx, e.target.value)}

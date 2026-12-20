@@ -183,7 +183,7 @@ export class AuthController {
       const verification = await AuthChallengeService.verifyAdminLoginOtp({ challengeToken, otp });
       if (!verification.ok) {
         if (verification.userId && verification.email) {
-          await prisma.adminAuditLog.create({
+          void prisma.adminAuditLog.create({
             data: {
               actorId: verification.userId,
               actorEmail: verification.email,
@@ -208,7 +208,7 @@ export class AuthController {
         sessionOnly: isMainSuperAdminEmail(user.email),
       });
 
-      await prisma.adminAuditLog.create({
+      void prisma.adminAuditLog.create({
         data: {
           actorId: user.id,
           actorEmail: user.email,

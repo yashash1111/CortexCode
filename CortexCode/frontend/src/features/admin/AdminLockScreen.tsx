@@ -40,6 +40,9 @@ export function AdminLockScreen({ adminEmail, lockedAt, onUnlocked }: AdminLockS
   };
 
   const verifyAndUnlock = async (codeToUse: string): Promise<{ ok: boolean; message?: string }> => {
+    if (unlocking) {
+      return { ok: false, message: 'Verification already in progress.' };
+    }
     if (!password) {
       const msg = 'Enter your Super Admin password first.';
       setError(msg);
