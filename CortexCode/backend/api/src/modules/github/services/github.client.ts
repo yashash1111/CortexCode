@@ -108,13 +108,69 @@ export class GitHubClient {
     return response.json();
   }
 
-  static async getRepositories(token: string): Promise<GitHubRepository[]> {
-    const response = await fetch(`${this.API_BASE_URL}/user/repos?per_page=100&sort=updated`, {
-      headers: this.buildHeaders(token),
-      signal: AbortSignal.timeout(6_000),
+  static async getRepositories(token: string, maxPages = 5): Promise<GitHubRepository[]> {
+    const allRepos: GitHubRepository[] = [];
+    let nextUrl: string | null =
+      `${this.API_BASE_URL}/user/repos?visibility=all&affiliation=owner,collaborator,organization_member&per_page=100&sort=updated&direction=desc`;
+    let pageCount = 0;
+
+    while (nextUrl && pageCount < maxPages) {
+      const response: globalThis.Response = await fetch(nextUrl, {
+        headers: this.buildHeaders(token),
+        signal: AbortSignal.timeout(10_000),
+      });
+      await this.handleResponse(response, `getRepositories(page=${pageCount + 1})`);
+      const pageData = (await response.json()) as GitHubRepository[];
+      if (!Array.isArray(pageData) || pageData.length === 0) break;
+      allRepos.push(...pageData);
+      pageCount += 1;
+
+      const linkHeader: string = response.headers.get('link') || '';
+      const nextMatch: RegExpMatchArray | null = linkHeader.match(/<([^>]+)>;\s*rel="next"/);
+      nextUrl = nextMatch ? nextMatch[1] : null;
+    }
+
+    // Deduplicate by repo ID in case GitHub pagination shifts during update
+    const seen = new Set<number>();
+    return allRepos.filter((r) => {
+      if (seen.has(r.id)) return false;
+      seen.add(r.id);
+      return true;
     });
-    await this.handleResponse(response, 'getRepositories');
-    return response.json();
+  }
+
+  static async listPullRequests(
+    owner: string,
+    repo: string,
+    token?: string,
+    state: 'open' | 'closed' | 'all' = 'open',
+    perPage = 30
+  ): Promise<
+    Array<{
+      id: number;
+      number: number;
+      title: string;
+      state: string;
+      html_url: string;
+      user?: { login?: string; avatar_url?: string };
+      head?: { ref?: string; sha?: string };
+      base?: { ref?: string };
+      draft?: boolean;
+      created_at?: string;
+      updated_at?: string;
+      changed_files?: number;
+    }>
+  > {
+    const response = await fetch(
+      `${this.API_BASE_URL}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls?state=${state}&per_page=${perPage}&sort=updated&direction=desc`,
+      {
+        headers: this.buildHeaders(token),
+        signal: AbortSignal.timeout(10_000),
+      }
+    );
+    await this.handleResponse(response, `listPullRequests(${owner}/${repo})`);
+    const data = await response.json();
+    return Array.isArray(data) ? data : [];
   }
 
   static async getRecentCommits(

@@ -72,38 +72,63 @@ export async function addIndexJob(params: EnqueueIndexParams) {
   });
 
   try {
-    const bullJob = await indexingQueue.add(
-      'index',
-      {
-        ingestionJobId: ingestionJob.id,
-        repositoryId,
-        workspaceId,
-        userId,
-        branch,
-        syncGitHub: Boolean(syncGitHub),
-      },
-      {
-        jobId: ingestionJob.id,
-        attempts: 3,
-        backoff: { type: 'exponential', delay: 5000 },
-        removeOnComplete: 100,
-        removeOnFail: 100,
-      }
-    );
+    const bullJob = await Promise.race([
+      indexingQueue.add(
+        'index',
+        {
+          ingestionJobId: ingestionJob.id,
+          repositoryId,
+          workspaceId,
+          userId,
+          branch,
+          syncGitHub: Boolean(syncGitHub),
+        },
+        {
+          jobId: ingestionJob.id,
+          attempts: 3,
+          backoff: { type: 'exponential', delay: 5000 },
+          removeOnComplete: 100,
+          removeOnFail: 100,
+        }
+      ),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('Redis queue enqueue timed out')), 4000)
+      ),
+    ]);
 
     return prisma.ingestionJob.update({
       where: { id: ingestionJob.id },
       data: { bullJobId: bullJob.id ? String(bullJob.id) : ingestionJob.id },
     });
   } catch (err: any) {
-    await prisma.ingestionJob.update({
+    // Graceful inline background fallback when Upstash Redis quota is exhausted or temporarily unreachable.
+    console.warn('[IndexingQueue] BullMQ unavailable, running real indexing inline:', err?.message || err);
+    const fallbackJob = await prisma.ingestionJob.update({
       where: { id: ingestionJob.id },
       data: {
-        status: 'failed',
-        error: `Failed to enqueue job: ${err.message}`,
-        completedAt: new Date(),
+        status: 'processing',
+        startedAt: new Date(),
+        metadata: { stage: 'fetching_repository', mode: 'inline_fallback' },
       },
     });
-    throw new Error(`Queue unavailable: ${err.message}`);
+    setImmediate(() => {
+      void import('../workers/indexing.worker')
+        .then(({ executeRepositoryIndexing }) =>
+          executeRepositoryIndexing({
+            ingestionJobId: ingestionJob.id,
+            repositoryId,
+            workspaceId,
+            userId,
+            branch,
+            syncGitHub: Boolean(syncGitHub),
+            attemptsMade: 0,
+            maxAttempts: 1,
+          })
+        )
+        .catch((inlineErr: any) => {
+          console.error('[IndexingQueue] Inline indexing failed:', inlineErr?.message || inlineErr);
+        });
+    });
+    return fallbackJob;
   }
 }

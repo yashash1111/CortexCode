@@ -46,12 +46,39 @@ interface RepoItem {
   latestJob?: { id: string; status: string; progress: number; error?: string | null } | null;
 }
 
+interface AvailableGitHubRepo {
+  githubId: string;
+  name: string;
+  fullName: string;
+  owner: string;
+  description?: string | null;
+  private: boolean;
+  language?: string | null;
+  defaultBranch: string;
+  stars: number;
+  forks: number;
+  updatedAt?: string | null;
+  githubUrl: string;
+  connected: boolean;
+  repositoryId?: string | null;
+  indexedFileCount: number;
+  chunkCount: number;
+  lastAnalyzedAt?: string | null;
+}
+
 export default function GitHubPage() {
   const { user, loading: authLoading } = useAuth();
   const [workspaces, setWorkspaces] = useState<WorkspaceOption[]>([]);
   const [workspaceId, setWorkspaceId] = useState('');
   const [account, setAccount] = useState<{ username: string } | null>(null);
   const [repos, setRepos] = useState<RepoItem[]>([]);
+  const [availableRepos, setAvailableRepos] = useState<AvailableGitHubRepo[]>([]);
+  const [availableReposError, setAvailableReposError] = useState<string | null>(null);
+  const [availableReposLoading, setAvailableReposLoading] = useState(false);
+  const [repoSearch, setRepoSearch] = useState('');
+  const [repoVisibility, setRepoVisibility] = useState<'all' | 'public' | 'private'>('all');
+  const [repoSort, setRepoSort] = useState<'updated' | 'stars' | 'name'>('updated');
+  const [connectingFullName, setConnectingFullName] = useState<string | null>(null);
   const [selectedRepoId, setSelectedRepoId] = useState('');
 
   const [activeTab, setActiveTab] = useState<'repos' | 'graph' | 'pr'>('repos');
@@ -92,6 +119,21 @@ export default function GitHubPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const loadAvailableRepos = useCallback(async () => {
+    setAvailableReposLoading(true);
+    setAvailableReposError(null);
+    try {
+      const res = await apiClient.get('/api/github-intel/available-repos', { timeout: 20_000 });
+      const list: AvailableGitHubRepo[] = Array.isArray(res.data?.data) ? res.data.data : [];
+      setAvailableRepos(list);
+    } catch (err: unknown) {
+      setAvailableReposError(getErrorMessage(err, 'Failed to fetch accessible repositories from GitHub.'));
+      setAvailableRepos([]);
+    } finally {
+      setAvailableReposLoading(false);
+    }
+  }, []);
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -104,22 +146,29 @@ export default function GitHubPage() {
       setWorkspaces(wsList);
       const activeWs = workspaceId || wsList[0]?.id || '';
       if (activeWs && !workspaceId) setWorkspaceId(activeWs);
-      setAccount(accRes.data?.data || null);
+      const ghAcc = accRes.data?.data || null;
+      setAccount(ghAcc);
 
-      const repoRes = await apiClient.get(
-        `/api/github-intel/repos${activeWs ? `?workspaceId=${encodeURIComponent(activeWs)}` : ''}`
-      );
+      // Load all connected repositories for this user so none are hidden by workspace mismatch
+      const repoRes = await apiClient.get('/api/github-intel/repos');
       const repoList: RepoItem[] = Array.isArray(repoRes.data?.data) ? repoRes.data.data : [];
       setRepos(repoList);
       if (repoList.length > 0 && !selectedRepoId) {
         setSelectedRepoId(repoList[0].id);
+      }
+
+      if (ghAcc) {
+        void loadAvailableRepos();
+      } else {
+        setAvailableRepos([]);
+        setAvailableReposError(null);
       }
     } catch (err: unknown) {
       setError(getErrorMessage(err, 'Failed to load GitHub intelligence'));
     } finally {
       setLoading(false);
     }
-  }, [workspaceId, selectedRepoId]);
+  }, [workspaceId, selectedRepoId, loadAvailableRepos]);
 
   useEffect(() => {
     queueMicrotask(() => {
@@ -165,6 +214,51 @@ export default function GitHubPage() {
         .catch(() => setGraphData({ files: [], edges: [] }));
     }
   }, [activeTab, selectedRepoId]);
+
+  const handleConnectAndIndexFromList = async (ghRepo: AvailableGitHubRepo) => {
+    setError(null);
+    setConnectingFullName(ghRepo.fullName);
+    try {
+      const res = await apiClient.post('/api/github-intel/repos/connect', {
+        workspaceId: workspaceId || undefined,
+        fullName: ghRepo.fullName,
+        branch: ghRepo.defaultBranch,
+      });
+      const created = res.data?.data as RepoItem | undefined;
+      if (created?.id) {
+        setSelectedRepoId(created.id);
+        await apiClient.post(`/api/github-intel/repos/${created.id}/index`, {
+          branch: created.defaultBranch || ghRepo.defaultBranch,
+          syncGitHub: true,
+        });
+      }
+      await loadAll();
+    } catch (err: unknown) {
+      setError(getErrorMessage(err, `Failed to connect ${ghRepo.fullName}`));
+    } finally {
+      setConnectingFullName(null);
+    }
+  };
+
+  const filteredAvailableRepos = availableRepos
+    .filter((r) => {
+      if (repoVisibility === 'public' && r.private) return false;
+      if (repoVisibility === 'private' && !r.private) return false;
+      if (repoSearch.trim()) {
+        const q = repoSearch.trim().toLowerCase();
+        return (
+          r.fullName.toLowerCase().includes(q) ||
+          (r.description || '').toLowerCase().includes(q) ||
+          (r.language || '').toLowerCase().includes(q)
+        );
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      if (repoSort === 'stars') return b.stars - a.stars;
+      if (repoSort === 'name') return a.fullName.localeCompare(b.fullName);
+      return new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime();
+    });
 
   const handleConnectRepo = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -369,8 +463,12 @@ export default function GitHubPage() {
               {repos.length === 0 ? (
                 <EmptyState
                   icon={FolderGit2}
-                  title="No repositories connected"
-                  description="Enter a public GitHub URL above or connect GitHub OAuth to index a repository."
+                  title="No repositories indexed yet"
+                  description={
+                    account
+                      ? 'Select any repository from your GitHub account below to connect and index it with Tree-sitter.'
+                      : 'Enter a public GitHub URL above or connect GitHub OAuth to discover and index your repositories.'
+                  }
                 />
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -508,12 +606,145 @@ export default function GitHubPage() {
             </div>
           )}
 
+          {activeTab === 'repos' && account && (
+            <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/30 p-4 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-zinc-100">
+                    Your GitHub Repositories (@{account.username})
+                  </h3>
+                  <p className="text-xs text-zinc-400">
+                    {availableReposLoading
+                      ? 'Discovering public, private, and organization repositories...'
+                      : `${availableRepos.length} accessible repositories discovered from GitHub.`}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void loadAvailableRepos()}
+                  disabled={availableReposLoading}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs text-zinc-200 disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${availableReposLoading ? 'animate-spin' : ''}`} />
+                  Refresh from GitHub
+                </button>
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  value={repoSearch}
+                  onChange={(e) => setRepoSearch(e.target.value)}
+                  placeholder="Search repositories by name, description, or language..."
+                  className="flex-1 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:outline-none focus:border-zinc-600"
+                />
+                <select
+                  value={repoVisibility}
+                  onChange={(e) => setRepoVisibility(e.target.value as 'all' | 'public' | 'private')}
+                  className="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-200"
+                >
+                  <option value="all">All Visibility</option>
+                  <option value="public">Public</option>
+                  <option value="private">Private</option>
+                </select>
+                <select
+                  value={repoSort}
+                  onChange={(e) => setRepoSort(e.target.value as 'updated' | 'stars' | 'name')}
+                  className="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-200"
+                >
+                  <option value="updated">Recently Updated</option>
+                  <option value="stars">Most Stars</option>
+                  <option value="name">Name (A-Z)</option>
+                </select>
+              </div>
+
+              {availableReposError ? (
+                <ErrorState message={availableReposError} onRetry={() => void loadAvailableRepos()} />
+              ) : availableReposLoading && availableRepos.length === 0 ? (
+                <LoadingState label="Fetching your real repositories from GitHub..." />
+              ) : filteredAvailableRepos.length === 0 ? (
+                <div className="text-xs text-zinc-500 py-4 text-center">
+                  No matching repositories found for your current filters.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[420px] overflow-y-auto pr-1">
+                  {filteredAvailableRepos.map((ghRepo) => {
+                    const isBusy = connectingFullName === ghRepo.fullName;
+                    return (
+                      <div
+                        key={ghRepo.githubId}
+                        className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-3.5 flex flex-col justify-between gap-2"
+                      >
+                        <div className="space-y-1">
+                          <div className="flex items-start justify-between gap-2">
+                            <a
+                              href={ghRepo.githubUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-xs font-semibold text-blue-400 hover:underline truncate"
+                            >
+                              {ghRepo.fullName}
+                            </a>
+                            <span className="text-[10px] px-2 py-0.5 rounded-full border border-zinc-700 text-zinc-300 shrink-0">
+                              {ghRepo.private ? 'Private' : 'Public'}
+                            </span>
+                          </div>
+                          {ghRepo.description && (
+                            <p className="text-[11px] text-zinc-400 line-clamp-2">{ghRepo.description}</p>
+                          )}
+                          <div className="text-[11px] text-zinc-500 flex items-center gap-2 flex-wrap">
+                            <span>{ghRepo.language || 'Code'}</span>
+                            <span>•</span>
+                            <span>{ghRepo.defaultBranch}</span>
+                            <span>•</span>
+                            <span>★ {ghRepo.stars}</span>
+                            {ghRepo.updatedAt && (
+                              <>
+                                <span>•</span>
+                                <span>{new Date(ghRepo.updatedAt).toLocaleDateString()}</span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                        <div className="flex items-center justify-end gap-2 pt-1">
+                          {ghRepo.connected && ghRepo.repositoryId ? (
+                            <button
+                              type="button"
+                              onClick={() => setSelectedRepoId(ghRepo.repositoryId!)}
+                              className="px-3 py-1.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[11px] font-medium"
+                            >
+                              Connected ({ghRepo.indexedFileCount} files)
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleConnectAndIndexFromList(ghRepo)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-100 hover:bg-white text-zinc-950 text-[11px] font-semibold disabled:opacity-50"
+                            >
+                              {isBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Plus className="w-3 h-3" />}
+                              Connect & Index
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
           {activeTab === 'graph' && (
             <RepoGraphViewer files={graphData.files} edges={graphData.edges} />
           )}
 
           {activeTab === 'pr' && workspaceId && (
-            <PRReviewerTab workspaceId={workspaceId} />
+            <PRReviewerTab
+              workspaceId={workspaceId}
+              repos={repos.map((r) => ({ id: r.id, fullName: r.fullName }))}
+              selectedRepoId={selectedRepoId}
+            />
           )}
         </div>
       )}

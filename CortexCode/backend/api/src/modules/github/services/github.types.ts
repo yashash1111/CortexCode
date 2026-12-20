@@ -19,4 +19,5 @@ export interface GitHubRepository {
   stargazers_count: number;
   forks_count: number;
   html_url: string;
+  updated_at?: string;
 }

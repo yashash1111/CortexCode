@@ -7,7 +7,17 @@ import { EmbeddingService } from '../../modules/ai/services/embeddingService';
 import { GitHubClient } from '../../modules/github/services/github.client';
 import { decryptToken } from '../../shared/utils/crypto';
 
-const SUPPORTED_EXTS = new Set(['js', 'jsx', 'mjs', 'cjs', 'ts', 'tsx', 'py', 'java', 'go']);
+const SUPPORTED_EXTS = new Set([
+  'js', 'jsx', 'mjs', 'cjs',
+  'ts', 'tsx',
+  'py',
+  'java',
+  'c', 'cc', 'cpp', 'h', 'hpp',
+  'go',
+  'rs',
+  'php',
+  'cs',
+]);
 const IGNORED_SEGMENTS = [
   'node_modules/',
   'dist/',
@@ -124,85 +134,109 @@ async function syncFilesFromGitHub(repositoryId: string, branchOverride?: string
   }
 }
 
-export const indexingWorker = new Worker(
-  'repository-indexing',
-  async (job: Job) => {
-    const { ingestionJobId, repositoryId, workspaceId, userId, branch, syncGitHub } = job.data;
+export interface RunIndexJobInput {
+  ingestionJobId?: string;
+  repositoryId: string;
+  workspaceId?: string;
+  userId?: string;
+  branch?: string;
+  syncGitHub?: boolean;
+  attemptsMade?: number;
+  maxAttempts?: number;
+  onProgress?: (pct: number) => Promise<void> | void;
+}
 
-    try {
-      if (syncGitHub) {
-        await syncFilesFromGitHub(repositoryId, branch);
-      }
+export async function executeRepositoryIndexing(input: RunIndexJobInput) {
+  const { ingestionJobId, repositoryId, workspaceId, userId, branch, syncGitHub } = input;
+  const currentAttempt = (input.attemptsMade ?? 0) + 1;
+  const maxAttempts = input.maxAttempts ?? 1;
 
-      const files = await prisma.repositoryFile.findMany({
-        where: { repositoryId, isBinary: false },
+  try {
+    if (ingestionJobId) {
+      await prisma.ingestionJob.update({
+        where: { id: ingestionJobId },
+        data: {
+          status: 'processing',
+          startedAt: new Date(),
+          progress: 2,
+          attempts: currentAttempt,
+          metadata: { stage: syncGitHub ? 'fetching_repository' : 'parsing' },
+        },
+      }).catch(() => {});
+    }
+
+    if (syncGitHub) {
+      await syncFilesFromGitHub(repositoryId, branch);
+    }
+
+    const files = await prisma.repositoryFile.findMany({
+      where: { repositoryId, isBinary: false },
+    });
+
+    const nonEmptyFiles = files.filter((f) => f.content && f.content.trim().length > 0);
+    const total = nonEmptyFiles.length;
+
+    if (ingestionJobId) {
+      await prisma.ingestionJob.update({
+        where: { id: ingestionJobId },
+        data: {
+          status: 'processing',
+          total,
+          processed: 0,
+          progress: total === 0 ? 100 : 5,
+          attempts: currentAttempt,
+          metadata: { stage: 'parsing' },
+        },
       });
+    }
 
-      const nonEmptyFiles = files.filter((f) => f.content && f.content.trim().length > 0);
-      const total = nonEmptyFiles.length;
-
+    if (total === 0) {
       if (ingestionJobId) {
         await prisma.ingestionJob.update({
           where: { id: ingestionJobId },
-          data: {
-            status: 'processing',
-            startedAt: new Date(),
-            total,
-            processed: 0,
-            progress: total === 0 ? 100 : 5,
-            attempts: job.attemptsMade + 1,
-            metadata: { stage: 'parsing' },
-          },
+          data: { status: 'completed', progress: 100, completedAt: new Date(), metadata: { stage: 'completed' } },
         });
       }
+      return { processed: 0, skipped: 0, chunks: 0 };
+    }
 
-      if (total === 0) {
-        if (ingestionJobId) {
-          await prisma.ingestionJob.update({
-            where: { id: ingestionJobId },
-            data: { status: 'completed', progress: 100, completedAt: new Date(), metadata: { stage: 'completed' } },
-          });
-        }
-        return { processed: 0, skipped: 0, chunks: 0 };
-      }
+    let processed = 0;
+    let skipped = 0;
+    let totalChunks = 0;
 
-      let processed = 0;
-      let skipped = 0;
-      let totalChunks = 0;
+    for (const file of nonEmptyFiles) {
+      const content = file.content || '';
+      const newHash = crypto.createHash('sha256').update(content, 'utf8').digest('hex');
 
-      for (const file of nonEmptyFiles) {
-        const content = file.content || '';
-        const newHash = crypto.createHash('sha256').update(content, 'utf8').digest('hex');
-
-        // Incremental indexing check: skip unchanged files that already have chunks
-        if (file.contentHash === newHash) {
-          const existingChunkCount = await prisma.codeChunk.count({
-            where: { repositoryId, fileId: file.id },
-          });
-          if (existingChunkCount > 0) {
-            skipped++;
-            processed++;
-            const progress = Math.floor((processed / total) * 100);
-            await job.updateProgress(progress);
-            if (ingestionJobId) {
-              await prisma.ingestionJob.update({
-                where: { id: ingestionJobId },
-                data: { processed, progress },
-              });
-            }
-            continue;
+      // Incremental indexing check: skip unchanged files that already have chunks
+      if (file.contentHash === newHash) {
+        const existingChunkCount = await prisma.codeChunk.count({
+          where: { repositoryId, fileId: file.id },
+        });
+        if (existingChunkCount > 0) {
+          skipped++;
+          processed++;
+          const progress = Math.floor((processed / total) * 100);
+          await input.onProgress?.(progress);
+          if (ingestionJobId) {
+            await prisma.ingestionJob.update({
+              where: { id: ingestionJobId },
+              data: { processed, progress },
+            });
           }
+          continue;
         }
+      }
 
-        // Parse code with Tree-sitter
-        const parsed = await AIClient.parseAndChunkCode({
-          filePath: file.path,
-          content,
-          language: file.language || undefined,
-        });
+      // Parse code with Tree-sitter
+      const parsed = await AIClient.parseAndChunkCode({
+        filePath: file.path,
+        content,
+        language: file.language || undefined,
+      });
 
-        const parsedChunks: Array<{
-          chunk_index: number;
+      const parsedChunks: Array<{
+        chunk_index: number;
           file_path: string;
           language: string;
           symbol_name?: string | null;
@@ -341,7 +375,7 @@ export const indexingWorker = new Worker(
 
         processed++;
         const progress = Math.floor((processed / total) * 100);
-        await job.updateProgress(progress);
+        await input.onProgress?.(progress);
         if (ingestionJobId) {
           await prisma.ingestionJob.update({
             where: { id: ingestionJobId },
@@ -370,8 +404,6 @@ export const indexingWorker = new Worker(
 
       return { processed, skipped, chunks: totalChunks };
     } catch (error: any) {
-      const currentAttempt = job.attemptsMade + 1;
-      const maxAttempts = job.opts.attempts ?? 1;
       const isFinalAttempt = currentAttempt >= maxAttempts;
       console.error(`[IndexingWorker] Attempt ${currentAttempt}/${maxAttempts} failed:`, error.message);
 
@@ -389,6 +421,23 @@ export const indexingWorker = new Worker(
       }
       throw error;
     }
+}
+
+export const indexingWorker = new Worker(
+  'repository-indexing',
+  async (job: Job) => {
+    const { ingestionJobId, repositoryId, workspaceId, userId, branch, syncGitHub } = job.data;
+    return executeRepositoryIndexing({
+      ingestionJobId,
+      repositoryId,
+      workspaceId,
+      userId,
+      branch,
+      syncGitHub,
+      attemptsMade: job.attemptsMade,
+      maxAttempts: job.opts.attempts ?? 1,
+      onProgress: (pct) => job.updateProgress(pct),
+    });
   },
   { connection, prefix: getQueuePrefix(), concurrency: 2 }
 );

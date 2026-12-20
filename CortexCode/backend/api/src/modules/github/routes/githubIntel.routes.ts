@@ -25,19 +25,96 @@ function parseRepoUrlOrFullName(input: string): { owner: string; repo: string } 
   throw new Error('Provide a valid GitHub repository URL or owner/repo');
 }
 
+// GET /api/github-intel/available-repos — real paginated GitHub repo discovery for the authenticated account
+router.get('/available-repos', async (req: Request, res: Response) => {
+  try {
+    const userId = req.user!.userId;
+    const ghAccount = await prisma.gitHubAccount.findUnique({ where: { userId } });
+    if (!ghAccount) {
+      return res.status(400).json({
+        success: false,
+        error: { code: 'GITHUB_NOT_CONNECTED', message: 'Connect your GitHub account first to discover repositories.' },
+      });
+    }
+
+    const token = decryptToken(ghAccount.accessTokenEncrypted);
+    const [ghRepos, connectedRepos] = await Promise.all([
+      GitHubClient.getRepositories(token),
+      prisma.repository.findMany({
+        where: { userId },
+        include: {
+          _count: { select: { codeChunks: true, files: true } },
+        },
+      }),
+    ]);
+
+    const connectedByGithubId = new Map(connectedRepos.map((r) => [r.githubId, r]));
+    const data = ghRepos.map((r) => {
+      const ghId = String(r.id);
+      const linked = connectedByGithubId.get(ghId);
+      return {
+        githubId: ghId,
+        name: r.name,
+        fullName: r.full_name,
+        owner: r.owner?.login || r.full_name.split('/')[0],
+        description: r.description || null,
+        private: Boolean(r.private),
+        language: r.language || null,
+        defaultBranch: r.default_branch || 'main',
+        stars: Number(r.stargazers_count || 0),
+        forks: Number(r.forks_count || 0),
+        updatedAt: r.updated_at || null,
+        githubUrl: r.html_url,
+        connected: Boolean(linked),
+        repositoryId: linked?.id || null,
+        workspaceId: linked?.workspaceId || null,
+        indexedFileCount: linked?._count?.files || 0,
+        chunkCount: linked?._count?.codeChunks || 0,
+        lastAnalyzedAt: linked?.lastAnalyzedAt || null,
+      };
+    });
+
+    return res.json({
+      success: true,
+      data,
+      meta: { username: ghAccount.username, total: data.length },
+    });
+  } catch (err: any) {
+    const status = typeof err?.status === 'number' ? err.status : 502;
+    return res.status(status).json({
+      success: false,
+      error: { message: err?.message || 'Failed to fetch repositories from GitHub.' },
+    });
+  }
+});
+
 // POST /api/github-intel/repos/connect
 router.post('/repos/connect', async (req: Request, res: Response) => {
   try {
     const userId = req.user!.userId;
-    const { workspaceId, repoUrl, branch } = req.body;
-    if (!workspaceId || !repoUrl) {
-      return res.status(400).json({ success: false, error: { message: 'workspaceId and repoUrl are required' } });
+    const { workspaceId: requestedWsId, repoUrl, fullName, branch } = req.body;
+    const repoRef = (typeof repoUrl === 'string' && repoUrl.trim()) || (typeof fullName === 'string' && fullName.trim()) || '';
+    if (!repoRef) {
+      return res.status(400).json({ success: false, error: { message: 'repoUrl or fullName is required' } });
     }
 
-    const ws = await prisma.workspace.findFirst({ where: { id: workspaceId, userId } });
-    if (!ws) return res.status(404).json({ success: false, error: { message: 'Workspace not found' } });
+    let workspaceId = typeof requestedWsId === 'string' && requestedWsId.trim() ? requestedWsId.trim() : '';
+    if (workspaceId) {
+      const ws = await prisma.workspace.findFirst({ where: { id: workspaceId, userId } });
+      if (!ws) return res.status(404).json({ success: false, error: { message: 'Workspace not found' } });
+    } else {
+      const existingWs = await prisma.workspace.findFirst({ where: { userId }, orderBy: { createdAt: 'asc' } });
+      if (existingWs) {
+        workspaceId = existingWs.id;
+      } else {
+        const createdWs = await prisma.workspace.create({
+          data: { userId, name: 'Default Workspace', description: 'Auto-created for GitHub Code Intelligence' },
+        });
+        workspaceId = createdWs.id;
+      }
+    }
 
-    const { owner, repo } = parseRepoUrlOrFullName(repoUrl);
+    const { owner, repo } = parseRepoUrlOrFullName(repoRef);
     const ghAccount = await prisma.gitHubAccount.findUnique({ where: { userId } });
     const token = ghAccount ? decryptToken(ghAccount.accessTokenEncrypted) : undefined;
 
@@ -78,7 +155,8 @@ router.post('/repos/connect', async (req: Request, res: Response) => {
 
     return res.status(201).json({ success: true, data: repository });
   } catch (err: any) {
-    return res.status(400).json({ success: false, error: { message: err.message || 'Failed to connect repository' } });
+    const status = typeof err?.status === 'number' ? err.status : 400;
+    return res.status(status).json({ success: false, error: { message: err.message || 'Failed to connect repository' } });
   }
 });
 
@@ -139,6 +217,43 @@ router.get('/repos/:id/branches', async (req: Request, res: Response) => {
     return res.json({ success: true, data: branches.map((b) => b.name) });
   } catch (err: any) {
     return res.status(400).json({ success: false, error: { message: err.message } });
+  }
+});
+
+// GET /api/github-intel/repos/:id/pulls — real GitHub pull requests for a connected repository
+router.get('/repos/:id/pulls', async (req: Request, res: Response) => {
+  try {
+    const userId = req.user!.userId;
+    const repo = await prisma.repository.findFirst({ where: { id: req.params.id, userId } });
+    if (!repo) return res.status(404).json({ success: false, error: { message: 'Repository not found' } });
+
+    const stateParam = String(req.query.state || 'open').toLowerCase();
+    const state = (stateParam === 'closed' || stateParam === 'all' ? stateParam : 'open') as 'open' | 'closed' | 'all';
+
+    const ghAccount = await prisma.gitHubAccount.findUnique({ where: { userId } });
+    const token = ghAccount ? decryptToken(ghAccount.accessTokenEncrypted) : undefined;
+    const pulls = await GitHubClient.listPullRequests(repo.owner, repo.name, token, state, 30);
+
+    return res.json({
+      success: true,
+      data: pulls.map((pr) => ({
+        id: pr.id,
+        number: pr.number,
+        title: pr.title,
+        state: pr.state,
+        draft: Boolean(pr.draft),
+        author: pr.user?.login || 'unknown',
+        authorAvatarUrl: pr.user?.avatar_url || null,
+        sourceBranch: pr.head?.ref || '',
+        targetBranch: pr.base?.ref || repo.defaultBranch,
+        changedFiles: pr.changed_files ?? null,
+        githubUrl: pr.html_url,
+        updatedAt: pr.updated_at || pr.created_at || null,
+      })),
+    });
+  } catch (err: any) {
+    const status = typeof err?.status === 'number' ? err.status : 502;
+    return res.status(status).json({ success: false, error: { message: err?.message || 'Failed to fetch pull requests' } });
   }
 });
 
