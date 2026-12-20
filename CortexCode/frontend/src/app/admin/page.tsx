@@ -221,22 +221,38 @@ function AdminControlCenterInner() {
   const [createdActivationUrl, setCreatedActivationUrl] = useState<string | null>(null);
   const [generatedPassword, setGeneratedPassword] = useState<string | null>(null);
 
-  const loadAdminContext = useCallback(async () => {
-    setAccessState('loading');
+  const loadAdminContext = useCallback(async (opts?: { background?: boolean }) => {
+    if (!opts?.background) {
+      setAccessState('loading');
+    }
     setBackendErrorDetail(null);
     try {
       const res = await apiClient.get('/api/admin/control/me', { timeout: 25000 });
       if (res.data?.success && res.data?.data) {
-        setAdminMe(res.data.data);
+        const nextAdminMe = res.data.data as AdminMe;
+        setAdminMe(nextAdminMe);
         setAccessState('authorized');
+        try {
+          sessionStorage.setItem('cortexcode_admin_me_cache', JSON.stringify(nextAdminMe));
+        } catch {
+          // ignore storage quota errors
+        }
         return;
       }
+      try {
+        sessionStorage.removeItem('cortexcode_admin_me_cache');
+      } catch {}
+      setAdminMe(null);
       setAccessState('forbidden');
     } catch (err: unknown) {
       const classified = classifyAdminError(err, '/api/admin/control/me');
       if (classified.isAuthFailure || classified.isPermissionFailure) {
+        try {
+          sessionStorage.removeItem('cortexcode_admin_me_cache');
+        } catch {}
+        setAdminMe(null);
         setAccessState('forbidden');
-      } else {
+      } else if (!opts?.background) {
         const reqSuffix = classified.requestId ? ` (Request ID: ${classified.requestId})` : '';
         setBackendErrorDetail(
           `${classified.status ? `HTTP ${classified.status}` : classified.code}: ${classified.message}${reqSuffix}`
@@ -265,12 +281,27 @@ function AdminControlCenterInner() {
   }, []);
 
   useEffect(() => {
-    if (!authLoading) {
-      queueMicrotask(() => {
-        void loadAdminContext();
-      });
+    if (authLoading || !user) return;
+    let hasCachedAdmin = false;
+    try {
+      const raw = sessionStorage.getItem('cortexcode_admin_me_cache');
+      if (raw) {
+        const parsed = JSON.parse(raw) as AdminMe;
+        if (parsed?.userId && parsed.userId === user.id) {
+          hasCachedAdmin = true;
+          queueMicrotask(() => {
+            setAdminMe(parsed);
+            setAccessState('authorized');
+          });
+        }
+      }
+    } catch {
+      // ignore invalid cache
     }
-  }, [authLoading, loadAdminContext]);
+    queueMicrotask(() => {
+      void loadAdminContext({ background: hasCachedAdmin });
+    });
+  }, [authLoading, user, loadAdminContext]);
 
   const isMainSuperAdmin = adminMe?.isMainSuperAdmin;
 

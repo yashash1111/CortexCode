@@ -113,13 +113,13 @@ export function getRealtimeSocket(): Socket | null {
 
   const socket = io(backendUrl, {
     withCredentials: true,
-    transports: ['websocket', 'polling'],
+    transports: ['polling', 'websocket'],
     autoConnect: true,
     reconnection: true,
     reconnectionAttempts: 10,
     reconnectionDelay: 1500,
     reconnectionDelayMax: 10000,
-    timeout: 10000,
+    timeout: 20000,
     auth: (cb) => {
       cb({ token: readAccessToken() ?? null });
     },

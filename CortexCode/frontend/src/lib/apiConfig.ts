@@ -35,6 +35,9 @@ export const getRealtimeApiUrl = (): string => {
     if (host === 'localhost' || host === '127.0.0.1') {
       return 'http://localhost:3001';
     }
+    if (host === 'cortexcode-frontend.vercel.app') {
+      return 'https://cortexcode-api-8t3c.onrender.com';
+    }
   }
 
   return '';
