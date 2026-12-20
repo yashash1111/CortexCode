@@ -125,6 +125,7 @@ MIGRATIONS=(
   "20261219_phase3_billing_retention_indexes"
   "20261220_add_message_feedback_metadata"
   "20261220_add_support_feedback"
+  "20261220_phase1_memory_metadata"
 )
 
 for m in "${MIGRATIONS[@]}"; do

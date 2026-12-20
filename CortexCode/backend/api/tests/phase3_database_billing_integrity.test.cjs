@@ -80,9 +80,18 @@ test('Assessment submission: checks STALE_LEASE before resetting session status'
   assert.ok(staleIdx < resetIdx);
 });
 
-test('Bootstrap script checks composite/range types, sequences, and includes Phase 3 migration', () => {
+test('Bootstrap script checks composite/range types, sequences, and includes all migrations', () => {
   const bootstrap = readApi('scripts/bootstrap-db.sh');
   assert.equal(bootstrap.includes('information_schema.sequences'), true);
   assert.equal(bootstrap.includes("'c', 'r', 'm'") || bootstrap.includes("\\x27c\\x27, \\x27r\\x27, \\x27m\\x27"), true);
   assert.equal(bootstrap.includes('20261219_phase3_billing_retention_indexes'), true);
+
+  const migrationsDir = path.join(API_ROOT, 'prisma', 'migrations');
+  const dirs = fs
+    .readdirSync(migrationsDir, { withFileTypes: true })
+    .filter((d) => d.isDirectory())
+    .map((d) => d.name);
+  for (const dir of dirs) {
+    assert.equal(bootstrap.includes(dir), true, `Missing migration ${dir} in bootstrap-db.sh`);
+  }
 });
