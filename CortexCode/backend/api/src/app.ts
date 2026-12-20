@@ -1,4 +1,12 @@
 import express, { Application, Request, Response, NextFunction } from 'express';
+import dns from 'dns';
+import net from 'net';
+
+// Force IPv4-first DNS resolution and disable Happy Eyeballs IPv6 race for PaaS containers without IPv6 egress
+dns.setDefaultResultOrder('ipv4first');
+if (typeof net.setDefaultAutoSelectFamily === 'function') {
+  net.setDefaultAutoSelectFamily(false);
+}
 import crypto from 'crypto';
 import cors from 'cors';
 import helmet from 'helmet';

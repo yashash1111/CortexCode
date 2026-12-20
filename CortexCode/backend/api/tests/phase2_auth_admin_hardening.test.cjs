@@ -45,17 +45,34 @@ test('OAuth: backend blocks Main Super Admin, secondary admins, and unverified/m
   assert.equal(fbAdminSrc.includes('verifyIdToken'), true);
 });
 
-test('Demo login: disabled in production by default and isolated per session', () => {
+test('Demo login: isolated per session, user-only role, and configurable disable flag', () => {
   const authServiceSrc = readApi('src/modules/auth/services/auth.service.ts');
   const loginSrc = readRepo('frontend/src/app/login/page.tsx');
+  const nextCfgSrc = readRepo('frontend/next.config.ts');
   const idx = authServiceSrc.indexOf('static async demoLogin');
   assert.ok(idx !== -1);
   const block = authServiceSrc.slice(idx, idx + 900);
 
-  assert.equal(block.includes("process.env.NODE_ENV === 'production' && process.env.ALLOW_DEMO_LOGIN !== 'true'"), true);
+  assert.equal(block.includes("process.env.ALLOW_DEMO_LOGIN === 'false'"), true);
+  assert.equal(block.includes("role: 'USER'"), true);
   assert.equal(block.includes('demo@cortexcode.ai'), false);
   assert.equal(block.includes('crypto.randomUUID()'), true);
   assert.equal(loginSrc.includes("NEXT_PUBLIC_ALLOW_DEMO_LOGIN === 'true'"), true);
+  assert.equal(nextCfgSrc.includes('NEXT_PUBLIC_ALLOW_DEMO_LOGIN'), true);
+});
+
+test('GitHub login button and IPv4-only SMTP transport configuration', () => {
+  const loginSrc = readRepo('frontend/src/app/login/page.tsx');
+  const emailDispatcherSrc = readApi('src/modules/notifications/services/emailDispatcher.service.ts');
+  const appSrc = readApi('src/app.ts');
+
+  assert.equal(loginSrc.includes('Continue with GitHub'), true);
+  assert.equal(loginSrc.includes('GitBranch'), false);
+  assert.equal(emailDispatcherSrc.includes("dns.setDefaultResultOrder('ipv4first')"), true);
+  assert.equal(emailDispatcherSrc.includes('setDefaultAutoSelectFamily(false)'), true);
+  assert.equal(emailDispatcherSrc.includes('ipv4OnlyLookup'), true);
+  assert.equal(emailDispatcherSrc.includes('autoSelectFamily: false'), true);
+  assert.equal(appSrc.includes("dns.setDefaultResultOrder('ipv4first')"), true);
 });
 
 test('Refresh token rotation: atomic transaction, reuse detection, active status check, and scoped logout', () => {

@@ -1,7 +1,26 @@
 import crypto from 'crypto';
+import dns from 'dns';
+import net from 'net';
 import nodemailer from 'nodemailer';
 import type { Prisma } from '@prisma/client';
 import prisma from '../../../config/prisma';
+
+dns.setDefaultResultOrder('ipv4first');
+if (typeof net.setDefaultAutoSelectFamily === 'function') {
+  net.setDefaultAutoSelectFamily(false);
+}
+
+const ipv4OnlyLookup = (
+  hostname: string,
+  options: dns.LookupOneOptions | dns.LookupAllOptions,
+  callback: (err: NodeJS.ErrnoException | null, address: string | dns.LookupAddress[], family?: number) => void,
+) => {
+  if (options && (options as dns.LookupAllOptions).all) {
+    dns.lookup(hostname, { ...options, family: 4, all: true }, callback as any);
+    return;
+  }
+  dns.lookup(hostname, { ...options, family: 4, all: false }, callback as any);
+};
 
 export interface EmailDispatchInput {
   eventId: string;
@@ -76,6 +95,9 @@ function getSmtpTransporter(): { transporter: nodemailer.Transporter; provider: 
         port,
         secure: port === 465,
         family: 4,
+        autoSelectFamily: false,
+        lookup: ipv4OnlyLookup,
+        tls: { servername: 'smtp.resend.com' },
         pool: true,
         maxConnections: 5,
         connectionTimeout: 8000,
@@ -99,6 +121,9 @@ function getSmtpTransporter(): { transporter: nodemailer.Transporter; provider: 
         port,
         secure: port === 465 || process.env.SMTP_SECURE === 'true',
         family: 4,
+        autoSelectFamily: false,
+        lookup: ipv4OnlyLookup,
+        tls: { servername: cfg.smtpHost },
         pool: true,
         connectionTimeout: 8000,
         socketTimeout: 8000,
@@ -117,6 +142,9 @@ function getSmtpTransporter(): { transporter: nodemailer.Transporter; provider: 
         port: 465,
         secure: true,
         family: 4,
+        autoSelectFamily: false,
+        lookup: ipv4OnlyLookup,
+        tls: { servername: 'smtp.gmail.com' },
         pool: true,
         connectionTimeout: 8000,
         socketTimeout: 8000,

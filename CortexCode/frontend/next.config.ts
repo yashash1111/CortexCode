@@ -3,6 +3,9 @@ import { resolveBackendRewriteUrl } from "./src/lib/rewriteTarget.mjs";
 
 const nextConfig: NextConfig = {
   devIndicators: false,
+  env: {
+    NEXT_PUBLIC_ALLOW_DEMO_LOGIN: process.env.NEXT_PUBLIC_ALLOW_DEMO_LOGIN ?? 'true',
+  },
   serverExternalPackages: ['pdf-parse'],
   async rewrites() {
     const backendUrl = resolveBackendRewriteUrl(process.env);

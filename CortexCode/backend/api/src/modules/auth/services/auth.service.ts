@@ -231,8 +231,8 @@ export class AuthService {
   }
 
   static async demoLogin() {
-    if (process.env.NODE_ENV === 'production' && process.env.ALLOW_DEMO_LOGIN !== 'true') {
-      const err: any = new Error('Demo login is disabled in production.');
+    if (process.env.ALLOW_DEMO_LOGIN === 'false') {
+      const err: any = new Error('Demo login is disabled.');
       err.statusCode = 403;
       throw err;
     }
