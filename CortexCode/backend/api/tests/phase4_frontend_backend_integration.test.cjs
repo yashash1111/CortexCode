@@ -381,6 +381,7 @@ test('Forgot password & admin OTP use interactiveFast bounded email retries, ses
   const adminOtpSrc = readRepo('backend/api/src/modules/admin/services/adminOtp.service.ts');
   const forgotPageSrc = readRepo('frontend/src/app/forgot-password/page.tsx');
   const adminControlUiSrc = readRepo('frontend/src/features/admin/AdminControlCenter.tsx');
+  const adminLockScreenSrc = readRepo('frontend/src/features/admin/AdminLockScreen.tsx');
 
   assert.equal(dispatcherSrc.includes('interactiveFast?: boolean'), true);
   assert.equal(authCtrlSrc.includes('interactiveFast: true'), true);
@@ -389,6 +390,7 @@ test('Forgot password & admin OTP use interactiveFast bounded email retries, ses
   assert.equal(forgotPageSrc.includes('new AbortController()'), true);
   assert.equal(forgotPageSrc.includes('timeout: 15000'), true);
   assert.equal(adminControlUiSrc.includes('currentPassword: superPassword'), true);
+  assert.equal(adminLockScreenSrc.includes('currentPassword: password'), true);
 });
 
 test('AdminControlController.requestOtp strictly verifies currentPassword before generating any OTP', async () => {

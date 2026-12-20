@@ -19,10 +19,16 @@ export function AdminLockScreen({ adminEmail, lockedAt, onUnlocked }: AdminLockS
   const [error, setError] = useState<string | null>(null);
 
   const handleRequestUnlockOtp = async () => {
+    if (!password.trim()) {
+      const msg = 'Enter your current Super Admin password before requesting an OTP.';
+      setError(msg);
+      return { ok: false, error: msg };
+    }
+    setError(null);
     try {
       const res = await apiClient.post(
         '/api/admin/control/otp/request',
-        { purpose: 'unlock_admin_session' },
+        { purpose: 'unlock_admin_session', currentPassword: password },
         { timeout: 25000 }
       );
       return {
@@ -32,9 +38,11 @@ export function AdminLockScreen({ adminEmail, lockedAt, onUnlocked }: AdminLockS
       };
     } catch (err: unknown) {
       const apiErr = err as { response?: { data?: { error?: { message?: string } } } };
+      const msg = apiErr?.response?.data?.error?.message || 'Failed to send unlock OTP.';
+      setError(msg);
       return {
         ok: false,
-        error: apiErr?.response?.data?.error?.message || 'Failed to send unlock OTP.',
+        error: msg,
       };
     }
   };
