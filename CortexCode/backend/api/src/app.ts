@@ -209,7 +209,12 @@ app.get('/health', async (req: Request, res: Response) => {
     commit: process.env.RENDER_GIT_COMMIT || process.env.GIT_COMMIT || null,
     providers: AIGateway.getConfiguredProviders(),
     email: {
-      configured: emailCfg.resendApiConfigured || emailCfg.gmailSmtpConfigured || emailCfg.customSmtpConfigured,
+      configured:
+        emailCfg.brevoApiConfigured ||
+        emailCfg.resendApiConfigured ||
+        emailCfg.gmailSmtpConfigured ||
+        emailCfg.customSmtpConfigured,
+      brevoApiConfigured: emailCfg.brevoApiConfigured,
       resendApiConfigured: emailCfg.resendApiConfigured,
       resendSandboxSender: emailCfg.from.toLowerCase().includes('onboarding@resend.dev'),
       gmailSmtpConfigured: emailCfg.gmailSmtpConfigured,

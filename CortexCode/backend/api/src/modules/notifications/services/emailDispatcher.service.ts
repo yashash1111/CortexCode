@@ -75,7 +75,7 @@ export interface EmailDispatchInput {
 
 export interface EmailDispatchResult {
   success: boolean;
-  provider: 'resend_api' | 'resend_smtp' | 'smtp' | 'unconfigured';
+  provider: 'brevo_api' | 'resend_api' | 'resend_smtp' | 'smtp' | 'unconfigured';
   providerMessageId?: string;
   skippedDuplicate?: boolean;
   error?: string;
@@ -109,6 +109,8 @@ export function shouldTransitionEmailStatus(currentStatus: string | null | undef
 }
 
 export function getEmailProviderConfig() {
+  const brevoApiKey = (process.env.BREVO_API_KEY || '').trim();
+  const brevoFrom = (process.env.BREVO_FROM_EMAIL || process.env.EMAIL_FROM || process.env.SMTP_FROM || '').trim();
   const resendApiKey = (process.env.RESEND_API_KEY || process.env.EMAIL_PROVIDER_API_KEY || '').trim();
   const smtpHost = (process.env.SMTP_HOST || '').trim();
   const smtpUser = (process.env.SMTP_USER || '').trim();
@@ -131,10 +133,12 @@ export function getEmailProviderConfig() {
     process.env.SMTP_FROM ||
     (gmailUser ? `CortexCode <${gmailUser}>` : '')
   ).trim();
-  const from = (resendFrom || smtpFrom || gmailFrom).trim();
+  const from = (brevoFrom || resendFrom || smtpFrom || gmailFrom).trim();
   const webhookSecret = (process.env.RESEND_WEBHOOK_SECRET || '').trim();
 
   return {
+    brevoApiKey,
+    brevoFrom,
     resendApiKey,
     resendSmtpPass,
     smtpHost,
@@ -148,6 +152,7 @@ export function getEmailProviderConfig() {
     gmailFrom,
     from,
     webhookSecret,
+    brevoApiConfigured: Boolean(brevoApiKey && brevoFrom),
     resendApiConfigured: Boolean(resendApiKey),
     resendSmtpConfigured: Boolean(resendSmtpPass && (smtpHost === 'smtp.resend.com' || preferredTransport === 'resend_smtp')),
     customSmtpConfigured: Boolean(smtpHost && smtpUser && smtpPass && smtpHost !== 'smtp.resend.com'),
@@ -487,11 +492,27 @@ export class EmailDispatcherService {
     const resendReady = cfg.resendApiConfigured && !isResendSandboxFrom;
 
     // Respect explicit EMAIL_TRANSPORT selection first
+    const wantsBrevoOnly = cfg.preferredTransport === 'brevo' || cfg.preferredTransport === 'brevo_api';
     const wantsResendOnly = cfg.preferredTransport === 'resend' || cfg.preferredTransport === 'resend_api';
     const wantsSmtpOnly =
       cfg.preferredTransport === 'smtp' ||
       cfg.preferredTransport === 'gmail' ||
       cfg.preferredTransport === 'resend_smtp';
+
+    if (wantsBrevoOnly) {
+      if (!cfg.brevoApiConfigured) {
+        const errMsg = 'EMAIL_TRANSPORT=brevo requires BREVO_API_KEY and BREVO_FROM_EMAIL (or EMAIL_FROM).';
+        await this.recordAttempt(input, 'brevo_api', 'failed', undefined, errMsg);
+        return { success: false, provider: 'brevo_api', error: errMsg };
+      }
+      return this.sendViaBrevoApi(input, cfg.brevoFrom, cfg.brevoApiKey);
+    }
+
+    if (!wantsResendOnly && !wantsSmtpOnly && cfg.brevoApiConfigured) {
+      const brevoRes = await this.sendViaBrevoApi(input, cfg.brevoFrom, cfg.brevoApiKey);
+      if (brevoRes.success) return brevoRes;
+      console.warn(`[EmailDispatcher] Brevo API failed in auto mode (${brevoRes.error}); checking other configured providers.`);
+    }
 
     if (wantsResendOnly && !resendReady) {
       const errMsg = !cfg.resendApiConfigured
@@ -590,6 +611,72 @@ export class EmailDispatcherService {
       provider: 'unconfigured',
       error: unconfiguredMsg,
     };
+  }
+
+  private static parseSenderHeader(fromHeader: string): { name: string; email: string } {
+    const match = fromHeader.match(/^(.*?)<([^>]+)>$/);
+    if (match) {
+      return {
+        name: match[1].trim().replace(/^["']|["']$/g, '') || 'CortexCode',
+        email: match[2].trim(),
+      };
+    }
+    return { name: 'CortexCode', email: fromHeader.trim() };
+  }
+
+  private static async sendViaBrevoApi(
+    input: EmailDispatchInput,
+    from: string,
+    apiKey: string
+  ): Promise<EmailDispatchResult> {
+    try {
+      const sender = this.parseSenderHeader(from);
+      const body: Record<string, unknown> = {
+        sender,
+        to: [{ email: input.to }],
+        subject: input.subject,
+        htmlContent: input.html,
+        textContent: input.text,
+        headers: { 'X-Entity-Ref-ID': input.eventId },
+      };
+      if (input.replyTo) {
+        body.replyTo = this.parseSenderHeader(input.replyTo);
+      }
+      if (input.attachments && input.attachments.length > 0) {
+        body.attachment = input.attachments.map((att) => ({
+          name: att.filename,
+          content: att.content.toString('base64'),
+        }));
+      }
+
+      const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          'api-key': apiKey,
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(input.interactiveFast ? 6000 : 10000),
+      });
+
+      const data = (await res.json().catch(() => ({}))) as { messageId?: string; message?: string; code?: string };
+      if (!res.ok || !data.messageId) {
+        const errMsg = data.message || `Brevo API returned HTTP ${res.status}`;
+        await this.recordAttempt(input, 'brevo_api', 'failed', undefined, errMsg);
+        console.error(`[EmailDispatcher] Brevo API failed to=${input.to}: ${errMsg}`);
+        return { success: false, provider: 'brevo_api', error: errMsg };
+      }
+
+      await this.recordAttempt(input, 'brevo_api', 'sent', data.messageId);
+      console.info(`[EmailDispatcher] Sent via brevo_api id=${data.messageId} to=${input.to}`);
+      return { success: true, provider: 'brevo_api', providerMessageId: data.messageId };
+    } catch (err: any) {
+      const errMsg = err?.message || 'Brevo API request failed';
+      await this.recordAttempt(input, 'brevo_api', 'failed', undefined, errMsg);
+      console.error(`[EmailDispatcher] Brevo API exception to=${input.to}: ${errMsg}`);
+      return { success: false, provider: 'brevo_api', error: errMsg };
+    }
   }
 
   private static async sendViaResendApi(
