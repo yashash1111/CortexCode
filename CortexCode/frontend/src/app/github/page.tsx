@@ -735,9 +735,17 @@ export default function GitHubPage() {
             </div>
           )}
 
-          {activeTab === 'graph' && (
-            <RepoGraphViewer files={graphData.files} edges={graphData.edges} />
-          )}
+          {activeTab === 'graph' && (() => {
+            const activeRepo = repos.find((r) => r.id === selectedRepoId) || repos[0];
+            return (
+              <RepoGraphViewer
+                files={graphData.files}
+                edges={graphData.edges}
+                repoFullName={activeRepo?.fullName}
+                defaultBranch={activeRepo?.defaultBranch || 'main'}
+              />
+            );
+          })()}
 
           {activeTab === 'pr' && workspaceId && (
             <PRReviewerTab

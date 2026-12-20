@@ -93,44 +93,51 @@ async function syncFilesFromGitHub(repositoryId: string, branchOverride?: string
     }
   }
 
-  for (const item of candidates) {
-    try {
-      const content = await GitHubClient.getFileContent(repo.owner, repo.name, item.path, branch, token);
-      if (Buffer.byteLength(content, 'utf8') > MAX_FILE_BYTES) continue;
+  // Fetch files from GitHub in bounded parallel batches (6 concurrent) for ~6x faster sync
+  const FETCH_CONCURRENCY = 6;
+  for (let i = 0; i < candidates.length; i += FETCH_CONCURRENCY) {
+    const batch = candidates.slice(i, i + FETCH_CONCURRENCY);
+    await Promise.allSettled(
+      batch.map(async (item) => {
+        try {
+          const content = await GitHubClient.getFileContent(repo.owner, repo.name, item.path, branch, token);
+          if (Buffer.byteLength(content, 'utf8') > MAX_FILE_BYTES) return;
 
-      const contentHash = crypto.createHash('sha256').update(content, 'utf8').digest('hex');
-      const existing = existingByPath.get(item.path);
-      const ext = item.path.split('.').pop()?.toLowerCase() || '';
+          const contentHash = crypto.createHash('sha256').update(content, 'utf8').digest('hex');
+          const existing = existingByPath.get(item.path);
+          const ext = item.path.split('.').pop()?.toLowerCase() || '';
 
-      if (existing) {
-        if (existing.contentHash !== contentHash) {
-          await prisma.repositoryFile.update({
-            where: { id: existing.id },
-            data: {
-              content,
-              size: Buffer.byteLength(content, 'utf8'),
-              lineCount: content.split('\n').length,
-            },
-          });
+          if (existing) {
+            if (existing.contentHash !== contentHash) {
+              await prisma.repositoryFile.update({
+                where: { id: existing.id },
+                data: {
+                  content,
+                  size: Buffer.byteLength(content, 'utf8'),
+                  lineCount: content.split('\n').length,
+                },
+              });
+            }
+          } else {
+            await prisma.repositoryFile.create({
+              data: {
+                repositoryId,
+                path: item.path,
+                name: item.path.split('/').pop() || item.path,
+                extension: ext,
+                language: ext,
+                size: Buffer.byteLength(content, 'utf8'),
+                lineCount: content.split('\n').length,
+                content,
+                isBinary: false,
+              },
+            });
+          }
+        } catch (err: any) {
+          console.warn(`[IndexingWorker] Skipped GitHub file ${item.path}: ${err.message}`);
         }
-      } else {
-        await prisma.repositoryFile.create({
-          data: {
-            repositoryId,
-            path: item.path,
-            name: item.path.split('/').pop() || item.path,
-            extension: ext,
-            language: ext,
-            size: Buffer.byteLength(content, 'utf8'),
-            lineCount: content.split('\n').length,
-            content,
-            isBinary: false,
-          },
-        });
-      }
-    } catch (err: any) {
-      console.warn(`[IndexingWorker] Skipped GitHub file ${item.path}: ${err.message}`);
-    }
+      })
+    );
   }
 }
 

@@ -239,9 +239,18 @@ Return STRICT JSON matching:
         allFindings.push(...validated.findings);
       }
 
-      if (allFindings.length > 0) {
+      // Deduplicate findings across batched diff chunks
+      const seenFindingKeys = new Set<string>();
+      const uniqueFindings = allFindings.filter((f) => {
+        const key = `${f.file_path.toLowerCase()}::${f.line_number ?? 0}::${f.title.trim().toLowerCase()}`;
+        if (seenFindingKeys.has(key)) return false;
+        seenFindingKeys.add(key);
+        return true;
+      });
+
+      if (uniqueFindings.length > 0) {
         await prisma.reviewFinding.createMany({
-          data: allFindings.map((f) => ({
+          data: uniqueFindings.map((f) => ({
             reviewId: review.id,
             filePath: f.file_path,
             lineNumber: f.line_number ?? null,

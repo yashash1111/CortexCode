@@ -80,6 +80,7 @@ export function PRReviewerTab({
 }) {
   const [prUrl, setPrUrl] = useState('');
   const [repoFilterId, setRepoFilterId] = useState(selectedRepoId || repos[0]?.id || '');
+  const [prStateFilter, setPrStateFilter] = useState<'open' | 'closed' | 'all'>('open');
   const [openPrs, setOpenPrs] = useState<OpenPullRequest[]>([]);
   const [loadingPrs, setLoadingPrs] = useState(false);
   const [prsError, setPrsError] = useState<string | null>(null);
@@ -107,7 +108,7 @@ export function PRReviewerTab({
     }
   }, [workspaceId, activeReview]);
 
-  const loadOpenPrs = useCallback(async (repoId: string) => {
+  const loadOpenPrs = useCallback(async (repoId: string, state: 'open' | 'closed' | 'all' = prStateFilter) => {
     if (!repoId) {
       setOpenPrs([]);
       return;
@@ -115,7 +116,7 @@ export function PRReviewerTab({
     setLoadingPrs(true);
     setPrsError(null);
     try {
-      const res = await apiClient.get(`/api/github-intel/repos/${encodeURIComponent(repoId)}/pulls?state=open`);
+      const res = await apiClient.get(`/api/github-intel/repos/${encodeURIComponent(repoId)}/pulls?state=${state}`);
       setOpenPrs(Array.isArray(res.data?.data) ? res.data.data : []);
     } catch (err: unknown) {
       const apiErr = err as { response?: { data?: { error?: { message?: string } } }; message?: string };
@@ -124,7 +125,7 @@ export function PRReviewerTab({
     } finally {
       setLoadingPrs(false);
     }
-  }, []);
+  }, [prStateFilter]);
 
   useEffect(() => {
     if (!repoFilterId && (selectedRepoId || repos[0]?.id)) {
@@ -141,10 +142,10 @@ export function PRReviewerTab({
   useEffect(() => {
     if (repoFilterId) {
       queueMicrotask(() => {
-        void loadOpenPrs(repoFilterId);
+        void loadOpenPrs(repoFilterId, prStateFilter);
       });
     }
-  }, [repoFilterId, loadOpenPrs]);
+  }, [repoFilterId, prStateFilter, loadOpenPrs]);
 
   const handleReviewSelectedPr = async (targetPrUrl: string) => {
     setError(null);
@@ -247,17 +248,28 @@ export function PRReviewerTab({
               <GitPullRequest className="w-3.5 h-3.5 text-blue-400" />
               Open Pull Requests
             </div>
-            <select
-              value={repoFilterId}
-              onChange={(e) => setRepoFilterId(e.target.value)}
-              className="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-200"
-            >
-              {repos.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {r.fullName}
-                </option>
-              ))}
-            </select>
+            <div className="flex items-center gap-2 flex-wrap">
+              <select
+                value={prStateFilter}
+                onChange={(e) => setPrStateFilter(e.target.value as 'open' | 'closed' | 'all')}
+                className="rounded-lg border border-zinc-800 bg-zinc-950 px-2.5 py-1.5 text-xs text-zinc-200"
+              >
+                <option value="open">Open</option>
+                <option value="closed">Closed</option>
+                <option value="all">All</option>
+              </select>
+              <select
+                value={repoFilterId}
+                onChange={(e) => setRepoFilterId(e.target.value)}
+                className="rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs text-zinc-200"
+              >
+                {repos.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.fullName}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
           {loadingPrs ? (
             <div className="text-xs text-zinc-400 flex items-center gap-2 py-2">
