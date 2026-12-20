@@ -19,6 +19,15 @@ import {
   type SupportAttachment,
 } from './types';
 
+function readAuthToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return sessionStorage.getItem('accessToken')?.trim() || localStorage.getItem('accessToken')?.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
 export function SupportAttachmentViewer({
   attachments,
   initialIndex,
@@ -32,7 +41,10 @@ export function SupportAttachmentViewer({
   const [zoom, setZoom] = useState(1);
   const [textContent, setTextContent] = useState<string | null>(null);
   const [textLoading, setTextLoading] = useState(false);
+  const [blobUrl, setBlobUrl] = useState<string | null>(null);
+  const [mediaLoading, setMediaLoading] = useState(false);
   const [imageError, setImageError] = useState(false);
+  const [pdfError, setPdfError] = useState(false);
 
   useEffect(() => {
     queueMicrotask(() => {
@@ -41,46 +53,85 @@ export function SupportAttachmentViewer({
   }, [initialIndex, attachments.length]);
 
   const current = attachments[index];
-  const isImage = current?.mimeType?.startsWith('image/');
-  const isPdf = current?.mimeType === 'application/pdf' || current?.fileName?.toLowerCase().endsWith('.pdf');
+  const fileNameLower = (current?.fileName || '').toLowerCase();
+  const mimeLower = (current?.mimeType || '').toLowerCase();
+  const isImage =
+    mimeLower.startsWith('image/') ||
+    /\.(png|jpe?g|webp|gif|svg|bmp|ico|avif)$/i.test(fileNameLower);
+  const isPdf = mimeLower === 'application/pdf' || fileNameLower.endsWith('.pdf');
   const isText =
-    current?.mimeType?.startsWith('text/') ||
-    current?.mimeType === 'application/json' ||
-    /\.(txt|csv|md|json|log)$/i.test(current?.fileName || '');
+    mimeLower.startsWith('text/') ||
+    mimeLower === 'application/json' ||
+    mimeLower === 'application/xml' ||
+    mimeLower === 'application/x-yaml' ||
+    /\.(txt|csv|md|json|log|ts|tsx|js|jsx|py|yml|yaml|xml|html|css|sql|sh|ini|conf)$/i.test(fileNameLower);
 
   const previewUrl = current ? resolveSupportAssetUrl(current.previewUrl) : '';
   const downloadUrl = current ? resolveSupportAssetUrl(current.downloadUrl) : '';
 
   useEffect(() => {
     const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 15000);
+    const timeoutId = window.setTimeout(() => controller.abort(), 25000);
+    let createdBlobUrl: string | null = null;
     queueMicrotask(() => {
       if (controller.signal.aborted) return;
       setZoom(1);
       setTextContent(null);
+      setBlobUrl(null);
       setImageError(false);
-      if (!current || !isText) return;
-      setTextLoading(true);
-      fetch(previewUrl, { signal: controller.signal })
-        .then((r) => (r.ok ? r.text() : Promise.reject(new Error('Failed to load preview'))))
-        .then((txt) => {
-          if (!controller.signal.aborted) setTextContent(txt.slice(0, 60000));
-        })
-        .catch(() => {
-          if (!controller.signal.aborted) {
-            setTextContent('Preview unavailable. Use Download to open this file locally.');
-          }
-        })
-        .finally(() => {
-          window.clearTimeout(timeoutId);
-          if (!controller.signal.aborted) setTextLoading(false);
-        });
+      setPdfError(false);
+      if (!current || !previewUrl) return;
+
+      const token = readAuthToken();
+      const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
+
+      if (isText) {
+        setTextLoading(true);
+        fetch(previewUrl, { credentials: 'include', headers, signal: controller.signal })
+          .then((r) => (r.ok ? r.text() : Promise.reject(new Error('Failed to load preview'))))
+          .then((txt) => {
+            if (!controller.signal.aborted) setTextContent(txt.slice(0, 60000));
+          })
+          .catch(() => {
+            if (!controller.signal.aborted) {
+              setTextContent('Preview unavailable. Use Download to open this file locally.');
+            }
+          })
+          .finally(() => {
+            window.clearTimeout(timeoutId);
+            if (!controller.signal.aborted) setTextLoading(false);
+          });
+      } else if (isImage || isPdf) {
+        setMediaLoading(true);
+        fetch(previewUrl, { credentials: 'include', headers, signal: controller.signal })
+          .then((r) => (r.ok ? r.blob() : Promise.reject(new Error('Failed to load file'))))
+          .then((blob) => {
+            if (controller.signal.aborted) return;
+            const typedBlob = isPdf && blob.type !== 'application/pdf'
+              ? new Blob([blob], { type: 'application/pdf' })
+              : blob;
+            createdBlobUrl = URL.createObjectURL(typedBlob);
+            setBlobUrl(createdBlobUrl);
+          })
+          .catch(() => {
+            if (!controller.signal.aborted) {
+              if (isPdf) setPdfError(true);
+            }
+          })
+          .finally(() => {
+            window.clearTimeout(timeoutId);
+            if (!controller.signal.aborted) setMediaLoading(false);
+          });
+      } else {
+        window.clearTimeout(timeoutId);
+      }
     });
     return () => {
       window.clearTimeout(timeoutId);
       controller.abort();
+      if (createdBlobUrl) URL.revokeObjectURL(createdBlobUrl);
     };
-  }, [current?.id, isText, previewUrl]);
+  }, [current?.id, isImage, isPdf, isText, previewUrl]);
 
   useEffect(() => {
     const prevOverflow = document.body.style.overflow;
@@ -193,13 +244,17 @@ export function SupportAttachmentViewer({
         )}
 
         {isImage ? (
-          imageError ? (
+          mediaLoading && !blobUrl ? (
+            <div className="flex items-center gap-2 text-zinc-300 text-xs">
+              <Loader2 className="w-5 h-5 animate-spin" /> Loading image preview...
+            </div>
+          ) : imageError ? (
             <div className="rounded-xl bg-zinc-900 border border-white/15 p-6 text-center text-sm text-zinc-300">
               Image preview unavailable or expired. Use Download to open this file.
             </div>
           ) : (
             <img
-              src={previewUrl}
+              src={blobUrl || previewUrl}
               alt={current.fileName}
               onError={() => setImageError(true)}
               style={{ transform: `scale(${zoom})`, transformOrigin: 'center center' }}
@@ -207,11 +262,28 @@ export function SupportAttachmentViewer({
             />
           )
         ) : isPdf ? (
-          <iframe
-            src={previewUrl}
-            title={current.fileName}
-            className="w-full max-w-5xl h-[82vh] rounded-xl bg-white border border-white/15"
-          />
+          mediaLoading && !blobUrl ? (
+            <div className="flex items-center gap-2 text-zinc-300 text-xs">
+              <Loader2 className="w-5 h-5 animate-spin" /> Loading PDF preview...
+            </div>
+          ) : pdfError && !blobUrl ? (
+            <div className="rounded-xl bg-zinc-900 border border-white/15 p-6 text-center text-sm text-zinc-300 space-y-3">
+              <div>PDF preview could not be loaded inline. Use Download or Open to view it.</div>
+              <a
+                href={downloadUrl}
+                download={current.fileName}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold"
+              >
+                <Download className="w-4 h-4" /> Download PDF
+              </a>
+            </div>
+          ) : (
+            <iframe
+              src={blobUrl || previewUrl}
+              title={current.fileName}
+              className="w-full max-w-5xl h-[82vh] rounded-xl bg-white border border-white/15"
+            />
+          )
         ) : isText ? (
           <div className="w-full max-w-4xl max-h-[82vh] overflow-auto rounded-xl bg-zinc-950 border border-white/15 p-5 text-xs font-mono text-zinc-100 whitespace-pre-wrap">
             {textLoading ? (

@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { apiClient } from '@/lib/apiClient';
 import { requestFcmPushToken, subscribeForegroundPush } from '@/lib/firebase';
+import { getRealtimeSocket, isDuplicateRealtimeEvent, type RealtimeAdminEvent } from '@/lib/socketClient';
 
 export type AppNotificationType = 'ai' | 'image' | 'system' | 'action' | 'security' | 'billing';
 
@@ -152,8 +153,8 @@ export default function NotificationBell({
         if (!disposed) setRinging(false);
       }, 700);
       queueMicrotask(() => {
-      if (!disposed) void fetchNotifications(1, false);
-    });
+        if (!disposed) void fetchNotifications(1, false);
+      });
     }).then((unsub) => {
       if (disposed) {
         unsub();
@@ -162,10 +163,25 @@ export default function NotificationBell({
       }
     });
 
+    const socket = getRealtimeSocket();
+    const onRealtimeEvent = (evt: RealtimeAdminEvent) => {
+      if (disposed || !evt || isDuplicateRealtimeEvent(`bell_${evt.eventId}`)) return;
+      if (evt.type === 'notification' || evt.type === 'support_ticket') {
+        setRinging(true);
+        if (ringTimer !== null) window.clearTimeout(ringTimer);
+        ringTimer = window.setTimeout(() => {
+          if (!disposed) setRinging(false);
+        }, 700);
+        void fetchNotifications(1, false);
+      }
+    };
+    socket?.on('realtime:event', onRealtimeEvent);
+
     return () => {
       disposed = true;
       clearInterval(interval);
       if (ringTimer !== null) window.clearTimeout(ringTimer);
+      socket?.off('realtime:event', onRealtimeEvent);
       unsubscribePush();
     };
   }, [fetchNotifications]);

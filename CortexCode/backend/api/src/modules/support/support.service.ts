@@ -979,27 +979,39 @@ export class SupportService {
     });
 
     if (ticket.user) {
-      void NotificationService.notify({
-        userId: ticket.user.id,
-        eventId: `support_user_reply_${msg.id}`,
-        type: 'system',
-        category: 'system',
-        title: `Support Reply on ${ticket.ticketCode}`,
-        content: `CortexCode Support replied: "${(body || 'Sent an attachment').slice(0, 140)}"`,
-        link: `/support?ticket=${ticket.id}`,
-        email: buildSupportTicketEmail({
-          recipientName: ticket.user.name,
-          subject: `[${ticket.ticketCode}] New Reply from CortexCode Support — ${ticket.subject}`,
-          title: 'New Support Reply',
-          message: `CortexCode Support replied to your ticket: "${(body || 'Attached supporting files for your request.').slice(0, 320)}"`,
-          ticketCode: ticket.ticketCode,
-          ticketSubject: ticket.subject,
-          status: nextStatus,
-          priority: ticket.priority,
-          ctaLabel: 'View Reply & Respond',
-          ctaPath: `/support?ticket=${ticket.id}`,
-        }),
-      }).catch(() => {});
+      try {
+        await NotificationService.notify({
+          userId: ticket.user.id,
+          eventId: `support_user_reply_${msg.id}`,
+          type: 'system',
+          category: 'system',
+          critical: true,
+          channels: { inApp: true, email: true, push: true },
+          title: `Support Reply on ${ticket.ticketCode}`,
+          content: `CortexCode Support replied: "${(body || 'Sent an attachment').slice(0, 140)}"`,
+          link: `/support?ticket=${ticket.id}`,
+          metadata: {
+            ticketId: ticket.id,
+            ticketCode: ticket.ticketCode,
+            messageId: msg.id,
+            senderRole: 'admin',
+          },
+          email: buildSupportTicketEmail({
+            recipientName: ticket.user.name,
+            subject: `[${ticket.ticketCode}] New Reply from CortexCode Support — ${ticket.subject}`,
+            title: 'New Support Reply',
+            message: `CortexCode Support replied to your ticket: "${(body || 'Attached supporting files for your request.').slice(0, 320)}"`,
+            ticketCode: ticket.ticketCode,
+            ticketSubject: ticket.subject,
+            status: nextStatus,
+            priority: ticket.priority,
+            ctaLabel: 'View Reply & Respond',
+            ctaPath: `/support?ticket=${ticket.id}`,
+          }),
+        });
+      } catch {
+        // Keep reply persisted even if notification dispatch encounters a transient error
+      }
     }
 
     return this.getAdminTicketDetail(adminCtx.userId, ticket.id);

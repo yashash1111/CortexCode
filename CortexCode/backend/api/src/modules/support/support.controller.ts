@@ -6,6 +6,7 @@ import { verifyAccessToken } from '../../shared/utils/jwt';
 import { resolveAdminContext } from '../admin/services/adminHierarchy';
 import { SupportService } from './support.service';
 import {
+  inferSupportMimeFromFileName,
   isInlinePreviewableMime,
   verifySignedAttachmentToken,
 } from './supportAttachment.service';
@@ -191,10 +192,11 @@ export class SupportController {
       }
 
       const displayFileName = attachment.originalFileName || attachment.fileName;
-      const disposition = !download && isInlinePreviewableMime(attachment.mimeType) ? 'inline' : 'attachment';
+      const effectiveMime = inferSupportMimeFromFileName(displayFileName, attachment.mimeType);
+      const disposition = !download && isInlinePreviewableMime(effectiveMime) ? 'inline' : 'attachment';
       const asciiName = displayFileName.replace(/["\\\r\n]/g, '');
       const utf8Name = encodeURIComponent(displayFileName);
-      res.setHeader('Content-Type', attachment.mimeType || 'application/octet-stream');
+      res.setHeader('Content-Type', effectiveMime);
       res.setHeader('Content-Disposition', `${disposition}; filename="${asciiName}"; filename*=UTF-8''${utf8Name}`);
       res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
       res.setHeader('X-Content-Type-Options', 'nosniff');

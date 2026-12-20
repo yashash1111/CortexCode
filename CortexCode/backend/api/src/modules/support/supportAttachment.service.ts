@@ -13,6 +13,10 @@ export const ALLOWED_SUPPORT_EXTENSIONS = new Set([
   'jpeg',
   'webp',
   'gif',
+  'svg',
+  'bmp',
+  'ico',
+  'avif',
   'doc',
   'docx',
   'txt',
@@ -25,6 +29,18 @@ export const ALLOWED_SUPPORT_EXTENSIONS = new Set([
   'xlsx',
   'ppt',
   'pptx',
+  'ts',
+  'tsx',
+  'js',
+  'jsx',
+  'py',
+  'yml',
+  'yaml',
+  'xml',
+  'html',
+  'css',
+  'sql',
+  'sh',
 ]);
 
 export const ALLOWED_SUPPORT_MIMES = new Set([
@@ -33,6 +49,11 @@ export const ALLOWED_SUPPORT_MIMES = new Set([
   'image/jpeg',
   'image/webp',
   'image/gif',
+  'image/svg+xml',
+  'image/bmp',
+  'image/x-icon',
+  'image/vnd.microsoft.icon',
+  'image/avif',
   'application/msword',
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   'application/vnd.ms-excel',
@@ -42,6 +63,12 @@ export const ALLOWED_SUPPORT_MIMES = new Set([
   'text/plain',
   'text/csv',
   'text/markdown',
+  'text/html',
+  'text/css',
+  'text/xml',
+  'text/yaml',
+  'application/xml',
+  'application/x-yaml',
   'application/json',
   'application/zip',
   'application/x-zip-compressed',
@@ -179,11 +206,48 @@ export function verifySignedAttachmentToken(params: {
   }
 }
 
+export function inferSupportMimeFromFileName(fileName: string, currentMime?: string | null): string {
+  const mime = (currentMime || '').trim().toLowerCase();
+  if (mime && mime !== 'application/octet-stream') return mime;
+  const ext = path.extname(fileName || '').replace(/^\./, '').toLowerCase();
+  const map: Record<string, string> = {
+    pdf: 'application/pdf',
+    png: 'image/png',
+    jpg: 'image/jpeg',
+    jpeg: 'image/jpeg',
+    webp: 'image/webp',
+    gif: 'image/gif',
+    svg: 'image/svg+xml',
+    bmp: 'image/bmp',
+    ico: 'image/x-icon',
+    avif: 'image/avif',
+    txt: 'text/plain',
+    log: 'text/plain',
+    md: 'text/markdown',
+    csv: 'text/csv',
+    json: 'application/json',
+    xml: 'application/xml',
+    yml: 'text/yaml',
+    yaml: 'text/yaml',
+    html: 'text/html',
+    css: 'text/css',
+    ts: 'text/plain',
+    tsx: 'text/plain',
+    js: 'text/plain',
+    jsx: 'text/plain',
+    py: 'text/plain',
+    sql: 'text/plain',
+    sh: 'text/plain',
+  };
+  return map[ext] || mime || 'application/octet-stream';
+}
+
 export function isInlinePreviewableMime(mimeType: string): boolean {
   return (
     mimeType.startsWith('image/') ||
     mimeType === 'application/pdf' ||
     mimeType.startsWith('text/') ||
-    mimeType === 'application/json'
+    mimeType === 'application/json' ||
+    mimeType === 'application/xml'
   );
 }
