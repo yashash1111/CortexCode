@@ -340,6 +340,24 @@ test('Help & Support: resolved tickets are permanently locked across user and ad
   assert.equal(adminSupportUi.includes("disabled={updatingMeta || detail.status === 'resolved'}"), true);
 });
 
+test('Settings performance & Logo consistency: lazy per-section loading and unified GitHubLogo', () => {
+  const settingsSrc = readRepo('frontend/src/features/settings/SettingsCenter.tsx');
+  const loginSrc = readRepo('frontend/src/app/login/page.tsx');
+  const registerSrc = readRepo('frontend/src/app/register/page.tsx');
+  const githubSettingsSrc = readRepo('frontend/src/app/settings/github/page.tsx');
+
+  // Settings loads profile immediately and fetches secondary sections lazily without activeTheme reload loop
+  assert.equal(settingsSrc.includes('loadSectionData'), true);
+  assert.equal(settingsSrc.includes('loadedSectionsRef'), true);
+  assert.equal(settingsSrc.includes('}, [applyPreferences]);'), true);
+
+  // Unified GitHubLogo used across Settings, Login, Register, and GitHub Settings
+  assert.equal(settingsSrc.includes('<GitHubLogo'), true);
+  assert.equal(loginSrc.includes('<GitHubLogo'), true);
+  assert.equal(registerSrc.includes('<GitHubLogo'), true);
+  assert.equal(githubSettingsSrc.includes('<GitHubLogo'), true);
+});
+
 test('OTP validation performance & safety: non-blocking audit/metadata updates, parallel session revocation, and UI dedup', () => {
   const authSvc = readRepo('backend/api/src/modules/auth/services/auth.service.ts');
   const authCtrl = readRepo('backend/api/src/modules/auth/controllers/auth.controller.ts');
