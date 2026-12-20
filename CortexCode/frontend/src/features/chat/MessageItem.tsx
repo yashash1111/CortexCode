@@ -143,7 +143,8 @@ export default function MessageItem({ message, conversationId, userName, onRegen
     const next = previous === type ? null : type;
     setFeedback(next);
 
-    if (!conversationId || !message.id || message.id.startsWith('ai-temp-')) {
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    if (!conversationId || !message.id || !uuidRegex.test(conversationId) || !uuidRegex.test(message.id)) {
       toast.showInfo('Feedback Recorded', next === 'like' ? 'Thank you for your feedback!' : next === 'dislike' ? 'Feedback submitted.' : 'Feedback cleared.');
       return;
     }
@@ -156,9 +157,11 @@ export default function MessageItem({ message, conversationId, userName, onRegen
         'Feedback Recorded',
         next === 'like' ? 'Thank you for your feedback!' : next === 'dislike' ? 'Feedback submitted.' : 'Feedback cleared.'
       );
-    } catch {
+    } catch (err: unknown) {
       setFeedback(previous);
-      toast.showError('Feedback Failed', 'Could not save your feedback. Please try again.');
+      const apiErr = err as { response?: { data?: { error?: { message?: string } } }; message?: string };
+      const msg = apiErr?.response?.data?.error?.message || 'Could not save your feedback. Please try again.';
+      toast.showError('Feedback Failed', msg);
     }
   };
 
