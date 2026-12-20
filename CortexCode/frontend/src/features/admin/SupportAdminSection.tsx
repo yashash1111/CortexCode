@@ -225,13 +225,19 @@ export function SupportAdminSection({
     if (!detail || sendingReply) return;
     if (!replyText.trim() && replyFiles.length === 0) return;
 
+    const draftText = replyText;
+    const draftFiles = replyFiles;
+    const draftStatus = replyNextStatus;
+    setReplyText('');
+    setReplyFiles([]);
+    setReplyNextStatus('');
     setSendingReply(true);
     setUploadProgress(0);
     try {
       const form = new FormData();
-      form.append('message', replyText.trim());
-      if (replyNextStatus) form.append('status', replyNextStatus);
-      for (const f of replyFiles) {
+      form.append('message', draftText.trim());
+      if (draftStatus) form.append('status', draftStatus);
+      for (const f of draftFiles) {
         form.append('attachments', f);
       }
       const res = await apiClient.post(`/api/support/admin/tickets/${detail.id}/replies`, form, {
@@ -240,15 +246,15 @@ export function SupportAdminSection({
           if (ev.total) setUploadProgress(Math.round((ev.loaded / ev.total) * 100));
         },
       });
-      if (res.data?.success && res.data?.data) {
-        setDetail(res.data.data);
-        setReplyText('');
-        setReplyFiles([]);
-        setReplyNextStatus('');
+      if (res.data?.success) {
+        if (res.data?.data) setDetail(res.data.data);
         toast.showSuccess('Reply Sent', `User notified via email & in-app alert for ${detail.ticketCode}.`);
         onRefreshList();
       }
     } catch (err: unknown) {
+      setReplyText(draftText);
+      setReplyFiles(draftFiles);
+      setReplyNextStatus(draftStatus);
       const apiErr = err as { response?: { data?: { error?: { message?: string } } } };
       toast.showError('Reply Failed', apiErr?.response?.data?.error?.message || 'Failed to send reply.');
     } finally {
@@ -456,7 +462,13 @@ export function SupportAdminSection({
                     rows={2}
                     value={replyText}
                     onChange={(e) => setReplyText(e.target.value)}
-                    placeholder="Write an official admin reply (user receives real-time & email notification)..."
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        void handleAdminReply(e);
+                      }
+                    }}
+                    placeholder="Write an official admin reply (Enter to send, Shift+Enter for new line)..."
                     disabled={sendingReply}
                     className="flex-1 min-w-[220px] resize-none rounded-xl bg-[var(--bg-card)] border border-[var(--border-default)] px-3.5 py-2.5 text-xs text-[var(--text-primary)] focus:outline-none focus:border-[#2563EB]"
                   />

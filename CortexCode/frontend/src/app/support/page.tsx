@@ -268,12 +268,16 @@ function UserSupportCenterInner() {
     if (!detail || sendingReply) return;
     if (!replyText.trim() && replyFiles.length === 0) return;
 
+    const draftText = replyText;
+    const draftFiles = replyFiles;
+    setReplyText('');
+    setReplyFiles([]);
     setSendingReply(true);
     setReplyProgress(0);
     try {
       const form = new FormData();
-      form.append('message', replyText.trim());
-      for (const f of replyFiles) {
+      form.append('message', draftText.trim());
+      for (const f of draftFiles) {
         form.append('attachments', f);
       }
       const res = await apiClient.post(`/api/support/tickets/${detail.id}/messages`, form, {
@@ -282,13 +286,13 @@ function UserSupportCenterInner() {
           if (ev.total) setReplyProgress(Math.round((ev.loaded / ev.total) * 100));
         },
       });
-      if (res.data?.success && res.data?.data) {
-        setDetail(res.data.data);
-        setReplyText('');
-        setReplyFiles([]);
+      if (res.data?.success) {
+        if (res.data?.data) setDetail(res.data.data);
         void loadTickets();
       }
     } catch (err: unknown) {
+      setReplyText(draftText);
+      setReplyFiles(draftFiles);
       toast.showError('Message Failed', getSupportApiError(err, 'Could not send message.'));
     } finally {
       setSendingReply(false);
