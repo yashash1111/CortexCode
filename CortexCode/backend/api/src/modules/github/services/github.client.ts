@@ -36,8 +36,17 @@ export class GitHubClient {
     if (!response.ok) {
       const remaining = response.headers.get('x-ratelimit-remaining');
       const errText = await response.text().catch(() => '');
+      if (response.status === 401) {
+        const err = new Error(
+          'GitHub rejected the credentials (401 Bad credentials). Please reconnect GitHub or generate a valid Personal Access Token with repo and read:user scopes.'
+        ) as Error & { status?: number };
+        err.status = 401;
+        throw err;
+      }
       if (response.status === 403 && remaining === '0') {
-        throw new Error(`GitHub API rate limit exceeded (${context}). Please try again later or connect GitHub OAuth.`);
+        const err = new Error(`GitHub API rate limit exceeded (${context}). Please try again later or connect GitHub OAuth.`) as Error & { status?: number };
+        err.status = 429;
+        throw err;
       }
       throw new Error(`GitHub API error (${response.status}) during ${context}: ${errText.slice(0, 200)}`);
     }

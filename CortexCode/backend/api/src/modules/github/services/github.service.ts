@@ -62,7 +62,11 @@ export class GitHubService {
   }
 
   static async connectWithToken(userId: string, rawToken: string) {
-    const token = (rawToken || '').trim();
+    const token = (rawToken || '')
+      .trim()
+      .replace(/^(Bearer|token)\s+/i, '')
+      .replace(/^['"]|['"]$/g, '')
+      .trim();
     if (!token || token.length < 10) {
       const err = new Error('A valid GitHub Personal Access Token is required.') as Error & { status?: number };
       err.status = 400;
