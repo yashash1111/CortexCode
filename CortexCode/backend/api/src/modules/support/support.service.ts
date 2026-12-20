@@ -140,6 +140,49 @@ function attachSignedUrlsToMessages<
   }));
 }
 
+async function createSupportAttachmentWithFallback(params: {
+  ticketId: string;
+  messageId: string;
+  uploaderId: string;
+  file: Express.Multer.File;
+  saved: Awaited<ReturnType<typeof savePrivateSupportFile>>;
+}) {
+  const { ticketId, messageId, uploaderId, file, saved } = params;
+  const baseData = {
+    ticketId,
+    messageId,
+    uploaderId,
+    fileName: saved.safeFileName,
+    mimeType: file.mimetype || 'application/octet-stream',
+    sizeBytes: file.size,
+    storagePath: saved.storagePath,
+    sha256: saved.sha256,
+  };
+  const selectFields = {
+    id: true,
+    fileName: true,
+    mimeType: true,
+    sizeBytes: true,
+    createdAt: true,
+  };
+  try {
+    return await prisma.supportTicketAttachment.create({
+      data: {
+        ...baseData,
+        originalFileName: saved.originalFileName,
+        fileData: saved.fileData,
+      },
+      select: selectFields,
+    });
+  } catch (err: any) {
+    if (err?.code !== 'P2022') throw err;
+    return await prisma.supportTicketAttachment.create({
+      data: baseData,
+      select: selectFields,
+    });
+  }
+}
+
 export class SupportService {
   static async createTicket(
     userId: string,
@@ -258,19 +301,12 @@ export class SupportService {
     const savedAttachments = [];
     for (const file of files) {
       const saved = await savePrivateSupportFile(created.ticket.id, file);
-      const att = await prisma.supportTicketAttachment.create({
-        data: {
-          ticketId: created.ticket.id,
-          messageId: created.msg.id,
-          uploaderId: userId,
-          fileName: saved.safeFileName,
-          originalFileName: saved.originalFileName,
-          mimeType: file.mimetype || 'application/octet-stream',
-          sizeBytes: file.size,
-          storagePath: saved.storagePath,
-          sha256: saved.sha256,
-          fileData: saved.fileData,
-        },
+      const att = await createSupportAttachmentWithFallback({
+        ticketId: created.ticket.id,
+        messageId: created.msg.id,
+        uploaderId: userId,
+        file,
+        saved,
       });
       savedAttachments.push(att);
     }
@@ -538,19 +574,12 @@ export class SupportService {
 
     for (const file of files) {
       const saved = await savePrivateSupportFile(ticket.id, file);
-      await prisma.supportTicketAttachment.create({
-        data: {
-          ticketId: ticket.id,
-          messageId: msg.id,
-          uploaderId: userId,
-          fileName: saved.safeFileName,
-          originalFileName: saved.originalFileName,
-          mimeType: file.mimetype || 'application/octet-stream',
-          sizeBytes: file.size,
-          storagePath: saved.storagePath,
-          sha256: saved.sha256,
-          fileData: saved.fileData,
-        },
+      await createSupportAttachmentWithFallback({
+        ticketId: ticket.id,
+        messageId: msg.id,
+        uploaderId: userId,
+        file,
+        saved,
       });
     }
 
@@ -945,18 +974,12 @@ export class SupportService {
 
     for (const file of files) {
       const saved = await savePrivateSupportFile(ticket.id, file);
-      await prisma.supportTicketAttachment.create({
-        data: {
-          ticketId: ticket.id,
-          messageId: msg.id,
-          uploaderId: adminCtx.userId,
-          fileName: saved.safeFileName,
-          mimeType: file.mimetype || 'application/octet-stream',
-          sizeBytes: file.size,
-          storagePath: saved.storagePath,
-          sha256: saved.sha256,
-          fileData: saved.fileData,
-        },
+      await createSupportAttachmentWithFallback({
+        ticketId: ticket.id,
+        messageId: msg.id,
+        uploaderId: adminCtx.userId,
+        file,
+        saved,
       });
     }
 

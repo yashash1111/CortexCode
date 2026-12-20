@@ -156,19 +156,45 @@ export class SupportController {
         });
       }
 
-      const attachment = await prisma.supportTicketAttachment.findUnique({
-        where: { id: attachmentId },
-        select: {
-          id: true,
-          fileName: true,
-          originalFileName: true,
-          mimeType: true,
-          sizeBytes: true,
-          storagePath: true,
-          sha256: true,
-          ticket: { select: { userId: true } },
-        },
-      });
+      let attachment: {
+        id: string;
+        fileName: string;
+        originalFileName?: string | null;
+        mimeType: string;
+        sizeBytes: number;
+        storagePath: string;
+        sha256: string;
+        ticket: { userId: string | null };
+      } | null = null;
+      try {
+        attachment = await prisma.supportTicketAttachment.findUnique({
+          where: { id: attachmentId },
+          select: {
+            id: true,
+            fileName: true,
+            originalFileName: true,
+            mimeType: true,
+            sizeBytes: true,
+            storagePath: true,
+            sha256: true,
+            ticket: { select: { userId: true } },
+          },
+        });
+      } catch (err: any) {
+        if (err?.code !== 'P2022') throw err;
+        attachment = await prisma.supportTicketAttachment.findUnique({
+          where: { id: attachmentId },
+          select: {
+            id: true,
+            fileName: true,
+            mimeType: true,
+            sizeBytes: true,
+            storagePath: true,
+            sha256: true,
+            ticket: { select: { userId: true } },
+          },
+        });
+      }
 
       if (!attachment) {
         return res.status(404).json({
@@ -202,10 +228,15 @@ export class SupportController {
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Cache-Control', 'private, max-age=300');
 
-      const binaryRow = await prisma.supportTicketAttachment.findUnique({
-        where: { id: attachment.id },
-        select: { fileData: true },
-      });
+      let binaryRow: { fileData: Buffer | Uint8Array | null } | null = null;
+      try {
+        binaryRow = await prisma.supportTicketAttachment.findUnique({
+          where: { id: attachment.id },
+          select: { fileData: true },
+        });
+      } catch (err: any) {
+        if (err?.code !== 'P2022') throw err;
+      }
 
       if (binaryRow?.fileData && binaryRow.fileData.length > 0) {
         const buf = Buffer.from(binaryRow.fileData);
