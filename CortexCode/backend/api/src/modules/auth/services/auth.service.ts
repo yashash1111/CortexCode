@@ -379,7 +379,7 @@ export class AuthService {
       });
     }
 
-    if (signInProvider === 'github.com') {
+    if (signInProvider === 'github.com' && process.env.REQUIRE_GITHUB_OAUTH_2FA === 'true') {
       return {
         requiresOtp: true as const,
         user: {
