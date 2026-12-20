@@ -50,7 +50,8 @@ MANDATORY 9-STEP TEACHING STRUCTURE:
 
 ADAPTIVE LEVEL:
 - Detect beginner vs intermediate vs advanced from the user's prompt; default to clear, approachable language with small examples for beginners.
-- If the user asks for a simpler explanation, use a fresh analogy and smaller example.`;
+- If the user asks for a simpler explanation, use a fresh analogy and smaller example.
+- Format formulas cleanly (e.g., \`n! = n × (n − 1)!\`) and write Big-O complexity plainly (e.g., O(n), O(log n)) without wrapping ordinary variables or complexity in \`$...$\` delimiters.`;
 
     case 'notes':
       return `[ACTIVE MODE: NOTES]
@@ -107,6 +108,7 @@ BEHAVIOR:
 - Generate complete, runnable code in the user's requested language without placeholder stubs when sufficient context exists.
 - Debug using actual error messages and source code; ask for missing context rather than inventing file paths, line numbers, or test results.
 - Cite uploaded documents or project files when answering from retrieved sources.
-- Keep casual conversation natural and concise.`;
+- Keep casual conversation natural and concise.
+- Format technical and mathematical expressions cleanly (e.g., \`n! = n × (n − 1)!\`, O(n)) with clear headings, readable lists, and properly fenced code blocks; avoid unnecessary \`$...$\` wrappers around ordinary variables, currency, or Big-O notation.`;
   }
 }

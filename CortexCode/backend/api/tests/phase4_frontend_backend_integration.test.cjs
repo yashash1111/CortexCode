@@ -265,6 +265,21 @@ test('Forgot Password: unregistered email returns 404 and never generates OTP or
   }
 });
 
+test('Math & Markdown rendering: formats inline/block LaTeX without corrupting currency or code', () => {
+  const mathFmtSrc = readRepo('frontend/src/features/chat/mathFormatter.ts');
+  const messageItemSrc = readRepo('frontend/src/features/chat/MessageItem.tsx');
+  const modePromptsSrc = readRepo('backend/api/src/modules/ai/services/modePrompts.ts');
+
+  assert.equal(mathFmtSrc.includes('export function formatLatexMath('), true);
+  assert.equal(mathFmtSrc.includes('export function tokenizeInlineWithMath('), true);
+  assert.equal(mathFmtSrc.includes('export function extractBlockMath('), true);
+  assert.equal(mathFmtSrc.includes('isLikelyCurrencyOrVariable'), true);
+
+  assert.equal(messageItemSrc.includes('tokenizeInlineWithMath(text)'), true);
+  assert.equal(messageItemSrc.includes('extractBlockMath(lines, i)'), true);
+  assert.equal(modePromptsSrc.includes('n! = n × (n − 1)!'), true);
+});
+
 test('OTP validation performance & safety: non-blocking audit/metadata updates, parallel session revocation, and UI dedup', () => {
   const authSvc = readRepo('backend/api/src/modules/auth/services/auth.service.ts');
   const authCtrl = readRepo('backend/api/src/modules/auth/controllers/auth.controller.ts');

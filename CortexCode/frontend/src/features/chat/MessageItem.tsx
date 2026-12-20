@@ -9,6 +9,7 @@ import {
 import { useToast } from '@/providers/ToastProvider';
 import { useTextToSpeech } from '@/hooks/useTextToSpeech';
 import { apiClient } from '@/lib/apiClient';
+import { extractBlockMath, tokenizeInlineWithMath } from './mathFormatter';
 import { CodeBlock } from '@/components/CodeBlock';
 import AttachmentViewer from './AttachmentViewer';
 import type { AttachedFile } from './types';
@@ -166,49 +167,49 @@ export default function MessageItem({ message, conversationId, userName, onRegen
     }
   };
 
-  // Helper to parse Inline Formatting (Bold, Italic, Inline Code, Links, LaTeX cleanup)
-  const renderInlineFormattedText = (text: string) => {
-    const cleaned = text
-      .replace(/\\\(\s*\\mathcal\{O\}\((.+?)\)\s*\\\)/g, 'O($1)')
-      .replace(/\\\(\s*O\((.+?)\)\s*\\\)/g, 'O($1)')
-      .replace(/\{?\\mathcal\{O\}\((.+?)\)\}?/g, 'O($1)')
-      .replace(/\\mathcal\{O\}/g, 'O')
-      .replace(/\\\((.+?)\\\)/g, '$1')
-      .replace(/\*\*\*(.+?)\*\*\*/g, '**$1**');
+  // Helper to parse Inline Formatting (Bold, Italic, Inline Code, Links, and Math)
+  const renderInlineFormattedText = (text: string): React.ReactNode => {
+    const tokens = tokenizeInlineWithMath(text);
 
-    const tokenRegex = /(\*\*[^*]+?\*\*|\*[^*\n]+?\*|`[^`]+?`|\[[^\]]+?\]\(https?:\/\/[^\s)]+\))/g;
-    const parts = cleaned.split(tokenRegex);
-
-    return parts.map((part, i) => {
-      if (!part) return null;
-      if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
-        return <strong key={i} className="font-semibold text-[var(--text-primary)]">{part.slice(2, -2)}</strong>;
-      }
-      if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
-        return <em key={i} className="italic text-[var(--text-primary)]">{part.slice(1, -1)}</em>;
-      }
-      if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+    return tokens.map((tok, i) => {
+      if (tok.type === 'bold') {
         return (
-          <code key={i} className="px-1.5 py-0.5 bg-[var(--code-header-bg)] border border-[var(--code-border)] rounded text-[#38BDF8] font-mono text-xs">
-            {part.slice(1, -1)}
+          <strong key={i} className="font-semibold text-[var(--text-primary)]">
+            {renderInlineFormattedText(tok.content)}
+          </strong>
+        );
+      }
+      if (tok.type === 'italic') {
+        return (
+          <em key={i} className="italic text-[var(--text-primary)]">
+            {renderInlineFormattedText(tok.content)}
+          </em>
+        );
+      }
+      if (tok.type === 'code' || tok.type === 'math') {
+        return (
+          <code
+            key={i}
+            className="px-1.5 py-0.5 bg-[var(--code-header-bg)] border border-[var(--code-border)] rounded text-[#38BDF8] font-mono text-xs"
+          >
+            {tok.content}
           </code>
         );
       }
-      const linkMatch = part.match(/^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/);
-      if (linkMatch) {
+      if (tok.type === 'link') {
         return (
           <a
             key={i}
-            href={linkMatch[2]}
+            href={tok.href}
             target="_blank"
             rel="noreferrer"
             className="text-[#38BDF8] hover:underline font-medium"
           >
-            {linkMatch[1]}
+            {tok.content}
           </a>
         );
       }
-      return part;
+      return tok.content;
     });
   };
 
@@ -230,6 +231,22 @@ export default function MessageItem({ message, conversationId, userName, onRegen
         elements.push(<hr key={`hr-${i}`} className="my-3 border-[var(--border-default)]" />);
         i++;
         continue;
+      }
+
+      if (trimmed.startsWith('$$') || trimmed.startsWith('\\[')) {
+        const blockMath = extractBlockMath(lines, i);
+        if (blockMath) {
+          elements.push(
+            <div
+              key={`math-${i}`}
+              className="my-2.5 px-4 py-2.5 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] font-mono text-xs sm:text-sm text-[var(--text-primary)] overflow-x-auto"
+            >
+              {blockMath.formula}
+            </div>
+          );
+          i = blockMath.nextIndex;
+          continue;
+        }
       }
 
       if (trimmed.startsWith('# ')) {
