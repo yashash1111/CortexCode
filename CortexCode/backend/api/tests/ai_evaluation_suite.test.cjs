@@ -89,3 +89,28 @@ test('Phase 1 Persistent Memory: project scope isolation, long-conversation summ
   assert.equal(schema.includes('sourceConversationId'), true);
   assert.equal(schema.includes('confidence'), true);
 });
+
+test('Phase 2 GitHub Intelligence: indexable file filtering, cross-file CodeGraphEdge RAG, and branch awareness', () => {
+  const workerSrc = fs.readFileSync(
+    path.resolve(__dirname, '../src/jobs/workers/indexing.worker.ts'),
+    'utf8'
+  );
+  assert.equal(workerSrc.includes('isIndexableFilePath'), true);
+  assert.equal(workerSrc.includes("baseName.startsWith('.env')"), true);
+  assert.equal(workerSrc.includes("baseName.endsWith('.pem')"), true);
+  assert.equal(workerSrc.includes('codeGraphEdge.deleteMany'), true);
+
+  const hybridRagSrc = fs.readFileSync(
+    path.resolve(__dirname, '../src/modules/ai/services/hybridRag.service.ts'),
+    'utf8'
+  );
+  assert.equal(hybridRagSrc.includes('[CROSS-FILE DEPENDENCIES]'), true);
+  assert.equal(hybridRagSrc.includes('prisma.codeGraphEdge'), true);
+
+  const ghSvcSrc = fs.readFileSync(
+    path.resolve(__dirname, '../src/modules/github/services/github.service.ts'),
+    'utf8'
+  );
+  assert.equal(ghSvcSrc.includes('GitHubClient.listBranches'), true);
+  assert.equal(ghSvcSrc.includes('GitHubClient.getRecentCommits'), true);
+});

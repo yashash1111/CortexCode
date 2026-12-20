@@ -163,9 +163,10 @@ export class GitHubService {
       const [owner, repoName] = matchedRepo.full_name.split('/');
       const branch = matchedRepo.default_branch || 'main';
       if (owner && repoName) {
-        const [tree, commits, readme] = await Promise.all([
+        const [tree, commits, branches, readme] = await Promise.all([
           GitHubClient.getRecursiveTree(owner, repoName, branch, token).catch(() => []),
           GitHubClient.getRecentCommits(owner, repoName, token, 5).catch(() => []),
+          GitHubClient.listBranches(owner, repoName, token).catch(() => []),
           GitHubClient.getReadme(owner, repoName, token).catch(() => null),
         ]);
         const filePaths = tree
@@ -175,8 +176,10 @@ export class GitHubService {
         const commitLines = commits.map(
           (c) => `- ${c.sha.slice(0, 7)}: ${(c.commit?.message || '').split('\n')[0]}`
         );
+        const branchNames = branches.slice(0, 10).map((b) => b.name);
         detailBlock = [
           `\n[LIVE REPOSITORY DETAILS FOR ${matchedRepo.full_name} (${branch})]`,
+          branchNames.length > 0 ? `Branches: ${branchNames.join(', ')}` : '',
           filePaths.length > 0 ? `Files (${filePaths.length} shown):\n${filePaths.join('\n')}` : '',
           commitLines.length > 0 ? `Recent Commits:\n${commitLines.join('\n')}` : '',
           readme ? `README excerpt:\n${readme}` : '',

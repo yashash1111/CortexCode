@@ -78,10 +78,35 @@ export class HybridRagService {
           ? `${chunk.filePath}:${chunk.startLine}-${chunk.endLine}`
           : chunk.filePath;
       const sym = chunk.symbolName ? ` [symbol: ${chunk.symbolName}]` : '';
-      return `--- ${repo?.fullName || 'repo'} :: ${loc}${sym} (${chunk.language || 'text'}) ---\n${chunk.content.slice(0, 1200)}`;
+      return `--- ${repo?.fullName || 'repo'} (${repo?.defaultBranch || 'main'}) :: ${loc}${sym} (${chunk.language || 'text'}) ---\n${chunk.content.slice(0, 1200)}`;
     });
 
-    return `\n\n[INDEXED REPOSITORY CODE INTELLIGENCE — VERIFIED SOURCE CHUNKS]\n${blocks.join('\n\n')}`;
+    const matchedFiles = Array.from(new Set(ranked.map((r) => r.chunk.filePath)));
+    const edges =
+      matchedFiles.length > 0
+        ? await prisma.codeGraphEdge
+            .findMany({
+              where: {
+                repositoryId: { in: repoIds },
+                OR: [{ sourceFile: { in: matchedFiles } }, { targetFile: { in: matchedFiles } }],
+              },
+              take: 20,
+              select: { sourceFile: true, targetFile: true, edgeType: true, sourceSymbol: true, targetSymbol: true },
+            })
+            .catch(() => [])
+        : [];
+
+    const depSection =
+      edges.length > 0
+        ? `\n\n[CROSS-FILE DEPENDENCIES]\n${edges
+            .map(
+              (e) =>
+                `- ${e.sourceFile}${e.sourceSymbol ? `#${e.sourceSymbol}` : ''} --(${e.edgeType})--> ${e.targetFile}${e.targetSymbol ? `#${e.targetSymbol}` : ''}`
+            )
+            .join('\n')}`
+        : '';
+
+    return `\n\n[INDEXED REPOSITORY CODE INTELLIGENCE — VERIFIED SOURCE CHUNKS]\n${blocks.join('\n\n')}${depSection}`;
   }
 
   /**
