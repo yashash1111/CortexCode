@@ -28,21 +28,30 @@ jobs:
       - name: Fail explicitly (BLOCKED) if staging secrets are not configured
         run: |
           missing=""
-          for var in PLAYWRIGHT_BASE_URL STAGING_API_URL E2E_USER_EMAIL E2E_USER_PASSWORD E2E_ADMIN_EMAIL E2E_ADMIN_PASSWORD DATABASE_URL REDIS_URL; do
-            eval val=\$$var
-            if [ -z "$val" ]; then
-              missing="$missing $var"
-            fi
-          done
+          [ -z "${PLAYWRIGHT_BASE_URL:-}" ] && missing="$missing PLAYWRIGHT_BASE_URL"
+          [ -z "${STAGING_API_URL:-}" ] && missing="$missing STAGING_API_URL"
+          [ -z "${E2E_USER_EMAIL:-}" ] && missing="$missing E2E_USER_EMAIL"
+          [ -z "${E2E_USER_PASSWORD:-}" ] && missing="$missing E2E_USER_PASSWORD"
+          [ -z "${E2E_ADMIN_EMAIL:-}" ] && missing="$missing E2E_ADMIN_EMAIL"
+          [ -z "${E2E_ADMIN_PASSWORD:-}" ] && missing="$missing E2E_ADMIN_PASSWORD"
+          [ -z "${DATABASE_URL:-}" ] && missing="$missing STAGING_DATABASE_URL"
+          [ -z "${REDIS_URL:-}" ] && missing="$missing STAGING_REDIS_URL"
           if [ -n "$missing" ]; then
             echo "BLOCKED: Missing required staging secrets:$missing"
             exit 1
           fi
+          case "$DATABASE_URL" in
+            *ep-royal-mud-bfjittfa*|*tiny-flower-97425620*|*old-sunset-82467672*)
+              echo "BLOCKED: Refusing to run staging tests against production/rollback database target."
+              exit 1
+              ;;
+          esac
 
-      - name: Check staging API liveness & readiness
+      - name: Check staging frontend & API liveness and readiness
         run: |
-          curl -fsS "$STAGING_API_URL/health/live"
-          curl -fsS "$STAGING_API_URL/health/ready"
+          curl -fsS -o /dev/null "$PLAYWRIGHT_BASE_URL/login"
+          curl -fsS -o /dev/null "$STAGING_API_URL/health/live"
+          curl -fsS -o /dev/null "$STAGING_API_URL/health/ready"
 
       - uses: actions/setup-node@v4
         with:
