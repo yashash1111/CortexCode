@@ -81,6 +81,8 @@ type ImageTestOverride = (prompt: string) => Promise<{
 
 let testOverride: ImageTestOverride | null = null;
 let customFetchForTests: typeof fetch | null = null;
+let geminiImageQuotaZeroUntil = 0;
+const GEMINI_QUOTA_ZERO_COOLDOWN_MS = 30 * 60 * 1000;
 
 export function setImageGeneratorOverrideForTests(fn: ImageTestOverride | null) {
   testOverride = fn;
@@ -204,13 +206,16 @@ async function tryGeminiImage(
   ];
 
   for (const model of models) {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
     try {
       const resp = await fetchWithTimeout(
         url,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey,
+          },
           body: JSON.stringify({
             contents: [{ role: 'user', parts: requestParts }],
             generationConfig: { responseModalities: ['TEXT', 'IMAGE'] },
@@ -227,7 +232,14 @@ async function tryGeminiImage(
           sawAuth = true;
           break;
         }
-        if (resp.status === 429) sawRateLimit = true;
+        if (resp.status === 429) {
+          sawRateLimit = true;
+          if (msg.includes('limit: 0')) {
+            // Free-tier Gemini keys report limit: 0 for all image models; cool down and fall straight to Cloudflare
+            geminiImageQuotaZeroUntil = Date.now() + GEMINI_QUOTA_ZERO_COOLDOWN_MS;
+            break;
+          }
+        }
         continue;
       }
 
@@ -378,6 +390,10 @@ async function tryCloudflareImage(
 function resolveImageProviderOrder(): Array<'gemini' | 'cloudflare'> {
   const imageDefault = (process.env.AI_IMAGE_DEFAULT_PROVIDER || '').trim().toLowerCase();
   const cfg = getAIConfig();
+  const cfConfigured = getProviderCredentials('cloudflare').configured;
+  if (cfConfigured && Date.now() < geminiImageQuotaZeroUntil && imageDefault !== 'gemini') {
+    return ['cloudflare'];
+  }
   const primary: 'gemini' | 'cloudflare' =
     imageDefault === 'cloudflare' || (imageDefault !== 'gemini' && cfg.defaultProvider === 'cloudflare')
       ? 'cloudflare'
