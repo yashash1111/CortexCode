@@ -7,6 +7,7 @@ import { verifyPassword } from '../../../shared/utils/password';
 import { GRANULAR_ADMIN_PERMISSIONS } from '../services/adminHierarchy';
 import { NotificationService } from '../../notifications/services/notification.service';
 import { EmailDispatcherService } from '../../notifications/services/emailDispatcher.service';
+import { EmailOutboxService } from '../../notifications/services/emailOutbox.service';
 import prisma from '../../../config/prisma';
 import { checkRedisHealth, checkRedisHealthDetailed } from '../../../config/redis';
 import { getRedisQueueMetrics } from '../../../jobs/workers/workerManager';
@@ -537,8 +538,11 @@ export class AdminControlController {
 
   static async getEmailDiagnostics(_req: Request, res: Response) {
     try {
-      const diagnostics = await EmailDispatcherService.diagnoseConnectivity();
-      return res.json({ success: true, data: diagnostics });
+      const [diagnostics, queueHealth] = await Promise.all([
+        EmailDispatcherService.diagnoseConnectivity(),
+        EmailOutboxService.getQueueHealth(),
+      ]);
+      return res.json({ success: true, data: { ...diagnostics, queueHealth } });
     } catch (err: any) {
       return res.status(500).json({
         success: false,

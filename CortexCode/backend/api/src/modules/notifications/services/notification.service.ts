@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import type { Prisma } from '@prisma/client';
 import prisma from '../../../config/prisma';
 import { EmailDispatcherService, EmailDispatchResult, getEmailProviderConfig } from './emailDispatcher.service';
+import { EmailOutboxService } from './emailOutbox.service';
 import { FirebaseAdminService, getFirebaseAdminStatus } from './firebaseAdmin.service';
 import { emitRealtimeEvent } from '../../realtime/socket.service';
 
@@ -201,27 +202,39 @@ export class NotificationService {
       });
     }
 
-    // Dispatch email with retry queue and expose real delivery promise
+    // Enqueue email in durable PostgreSQL outbox and trigger immediate dispatch
     let emailDeliveryPromise: Promise<EmailDispatchResult | null> = Promise.resolve(null);
     if (wantEmail && input.email) {
       const emailPayload = input.email;
       const notifId = notification?.id;
-      emailDeliveryPromise = runEmailWithRetry(() =>
-        EmailDispatcherService.sendEmail({
-          eventId,
-          notificationId: notifId,
-          userId: user.id,
-          to: user.email,
-          subject: emailPayload.subject,
-          html: emailPayload.html,
-          text: emailPayload.text,
-          attachments: emailPayload.attachments,
-          tags: [
-            { name: 'category', value: input.category },
-            { name: 'event_id', value: eventId },
-          ],
-        })
-      );
+      const ticketId =
+        typeof input.metadata?.ticketId === 'string' ? input.metadata.ticketId : undefined;
+      emailDeliveryPromise = EmailOutboxService.enqueue({
+        eventId,
+        notificationId: notifId,
+        userId: user.id,
+        supportTicketId: ticketId,
+        to: user.email,
+        subject: emailPayload.subject,
+        html: emailPayload.html,
+        text: emailPayload.text,
+        attachments: emailPayload.attachments,
+        tags: [
+          { name: 'category', value: input.category },
+          { name: 'event_id', value: eventId },
+        ],
+      }).then(async ({ job, deduplicated }) => {
+        if (deduplicated) {
+          return {
+            success: job.status === 'provider_accepted' || job.status === 'delivered',
+            provider: (job.provider as EmailDispatchResult['provider']) || 'smtp',
+            providerMessageId: job.providerMessageId || undefined,
+            skippedDuplicate: true,
+            error: job.lastError || undefined,
+          };
+        }
+        return EmailOutboxService.processJobNow(job.id);
+      });
       void emailDeliveryPromise.catch(() => {});
     }
 

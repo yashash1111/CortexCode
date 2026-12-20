@@ -161,9 +161,81 @@ async function createIpv4SmtpTransport(opts: {
   } as any);
 }
 
+function computeSmtpCacheKey(params: {
+  provider: string;
+  hostname: string;
+  port: number;
+  secure: boolean;
+  user: string;
+  pass: string;
+  from: string;
+}): string {
+  return crypto
+    .createHash('sha256')
+    .update(
+      JSON.stringify({
+        provider: params.provider,
+        hostname: params.hostname,
+        port: params.port,
+        secure: params.secure,
+        user: params.user,
+        pass: params.pass,
+        from: params.from,
+      })
+    )
+    .digest('hex')
+    .slice(0, 24);
+}
+
+async function getOrRecreateSmtpTransporter(params: {
+  provider: 'resend_smtp' | 'smtp';
+  hostname: string;
+  port: number;
+  secure: boolean;
+  user: string;
+  pass: string;
+  from: string;
+}): Promise<{
+  transporter: nodemailer.Transporter;
+  provider: 'resend_smtp' | 'smtp';
+  hostname: string;
+  port: number;
+  user: string;
+  pass: string;
+}> {
+  const key = computeSmtpCacheKey(params);
+  if (!smtpTransporter || smtpTransporterKey !== key) {
+    if (smtpTransporter) {
+      try {
+        smtpTransporter.close();
+      } catch {
+        /* ignore close errors */
+      }
+      smtpTransporter = null;
+    }
+    smtpTransporter = await createIpv4SmtpTransport({
+      hostname: params.hostname,
+      port: params.port,
+      secure: params.secure,
+      user: params.user,
+      pass: params.pass,
+    });
+    smtpTransporterKey = key;
+  }
+  return {
+    transporter: smtpTransporter,
+    provider: params.provider,
+    hostname: params.hostname,
+    port: params.port,
+    user: params.user,
+    pass: params.pass,
+  };
+}
+
 async function getSmtpTransporter(
   overridePort?: number,
-  excludeResendSmtp: boolean = false
+  excludeResendSmtp: boolean = false,
+  preferredTransport: string = 'auto'
 ): Promise<{
   transporter: nodemailer.Transporter;
   provider: 'resend_smtp' | 'smtp';
@@ -174,74 +246,86 @@ async function getSmtpTransporter(
 } | null> {
   const cfg = getEmailProviderConfig();
 
-  // Resend SMTP is used ONLY when explicitly configured via RESEND_SMTP_PASS or SMTP_HOST=smtp.resend.com
-  if (!excludeResendSmtp && cfg.resendSmtpConfigured) {
+  if (preferredTransport === 'gmail') {
+    if (!cfg.gmailSmtpConfigured) return null;
+    const port = overridePort ?? 465;
+    return getOrRecreateSmtpTransporter({
+      provider: 'smtp',
+      hostname: 'smtp.gmail.com',
+      port,
+      secure: port === 465,
+      user: cfg.gmailUser,
+      pass: cfg.gmailPass,
+      from: cfg.gmailFrom || cfg.from,
+    });
+  }
+
+  if (preferredTransport === 'smtp') {
+    if (!cfg.customSmtpConfigured) return null;
+    const port = overridePort ?? Number(process.env.SMTP_PORT || 587);
+    return getOrRecreateSmtpTransporter({
+      provider: 'smtp',
+      hostname: cfg.smtpHost,
+      port,
+      secure: port === 465 || process.env.SMTP_SECURE === 'true',
+      user: cfg.smtpUser,
+      pass: cfg.smtpPass,
+      from: cfg.smtpFrom || cfg.from,
+    });
+  }
+
+  if (preferredTransport === 'resend_smtp') {
+    if (!cfg.resendSmtpConfigured) return null;
     const port = overridePort ?? Number(process.env.RESEND_SMTP_PORT || process.env.SMTP_PORT || 465);
-    const key = `resend:${port}:${cfg.resendSmtpPass.slice(0, 8)}`;
-    if (!smtpTransporter || smtpTransporterKey !== key) {
-      smtpTransporter = await createIpv4SmtpTransport({
-        hostname: 'smtp.resend.com',
-        port,
-        secure: port === 465,
-        user: 'resend',
-        pass: cfg.resendSmtpPass,
-      });
-      smtpTransporterKey = key;
-    }
-    return {
-      transporter: smtpTransporter,
+    return getOrRecreateSmtpTransporter({
       provider: 'resend_smtp',
       hostname: 'smtp.resend.com',
       port,
+      secure: port === 465,
       user: 'resend',
       pass: cfg.resendSmtpPass,
-    };
+      from: cfg.resendFrom || cfg.from,
+    });
+  }
+
+  // Auto SMTP selection: Resend SMTP only when explicitly configured and not excluded
+  if (!excludeResendSmtp && cfg.resendSmtpConfigured) {
+    const port = overridePort ?? Number(process.env.RESEND_SMTP_PORT || process.env.SMTP_PORT || 465);
+    return getOrRecreateSmtpTransporter({
+      provider: 'resend_smtp',
+      hostname: 'smtp.resend.com',
+      port,
+      secure: port === 465,
+      user: 'resend',
+      pass: cfg.resendSmtpPass,
+      from: cfg.resendFrom || cfg.from,
+    });
   }
 
   if (cfg.customSmtpConfigured) {
     const port = overridePort ?? Number(process.env.SMTP_PORT || 587);
-    const key = `smtp:${cfg.smtpHost}:${port}:${cfg.smtpUser}`;
-    if (!smtpTransporter || smtpTransporterKey !== key) {
-      smtpTransporter = await createIpv4SmtpTransport({
-        hostname: cfg.smtpHost,
-        port,
-        secure: port === 465 || process.env.SMTP_SECURE === 'true',
-        user: cfg.smtpUser,
-        pass: cfg.smtpPass,
-      });
-      smtpTransporterKey = key;
-    }
-    return {
-      transporter: smtpTransporter,
+    return getOrRecreateSmtpTransporter({
       provider: 'smtp',
       hostname: cfg.smtpHost,
       port,
+      secure: port === 465 || process.env.SMTP_SECURE === 'true',
       user: cfg.smtpUser,
       pass: cfg.smtpPass,
-    };
+      from: cfg.smtpFrom || cfg.from,
+    });
   }
 
   if (cfg.gmailSmtpConfigured) {
     const port = overridePort ?? 465;
-    const key = `gmail:${port}:${cfg.gmailUser}`;
-    if (!smtpTransporter || smtpTransporterKey !== key) {
-      smtpTransporter = await createIpv4SmtpTransport({
-        hostname: 'smtp.gmail.com',
-        port,
-        secure: port === 465,
-        user: cfg.gmailUser,
-        pass: cfg.gmailPass,
-      });
-      smtpTransporterKey = key;
-    }
-    return {
-      transporter: smtpTransporter,
+    return getOrRecreateSmtpTransporter({
       provider: 'smtp',
       hostname: 'smtp.gmail.com',
       port,
+      secure: port === 465,
       user: cfg.gmailUser,
       pass: cfg.gmailPass,
-    };
+      from: cfg.gmailFrom || cfg.from,
+    });
   }
 
   return null;
@@ -438,7 +522,11 @@ export class EmailDispatcherService {
       return lastResult;
     }
 
-    const smtp = await getSmtpTransporter(undefined, cfg.preferredTransport !== 'resend_smtp').catch((err) => {
+    const smtp = await getSmtpTransporter(
+      undefined,
+      cfg.preferredTransport !== 'resend_smtp',
+      cfg.preferredTransport
+    ).catch((err) => {
       console.error('[EmailDispatcher] Failed to initialize SMTP transport:', err?.message || err);
       return null;
     });
@@ -702,6 +790,41 @@ export class EmailDispatcherService {
             where: { id: { in: notificationIds } },
             data: { emailStatus: mappedStatus },
           });
+        }
+
+        // Reconcile durable EmailOutboxJob and SupportTicket from verified provider delivery events
+        const outboxJobs = await prisma.emailOutboxJob
+          .findMany({
+            where: { providerMessageId: emailId },
+            select: { id: true, supportTicketId: true },
+          })
+          .catch(() => []);
+
+        if (outboxJobs.length > 0) {
+          await prisma.emailOutboxJob
+            .updateMany({
+              where: { providerMessageId: emailId },
+              data: {
+                status: mappedStatus,
+                ...(mappedStatus === 'delivered' ? { deliveredAt: new Date() } : {}),
+                ...(reason ? { lastError: String(reason) } : {}),
+              },
+            })
+            .catch(() => {});
+
+          const ticketIds = outboxJobs.map((j) => j.supportTicketId).filter(Boolean) as string[];
+          if (ticketIds.length > 0) {
+            await prisma.supportTicket
+              .updateMany({
+                where: { id: { in: ticketIds } },
+                data: {
+                  emailDeliveryStatus: mappedStatus,
+                  ...(mappedStatus === 'delivered' ? { lastEmailSentAt: new Date(), lastEmailError: null } : {}),
+                  ...(reason ? { lastEmailError: String(reason).slice(0, 300) } : {}),
+                },
+              })
+              .catch(() => {});
+          }
         }
       }
     }

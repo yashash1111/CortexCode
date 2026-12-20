@@ -3,6 +3,7 @@ import path from 'path';
 import prisma from '../../config/prisma';
 import { emitRealtimeEvent } from '../realtime/socket.service';
 import { NotificationService } from '../notifications/services/notification.service';
+import { EmailOutboxService } from '../notifications/services/emailOutbox.service';
 import { buildSupportTicketEmail } from '../notifications/services/emailTemplates';
 import {
   buildSignedAttachmentUrl,
@@ -88,6 +89,19 @@ async function dispatchSupportUserNotification(params: {
     }
 
     if (notifyRes.deduplicated) {
+      const existingOutbox = await prisma.emailOutboxJob
+        .findUnique({
+          where: { eventId: params.eventId },
+          select: { status: true, lastError: true },
+        })
+        .catch(() => null);
+      if (existingOutbox) {
+        await EmailOutboxService.reconcileSupportTicketStatus(
+          params.ticketId,
+          existingOutbox.status,
+          existingOutbox.lastError
+        );
+      }
       return;
     }
 
@@ -103,7 +117,7 @@ async function dispatchSupportUserNotification(params: {
           await prisma.supportTicket
             .update({
               where: { id: params.ticketId },
-              data: { emailDeliveryStatus: 'sent', lastEmailSentAt: new Date(), lastEmailError: null },
+              data: { emailDeliveryStatus: 'provider_accepted', lastEmailSentAt: new Date(), lastEmailError: null },
             })
             .catch(() => {});
         } else {
@@ -125,14 +139,14 @@ async function dispatchSupportUserNotification(params: {
           entityType: 'support_ticket',
           entityId: params.ticketId,
           userId: params.userId,
-          title: `Support Email ${emailRes.success ? 'Delivered' : 'Failed'}`,
+          title: `Support Email ${emailRes.success ? 'Accepted by Provider' : 'Failed'}`,
           summary: emailRes.success
-            ? `Email delivered for ${params.ticketCode}`
+            ? `Provider accepted email for ${params.ticketCode}`
             : `Email delivery failed for ${params.ticketCode}`,
           data: {
             ticketId: params.ticketId,
             ticketCode: params.ticketCode,
-            emailDeliveryStatus: emailRes.success ? 'sent' : 'failed',
+            emailDeliveryStatus: emailRes.success ? 'provider_accepted' : 'failed',
           },
         });
       })

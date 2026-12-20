@@ -564,7 +564,7 @@ test('Support notifications: reply-only, status-only, combined reply+status, own
     assert.equal(notifyCalls[0].email.subject.includes('IN PROGRESS'), true);
     assert.equal(notifyCalls[0].email.text.includes('We are investigating your workspace login.'), true);
     assert.equal(notifyCalls[0].email.text.includes('OPEN → IN PROGRESS'), true);
-    assert.equal(ticketUpdates.some((u) => u.emailDeliveryStatus === 'sent'), true);
+    assert.equal(ticketUpdates.some((u) => u.emailDeliveryStatus === 'provider_accepted'), true);
 
     // 2. Status-only update (in_progress -> pending) sends distinct email with unique auditLog eventId
     currentTicket = { ...currentTicket, status: 'in_progress' };
@@ -597,16 +597,18 @@ test('Support notifications: reply-only, status-only, combined reply+status, own
   }
 });
 
-test('Forgot Password: slow email provider (>2.5s) returns 202 queued immediately without blocking UI', async () => {
+test('Forgot Password: slow email provider (>2.5s) persists EmailOutboxJob and returns 202 queued immediately without blocking UI', async () => {
   const prisma = require(path.resolve(__dirname, '../dist/config/prisma.js')).default;
   const { AuthController } = require(path.resolve(__dirname, '../dist/modules/auth/controllers/auth.controller.js'));
   const { AuthChallengeService } = require(path.resolve(__dirname, '../dist/modules/auth/services/authChallenge.service.js'));
-  const { EmailDispatcherService } = require(path.resolve(__dirname, '../dist/modules/notifications/services/emailDispatcher.service.js'));
+  const { EmailOutboxService } = require(path.resolve(__dirname, '../dist/modules/notifications/services/emailOutbox.service.js'));
 
   const origFindUser = prisma.user.findUnique;
   const origIssue = AuthChallengeService.issueChallenge;
-  const origSendEmail = EmailDispatcherService.sendEmail;
+  const origEnqueue = EmailOutboxService.enqueue;
+  const origProcessNow = EmailOutboxService.processJobNow;
 
+  let persistedBeforeAck = false;
   prisma.user.findUnique = async () => ({
     id: 'user-slow-smtp',
     name: 'Slow SMTP User',
@@ -617,12 +619,26 @@ test('Forgot Password: slow email provider (>2.5s) returns 202 queued immediatel
     challengeId: 'ch-slow-1',
     otpCode: '654321',
     resetToken: 'tok-slow-1',
-    expiresAt: new Date(Date.now() + 600_000),
+    expiresAt: new Date(Date.now() + 300_000),
   });
+  EmailOutboxService.enqueue = async () => {
+    persistedBeforeAck = true;
+    return {
+      job: {
+        id: 'outbox-job-1',
+        eventId: 'pwd_reset_ch-slow-1',
+        status: 'queued',
+        provider: null,
+        providerMessageId: null,
+        lastError: null,
+      },
+      deduplicated: false,
+    };
+  };
   let slowTimer = null;
-  EmailDispatcherService.sendEmail = () =>
+  EmailOutboxService.processJobNow = () =>
     new Promise((resolve) => {
-      slowTimer = setTimeout(() => resolve({ success: true, provider: 'smtp' }), 4000);
+      slowTimer = setTimeout(() => resolve({ success: true, provider: 'smtp', providerMessageId: 'msg-1' }), 4000);
     });
 
   const out = { statusCode: 0, body: null };
@@ -644,15 +660,18 @@ test('Forgot Password: slow email provider (>2.5s) returns 202 queued immediatel
       res
     );
     const elapsedMs = Date.now() - start;
+    assert.equal(persistedBeforeAck, true);
     assert.equal(out.statusCode, 202);
     assert.equal(out.body?.success, true);
     assert.equal(out.body?.data?.emailDelivery, 'queued');
+    assert.equal(out.body?.data?.jobId, 'outbox-job-1');
     assert.equal(elapsedMs < 3500, true);
   } finally {
     if (slowTimer) clearTimeout(slowTimer);
     prisma.user.findUnique = origFindUser;
     AuthChallengeService.issueChallenge = origIssue;
-    EmailDispatcherService.sendEmail = origSendEmail;
+    EmailOutboxService.enqueue = origEnqueue;
+    EmailOutboxService.processJobNow = origProcessNow;
   }
 });
 

@@ -126,6 +126,7 @@ MIGRATIONS=(
   "20261220_add_message_feedback_metadata"
   "20261220_add_support_feedback"
   "20261220_phase1_memory_metadata"
+  "20261220180000_add_email_outbox_job"
 )
 
 for m in "${MIGRATIONS[@]}"; do

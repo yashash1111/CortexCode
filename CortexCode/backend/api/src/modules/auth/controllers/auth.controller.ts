@@ -5,6 +5,7 @@ import { NotificationService } from '../../notifications/services/notification.s
 import { buildWelcomeEmail } from '../../notifications/services/emailTemplates';
 import { emitRealtimeEvent } from '../../realtime/socket.service';
 import { EmailDispatcherService } from '../../notifications/services/emailDispatcher.service';
+import { EmailOutboxService } from '../../notifications/services/emailOutbox.service';
 import { setAuthCookies, clearAuthCookies } from '../../../shared/utils/cookies';
 import { isMainSuperAdminEmail } from '../../admin/services/adminHierarchy';
 import { AuthChallengeService, OTP_VALIDITY_SECONDS, PASSWORD_RESET_OTP_VALIDITY_SECONDS, validatePasswordStrength } from '../services/authChallenge.service';
@@ -685,7 +686,7 @@ export class AuthController {
       const clientUrl = getPublicAppUrl();
       const resetUrl = `${clientUrl}/reset-password?token=${encodeURIComponent(challenge.resetToken || '')}`;
 
-      const emailPromise = EmailDispatcherService.sendEmail({
+      const { job } = await EmailOutboxService.enqueue({
         eventId: `pwd_reset_${challenge.challengeId}`,
         userId: user.id,
         to: user.email,
@@ -703,50 +704,50 @@ export class AuthController {
         `,
         text: `Your CortexCode password reset OTP is ${challenge.otpCode} (valid for 5 minutes). Or reset via link: ${resetUrl}`,
         tags: [{ name: 'category', value: 'password_reset' }],
-        interactiveFast: true,
+        maxAttempts: 3,
       });
 
-      void emailPromise
-        .then((res) => {
-          if (!res.success) {
-            console.error(
-              `[ForgotPassword] Background OTP email delivery failed for ${user.email} (${challenge.challengeId}) via ${res.provider}: ${res.error || 'unknown error'}`
-            );
-          }
-        })
-        .catch((err: any) => {
-          console.error(
-            `[ForgotPassword] Unexpected background OTP email error for ${user.email} (${challenge.challengeId}):`,
-            err?.message || err
-          );
-        });
+      const emailPromise = EmailOutboxService.processJobNow(job.id, { interactiveFast: true });
+      void emailPromise.catch((err: any) => {
+        console.error(
+          `[ForgotPassword] Background outbox dispatch error for ${user.email} (${challenge.challengeId}):`,
+          err?.message || err
+        );
+      });
 
       const emailRace = await Promise.race([
         emailPromise.then((res) => ({ settled: true as const, res })),
         new Promise<{ settled: false }>((resolve) => setTimeout(() => resolve({ settled: false }), 2500)),
       ]);
 
-      if (emailRace.settled && !emailRace.res.success) {
-        await prisma.authChallenge
-          .updateMany({
-            where: { id: challenge.challengeId, consumedAt: null, invalidatedAt: null },
-            data: { invalidatedAt: new Date() },
-          })
-          .catch(() => {});
-        return res.status(503).json({
-          success: false,
-          error: { message: 'Email delivery service is temporarily unavailable. Please try again shortly.' },
-        });
+      if (emailRace.settled && emailRace.res && !emailRace.res.success) {
+        const isConfigBlock =
+          emailRace.res.provider === 'unconfigured' ||
+          String(emailRace.res.error || '').includes('onboarding@resend.dev');
+        if (isConfigBlock) {
+          await prisma.authChallenge
+            .updateMany({
+              where: { id: challenge.challengeId, consumedAt: null, invalidatedAt: null },
+              data: { invalidatedAt: new Date() },
+            })
+            .catch(() => {});
+          return res.status(503).json({
+            success: false,
+            error: { message: 'Email delivery service is temporarily unavailable. Please try again shortly.' },
+          });
+        }
       }
 
-      const emailDelivery = emailRace.settled ? 'sent' : 'queued';
-      return res.status(emailRace.settled ? 200 : 202).json({
+      const emailDelivery =
+        emailRace.settled && emailRace.res?.success ? 'provider_accepted' : 'queued';
+      return res.status(emailDelivery === 'provider_accepted' ? 200 : 202).json({
         success: true,
         message: `A 6-digit reset OTP and link have been sent to ${user.email}.`,
         data: {
           expiresAt: expiresAtIso,
           expiresInSeconds: PASSWORD_RESET_OTP_VALIDITY_SECONDS,
           emailDelivery,
+          jobId: job.id,
         },
       });
     } catch (error: any) {

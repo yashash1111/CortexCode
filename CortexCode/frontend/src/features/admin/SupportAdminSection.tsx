@@ -360,8 +360,8 @@ export function SupportAdminSection({
                     {detail.emailDeliveryStatus && (
                       <span>
                         Email:{' '}
-                        <strong className={detail.emailDeliveryStatus === 'sent' ? 'text-emerald-500' : detail.emailDeliveryStatus === 'failed' ? 'text-rose-500' : ''}>
-                          {detail.emailDeliveryStatus.toUpperCase()}
+                        <strong className={detail.emailDeliveryStatus === 'sent' || detail.emailDeliveryStatus === 'provider_accepted' || detail.emailDeliveryStatus === 'delivered' ? 'text-emerald-500' : detail.emailDeliveryStatus === 'failed' || detail.emailDeliveryStatus === 'bounced' ? 'text-rose-500' : ''}>
+                          {detail.emailDeliveryStatus.replace(/_/g, ' ').toUpperCase()}
                         </strong>
                       </span>
                     )}

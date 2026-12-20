@@ -12,6 +12,7 @@ import {
   initBackgroundWorkers,
   shutdownBackgroundWorkers,
 } from './jobs/workers/workerManager';
+import { EmailOutboxService } from './modules/notifications/services/emailOutbox.service';
 import { refreshInfraHealthSnapshot } from './modules/admin/services/infraHealthMonitor';
 
 const PORT = process.env.PORT || 3001;
@@ -58,6 +59,7 @@ httpServer.listen(Number(PORT), '0.0.0.0', async () => {
   console.log(`Server is running on port ${PORT} (HTTP + Socket.IO)`);
   void prisma.$queryRaw`SELECT 1`.catch(() => {});
   void ensureCriticalSchemaColumns();
+  EmailOutboxService.startWorker();
   void refreshInfraHealthSnapshot().catch(() => {});
   const started = await initBackgroundWorkers();
   if (!started) {
@@ -68,6 +70,7 @@ httpServer.listen(Number(PORT), '0.0.0.0', async () => {
 async function gracefulShutdown(signal: string) {
   markServerDraining();
   console.log(`[Server] Received ${signal}. Draining readiness, closing workers, Socket.IO, Redis, Prisma, and HTTP server...`);
+  EmailOutboxService.stopWorker();
   await shutdownBackgroundWorkers().catch(() => {});
   await closeSocketServer().catch(() => {});
   await closeRedisConnection().catch(() => {});
