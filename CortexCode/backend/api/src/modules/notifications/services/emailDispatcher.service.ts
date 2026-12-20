@@ -139,9 +139,9 @@ async function createIpv4SmtpTransport(opts: {
     tls: { servername: opts.hostname },
     pool: true,
     maxConnections: 5,
-    connectionTimeout: 8000,
-    greetingTimeout: 8000,
-    socketTimeout: 10000,
+    connectionTimeout: 5000,
+    greetingTimeout: 5000,
+    socketTimeout: 7000,
     auth: {
       user: opts.user,
       pass: opts.pass,

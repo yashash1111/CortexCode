@@ -59,24 +59,44 @@ export default function ForgotPasswordPage() {
     (err as { message?: string })?.message ||
     fallback;
 
+  const postForgotPassword = async (targetEmail: string) => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    try {
+      return await apiClient.post(
+        '/api/auth/forgot-password',
+        { email: targetEmail.trim().toLowerCase() },
+        { timeout: 15000, signal: controller.signal }
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
   const requestResetOtp = async () => {
     try {
-      const res = await apiClient.post('/api/auth/forgot-password', { email }, { timeout: 25000 });
+      const normalized = email.trim().toLowerCase();
+      const res = await postForgotPassword(normalized);
       const expiresAt = res.data?.data?.expiresAt as string | undefined;
       if (expiresAt) setOtpExpiresAt(expiresAt);
       const serverMsg =
         res.data?.message ||
-        `A 6-digit reset OTP and link have been sent to ${email}.`;
+        `A 6-digit reset OTP and link have been sent to ${normalized}.`;
       try {
         sessionStorage.setItem(
           RESET_STORAGE_KEY,
-          JSON.stringify({ email: email.trim(), expiresAt: expiresAt || null, message: serverMsg })
+          JSON.stringify({ email: normalized, expiresAt: expiresAt || null, message: serverMsg })
         );
       } catch { /* ignore */ }
       toast.showSuccess('Reset Code Sent', serverMsg);
       return { ok: true, expiresAt, cooldownSeconds: 30 };
     } catch (err: unknown) {
-      const msg = getApiErrMsg(err, 'Failed to send reset code.');
+      const isTimeout =
+        (err as { code?: string })?.code === 'ECONNABORTED' ||
+        (err as { code?: string })?.code === 'ERR_CANCELED';
+      const msg = isTimeout
+        ? 'The request timed out. Please check your connection and try again.'
+        : getApiErrMsg(err, 'Failed to send reset code.');
       toast.showError('Request Failed', msg);
       return { ok: false, error: msg };
     }
@@ -85,29 +105,40 @@ export default function ForgotPasswordPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (loading) return;
+    const normalized = email.trim().toLowerCase();
+    if (!normalized) {
+      setError('Please enter your registered email address.');
+      return;
+    }
+    setEmail(normalized);
     setLoading(true);
     setError('');
     setOtpCode('');
     setOtpVerified(false);
 
     try {
-      const res = await apiClient.post('/api/auth/forgot-password', { email }, { timeout: 25000 });
+      const res = await postForgotPassword(normalized);
       const expiresAt = res.data?.data?.expiresAt as string | undefined;
       if (expiresAt) setOtpExpiresAt(expiresAt);
       const serverMsg =
         res.data?.message ||
-        `A 6-digit reset OTP and link have been sent to ${email}.`;
+        `A 6-digit reset OTP and link have been sent to ${normalized}.`;
       setSubmittedMessage(serverMsg);
       setSubmitted(true);
       try {
         sessionStorage.setItem(
           RESET_STORAGE_KEY,
-          JSON.stringify({ email: email.trim(), expiresAt: expiresAt || null, message: serverMsg })
+          JSON.stringify({ email: normalized, expiresAt: expiresAt || null, message: serverMsg })
         );
       } catch { /* ignore */ }
       toast.showSuccess('Reset Instructions Sent', serverMsg);
     } catch (err: unknown) {
-      const msg = getApiErrMsg(err, 'Unable to send reset instructions right now. Please try again.');
+      const isTimeout =
+        (err as { code?: string })?.code === 'ECONNABORTED' ||
+        (err as { code?: string })?.code === 'ERR_CANCELED';
+      const msg = isTimeout
+        ? 'The request timed out. Please check your connection and try again.'
+        : getApiErrMsg(err, 'Unable to send reset instructions right now. Please try again.');
       setError(msg);
       toast.showError('Request Failed', msg);
     } finally {

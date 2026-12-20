@@ -384,7 +384,8 @@ test('Forgot password & admin OTP use interactiveFast bounded email retries, ses
   assert.equal(authCtrlSrc.includes('interactiveFast: true'), true);
   assert.equal(adminOtpSrc.includes('interactiveFast: true'), true);
   assert.equal(forgotPageSrc.includes("RESET_STORAGE_KEY = 'cortexcode_pwd_reset_flow'"), true);
-  assert.equal(forgotPageSrc.includes('timeout: 25000'), true);
+  assert.equal(forgotPageSrc.includes('new AbortController()'), true);
+  assert.equal(forgotPageSrc.includes('timeout: 15000'), true);
   assert.equal(adminControlUiSrc.includes('currentPassword: superPassword'), true);
 });
 
@@ -591,6 +592,65 @@ test('Support notifications: reply-only, status-only, combined reply+status, own
     prisma.$transaction = origTransaction;
     SupportService.getAdminTicketDetail = origGetAdminDetail;
     NotificationService.notify = origNotify;
+  }
+});
+
+test('Forgot Password: slow email provider (>2.5s) returns 202 queued immediately without blocking UI', async () => {
+  const prisma = require(path.resolve(__dirname, '../dist/config/prisma.js')).default;
+  const { AuthController } = require(path.resolve(__dirname, '../dist/modules/auth/controllers/auth.controller.js'));
+  const { AuthChallengeService } = require(path.resolve(__dirname, '../dist/modules/auth/services/authChallenge.service.js'));
+  const { EmailDispatcherService } = require(path.resolve(__dirname, '../dist/modules/notifications/services/emailDispatcher.service.js'));
+
+  const origFindUser = prisma.user.findUnique;
+  const origIssue = AuthChallengeService.issueChallenge;
+  const origSendEmail = EmailDispatcherService.sendEmail;
+
+  prisma.user.findUnique = async () => ({
+    id: 'user-slow-smtp',
+    name: 'Slow SMTP User',
+    email: 'slow@example.com',
+    accountStatus: 'active',
+  });
+  AuthChallengeService.issueChallenge = async () => ({
+    challengeId: 'ch-slow-1',
+    otpCode: '654321',
+    resetToken: 'tok-slow-1',
+    expiresAt: new Date(Date.now() + 600_000),
+  });
+  let slowTimer = null;
+  EmailDispatcherService.sendEmail = () =>
+    new Promise((resolve) => {
+      slowTimer = setTimeout(() => resolve({ success: true, provider: 'smtp' }), 4000);
+    });
+
+  const out = { statusCode: 0, body: null };
+  const res = {
+    status(code) {
+      out.statusCode = code;
+      return this;
+    },
+    json(payload) {
+      out.body = payload;
+      return out;
+    },
+  };
+
+  try {
+    const start = Date.now();
+    await AuthController.forgotPassword(
+      { body: { email: 'slow@example.com' }, ip: '127.0.0.1' },
+      res
+    );
+    const elapsedMs = Date.now() - start;
+    assert.equal(out.statusCode, 202);
+    assert.equal(out.body?.success, true);
+    assert.equal(out.body?.data?.emailDelivery, 'queued');
+    assert.equal(elapsedMs < 3500, true);
+  } finally {
+    if (slowTimer) clearTimeout(slowTimer);
+    prisma.user.findUnique = origFindUser;
+    AuthChallengeService.issueChallenge = origIssue;
+    EmailDispatcherService.sendEmail = origSendEmail;
   }
 });
 
