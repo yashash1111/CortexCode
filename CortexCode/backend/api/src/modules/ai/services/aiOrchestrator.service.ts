@@ -1,3 +1,6 @@
+import { CENTRAL_PROVIDERS, CentralAIProviderName } from './aiConfig';
+import { ProviderHealthManager } from './providerHealth';
+
 export type OrchestratorIntent =
   | 'general_knowledge'
   | 'programming'
@@ -14,10 +17,12 @@ export type TaskComplexity = 'simple' | 'standard' | 'complex';
 
 export interface OrchestrationPlan {
   intent: OrchestratorIntent;
+  secondaryIntents: OrchestratorIntent[];
   complexity: TaskComplexity;
   needsRag: boolean;
   needsGitHub: boolean;
   needsMemory: boolean;
+  recommendedProvider?: CentralAIProviderName;
   recommendedModel: string | undefined;
   maxTokens: number;
   temperature: number;
@@ -32,8 +37,8 @@ const SIMPLE_SIGNALS =
 
 export class AIOrchestratorService {
   /**
-   * Analyzes any general-purpose or technical prompt to determine intent,
-   * task complexity, context-retrieval needs, token budget, and model tier.
+   * Analyzes any general-purpose, mixed-category, or technical prompt to determine
+   * primary + secondary intents, complexity, RAG needs, token budget, and model tier.
    */
   static analyzePrompt(params: {
     prompt: string;
@@ -43,31 +48,43 @@ export class AIOrchestratorService {
     const text = (params.prompt || '').trim();
     const mode = (params.mode || 'chat').toLowerCase();
 
-    let intent: OrchestratorIntent = 'general_knowledge';
+    const matchedIntents: OrchestratorIntent[] = [];
     if (mode === 'debug' || /\b(error|exception|stack trace|bug|failing|crash|undefined|nullpointer|enetunreach|500|404|401)\b/i.test(text)) {
-      intent = 'debugging';
-    } else if (/\b(github|repo|repository|commit|branch|pull request|\bpr\b|codebase)\b/i.test(text)) {
-      intent = 'repository_analysis';
-    } else if (/\b(pdf|document|csv|excel|spreadsheet|docx|uploaded file|resume|report)\b/i.test(text)) {
-      intent = 'document_analysis';
-    } else if (/\b(architecture|system design|microservice|scalability|database design|schema|devops|kubernetes|docker)\b/i.test(text)) {
-      intent = 'architecture';
-    } else if (/\b(prove|equation|integral|derivative|probability|matrix|algorithm|big-o|complexity|math|calculate)\b/i.test(text)) {
-      intent = 'math_logic';
-    } else if (/\b(code|function|class|typescript|javascript|python|java|react|next\.js|sql|api|endpoint|test)\b/i.test(text)) {
-      intent = 'programming';
-    } else if (/\b(dataset|chart|statistics|regression|metrics|interpret data|correlation)\b/i.test(text)) {
-      intent = 'data_analysis';
-    } else if (/\b(roadmap|plan|strategy|milestone|business|okr|schedule)\b/i.test(text)) {
-      intent = 'planning';
-    } else if (/\b(write|rewrite|translate|essay|email|blog|summarize|grammar|tone)\b/i.test(text)) {
-      intent = 'writing';
+      matchedIntents.push('debugging');
     }
+    if (/\b(github|repo|repository|commit|branch|pull request|\bpr\b|codebase)\b/i.test(text)) {
+      matchedIntents.push('repository_analysis');
+    }
+    if (/\b(pdf|document|csv|excel|spreadsheet|docx|uploaded file|resume|report)\b/i.test(text)) {
+      matchedIntents.push('document_analysis');
+    }
+    if (/\b(architecture|system design|microservice|scalability|database design|schema|devops|kubernetes|docker)\b/i.test(text)) {
+      matchedIntents.push('architecture');
+    }
+    if (/\b(prove|equation|integral|derivative|probability|matrix|algorithm|big-o|complexity|math|calculate)\b/i.test(text)) {
+      matchedIntents.push('math_logic');
+    }
+    if (/\b(code|function|class|typescript|javascript|python|java|react|next\.js|sql|api|endpoint|test)\b/i.test(text)) {
+      matchedIntents.push('programming');
+    }
+    if (/\b(dataset|chart|statistics|regression|metrics|interpret data|correlation)\b/i.test(text)) {
+      matchedIntents.push('data_analysis');
+    }
+    if (/\b(roadmap|plan|strategy|milestone|business|okr|schedule)\b/i.test(text)) {
+      matchedIntents.push('planning');
+    }
+    if (/\b(write|rewrite|translate|essay|email|blog|summarize|grammar|tone)\b/i.test(text)) {
+      matchedIntents.push('writing');
+    }
+
+    const intent: OrchestratorIntent = matchedIntents[0] || 'general_knowledge';
+    const secondaryIntents = matchedIntents.slice(1);
 
     const wordCount = text.split(/\s+/).filter(Boolean).length;
     let complexity: TaskComplexity = 'standard';
     if (
       wordCount > 60 ||
+      matchedIntents.length >= 2 ||
       COMPLEX_SIGNALS.test(text) ||
       intent === 'architecture' ||
       intent === 'repository_analysis' ||
@@ -80,16 +97,25 @@ export class AIOrchestratorService {
 
     const needsGitHub =
       intent === 'repository_analysis' ||
+      secondaryIntents.includes('repository_analysis') ||
       /\b(github|repo|repository|commit|branch|file|codebase|yesterday|last time|project)\b/i.test(text);
     const needsMemory = complexity !== 'simple' || /\b(my|our|remember|previous|yesterday|last time|prefer)\b/i.test(text);
-    const needsRag = needsGitHub || needsMemory || intent === 'document_analysis' || intent === 'programming' || intent === 'debugging';
+    const needsRag =
+      needsGitHub ||
+      needsMemory ||
+      intent === 'document_analysis' ||
+      secondaryIntents.includes('document_analysis') ||
+      intent === 'programming' ||
+      intent === 'debugging';
 
     const requested = (params.requestedModel || '').trim();
-    const isAutoModel = !requested || requested.toLowerCase() === 'auto' || requested.startsWith('CortexCode AI');
+    const isAutoModel =
+      !requested || requested.toLowerCase() === 'auto' || requested.startsWith('CortexCode AI');
+
     const recommendedModel = isAutoModel
       ? complexity === 'complex'
-        ? 'gemini-2.5-pro'
-        : 'gemini-2.5-flash'
+        ? 'gemini-3.8-flash'
+        : CENTRAL_PROVIDERS.gemini.defaultModel
       : requested;
 
     const maxTokens = complexity === 'complex' ? 6144 : complexity === 'standard' ? 3072 : 1536;
@@ -113,6 +139,7 @@ export class AIOrchestratorService {
 
     return {
       intent,
+      secondaryIntents,
       complexity,
       needsRag,
       needsGitHub,
@@ -121,6 +148,53 @@ export class AIOrchestratorService {
       maxTokens,
       temperature,
       stageLabel,
+    };
+  }
+
+  /**
+   * Resolves the highest-priority enabled and healthy streaming provider from admin configuration
+   * when no explicit provider is pinned.
+   */
+  static async resolveDynamicRouting(
+    plan: OrchestrationPlan,
+    requestedProvider?: CentralAIProviderName | 'auto',
+    requestedModel?: string
+  ): Promise<{ provider?: CentralAIProviderName; model?: string }> {
+    const hasExplicitProvider = Boolean(requestedProvider && requestedProvider !== 'auto');
+    const explicitModel = (requestedModel || '').trim();
+    const hasExplicitModel =
+      Boolean(explicitModel) &&
+      explicitModel.toLowerCase() !== 'auto' &&
+      !explicitModel.startsWith('CortexCode AI');
+
+    if (hasExplicitProvider && hasExplicitModel) {
+      return { provider: requestedProvider as CentralAIProviderName, model: explicitModel };
+    }
+
+    try {
+      const configs = await ProviderHealthManager.getEffectiveConfigs();
+      const healthy = configs.find(
+        (c) =>
+          c.enabled &&
+          c.configured &&
+          ProviderHealthManager.isAvailable(c.provider) &&
+          CENTRAL_PROVIDERS[c.provider]?.supportsStreaming
+      );
+      if (healthy) {
+        const provider = hasExplicitProvider ? (requestedProvider as CentralAIProviderName) : healthy.provider;
+        let model = hasExplicitModel ? explicitModel : healthy.selectedModel;
+        if (!hasExplicitModel && provider === 'gemini') {
+          model = plan.complexity === 'complex' ? 'gemini-3.8-flash' : healthy.selectedModel;
+        }
+        return { provider, model };
+      }
+    } catch {
+      // Fall back to static plan
+    }
+
+    return {
+      provider: hasExplicitProvider ? (requestedProvider as CentralAIProviderName) : undefined,
+      model: hasExplicitModel ? explicitModel : plan.recommendedModel,
     };
   }
 }

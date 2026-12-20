@@ -22,7 +22,7 @@ test('AIOrchestratorService: routes general, math, debugging, repo, doc, and arc
   const simple = AIOrchestratorService.analyzePrompt({ prompt: 'What is photosynthesis?' });
   assert.equal(simple.intent, 'general_knowledge');
   assert.equal(simple.complexity, 'simple');
-  assert.equal(simple.recommendedModel, 'gemini-2.5-flash');
+  assert.equal(simple.recommendedModel, 'gemini-3-flash-preview');
   assert.equal(simple.maxTokens, 1536);
 
   const debugPlan = AIOrchestratorService.analyzePrompt({
@@ -39,8 +39,9 @@ test('AIOrchestratorService: routes general, math, debugging, repo, doc, and arc
   assert.equal(repoPlan.intent, 'repository_analysis');
   assert.equal(repoPlan.complexity, 'complex');
   assert.equal(repoPlan.needsGitHub, true);
-  assert.equal(repoPlan.recommendedModel, 'gemini-2.5-pro');
+  assert.equal(repoPlan.recommendedModel, 'gemini-3.8-flash');
   assert.equal(repoPlan.maxTokens, 6144);
+  assert.equal(repoPlan.secondaryIntents.includes('architecture'), true);
 
   const docPlan = AIOrchestratorService.analyzePrompt({
     prompt: 'Summarize the uploaded PDF report and extract key metrics',

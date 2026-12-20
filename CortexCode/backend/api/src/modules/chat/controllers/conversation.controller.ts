@@ -289,7 +289,7 @@ export class ConversationController {
         detail: orchestration.stageLabel,
       });
 
-      const [systemPromptBase, unifiedContext] = await Promise.all([
+      const [systemPromptBase, unifiedContext, routed] = await Promise.all([
         Promise.resolve(AIService.buildSystemInstructions(activeMode, content)),
         orchestration.needsRag
           ? HybridRagService.buildUnifiedContext({
@@ -298,6 +298,11 @@ export class ConversationController {
               query: content,
             }).catch(() => '')
           : Promise.resolve(''),
+        AIOrchestratorService.resolveDynamicRouting(
+          orchestration,
+          provider,
+          model || ctx.conversation.model
+        ),
       ]);
       const systemPrompt = `${systemPromptBase}${unifiedContext}`;
       const gatewayMessages: GatewayMessage[] = [
@@ -317,8 +322,8 @@ export class ConversationController {
 
       const gen = AIGateway.stream({
         messages: gatewayMessages,
-        model: orchestration.recommendedModel || model || ctx.conversation.model,
-        provider,
+        model: routed.model || orchestration.recommendedModel || model || ctx.conversation.model,
+        provider: routed.provider || provider,
         maxTokens: orchestration.maxTokens,
         temperature: orchestration.temperature,
         userId,
