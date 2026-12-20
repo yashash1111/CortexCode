@@ -730,6 +730,23 @@ test('EmailDispatcher: never defaults to onboarding@resend.dev and does not trea
   }
 });
 
+test('Secondary Admin: durable outbox OTP/invite/create, no plaintext password in email, and responsive controls', () => {
+  const adminOtpSrc = readRepo('backend/api/src/modules/admin/services/adminOtp.service.ts');
+  const adminMgmtSrc = readRepo('backend/api/src/modules/admin/services/adminManagement.service.ts');
+  const adminCtrlUi = readRepo('frontend/src/features/admin/AdminControlCenter.tsx');
+  const adminSectionUi = readRepo('frontend/src/features/admin/AdminsAuditSettingsSection.tsx');
+
+  assert.equal(adminOtpSrc.includes('EmailOutboxService.enqueue'), true);
+  assert.equal(adminMgmtSrc.includes('EmailOutboxService.enqueue'), true);
+  assert.equal(adminMgmtSrc.includes('admin_invite_${invitation.id}'), true);
+  // Ensure plaintext generatedPassword is never embedded in email HTML/text
+  assert.equal(adminMgmtSrc.includes('Temporary Password: ${generatedPassword}'), false);
+  assert.equal(adminMgmtSrc.includes('setupPasswordUrl'), true);
+  assert.equal(adminCtrlUi.includes('if (inviting) return;'), true);
+  assert.equal(adminCtrlUi.includes('onRefreshAdmins'), true);
+  assert.equal(adminSectionUi.includes('onRefreshAdmins?.()'), true);
+});
+
 test.after(async () => {
   try {
     const { closeRedisConnection } = require(path.resolve(__dirname, '../dist/config/redis.js'));

@@ -762,10 +762,13 @@ function AdminControlCenterInner({ initialTab = 'overview' }: { initialTab?: Adm
 
   const handleCreateAdminDirect = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (inviting) return;
     setInviting(true);
     setStatusMsg(null);
     setCreatedActivationUrl(null);
     setGeneratedPassword(null);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
     try {
       const res = await apiClient.post(
         '/api/admin/control/admins/create',
@@ -777,7 +780,7 @@ function AdminControlCenterInner({ initialTab = 'overview' }: { initialTab?: Adm
           currentPassword: superPassword,
           otpCode: otpCode.trim(),
         },
-        { timeout: 25000 }
+        { timeout: 15000, signal: controller.signal }
       );
       setGeneratedPassword(res.data?.data?.generatedPassword || null);
       const emailInfo = res.data?.data?.admin?.emailNotification;
@@ -785,10 +788,14 @@ function AdminControlCenterInner({ initialTab = 'overview' }: { initialTab?: Adm
       setInviteName('');
       setSuperPassword('');
       setOtpCode('');
-      if (emailInfo?.sent) {
-        const msg = 'Secondary admin created and credential email with temporary password sent.';
+      if (emailInfo?.sent || emailInfo?.status === 'provider_accepted') {
+        const msg = 'Secondary admin created and secure setup email accepted by provider.';
         setStatusMsg({ type: 'success', text: msg });
         toast.showSuccess('Admin Created & Notified', msg);
+      } else if (emailInfo?.status === 'queued') {
+        const msg = 'Secondary admin created. Setup email is queued for background delivery.';
+        setStatusMsg({ type: 'success', text: msg });
+        toast.showInfo('Admin Created · Email Queued', msg);
       } else {
         const msg = emailInfo?.error
           ? `Secondary admin created. Email delivery warning: ${emailInfo.error}`
@@ -800,16 +807,20 @@ function AdminControlCenterInner({ initialTab = 'overview' }: { initialTab?: Adm
     } catch (err: unknown) {
       setStatusMsg({ type: 'error', text: getAdminErrMsg(err, 'Admin creation failed.') });
     } finally {
+      clearTimeout(timer);
       setInviting(false);
     }
   };
 
   const handleInviteAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (inviting) return;
     setInviting(true);
     setStatusMsg(null);
     setCreatedActivationUrl(null);
     setGeneratedPassword(null);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
     try {
       const res = await apiClient.post(
         '/api/admin/control/admins/invite',
@@ -821,18 +832,31 @@ function AdminControlCenterInner({ initialTab = 'overview' }: { initialTab?: Adm
           currentPassword: superPassword,
           otpCode: otpCode.trim(),
         },
-        { timeout: 25000 }
+        { timeout: 15000, signal: controller.signal }
       );
       setCreatedActivationUrl(res.data?.data?.activationUrl || null);
+      const emailInfo = res.data?.data?.emailNotification;
       setInviteEmail('');
       setInviteName('');
       setSuperPassword('');
       setOtpCode('');
-      setStatusMsg({ type: 'success', text: 'Secondary admin invitation created with single-use activation link.' });
+      if (emailInfo?.sent || emailInfo?.status === 'provider_accepted') {
+        setStatusMsg({ type: 'success', text: 'Secondary admin invitation created and email accepted by provider.' });
+      } else if (emailInfo?.status === 'queued') {
+        setStatusMsg({ type: 'success', text: 'Secondary admin invitation created; email queued for delivery.' });
+      } else {
+        setStatusMsg({
+          type: 'success',
+          text: emailInfo?.error
+            ? `Invitation created, but email delivery failed: ${emailInfo.error}`
+            : 'Secondary admin invitation created with single-use activation link.',
+        });
+      }
       void loadTabData();
     } catch (err: unknown) {
       setStatusMsg({ type: 'error', text: getAdminErrMsg(err, 'Invitation failed.') });
     } finally {
+      clearTimeout(timer);
       setInviting(false);
     }
   };
@@ -1158,24 +1182,47 @@ function AdminControlCenterInner({ initialTab = 'overview' }: { initialTab?: Adm
           onSubmitInvite={(e) => void handleInviteAdmin(e)}
           onCreateDirect={(e) => void handleCreateAdminDirect(e)}
           onUpdatePermissions={async (userId, permissions) => {
-            await apiClient.put(`/api/admin/control/admins/${userId}/permissions`, { permissions });
-            setStatusMsg({ type: 'success', text: 'Administrator permissions updated.' });
-            void loadTabData();
+            try {
+              await apiClient.put(`/api/admin/control/admins/${userId}/permissions`, { permissions });
+              setStatusMsg({ type: 'success', text: 'Administrator permissions updated.' });
+              void loadTabData();
+            } catch (err: unknown) {
+              setStatusMsg({ type: 'error', text: getAdminErrMsg(err, 'Failed to update permissions.') });
+              throw err;
+            }
           }}
           onSetAdminStatus={async (userId, status) => {
-            await apiClient.patch(`/api/admin/control/admins/${userId}/status`, { status });
-            setStatusMsg({ type: 'success', text: `Administrator status set to ${status}.` });
-            void loadTabData();
+            try {
+              await apiClient.patch(`/api/admin/control/admins/${userId}/status`, { status });
+              setStatusMsg({ type: 'success', text: `Administrator status set to ${status}.` });
+              void loadTabData();
+            } catch (err: unknown) {
+              setStatusMsg({ type: 'error', text: getAdminErrMsg(err, 'Failed to update administrator status.') });
+              throw err;
+            }
           }}
           onDeleteAdmin={async (userId) => {
-            await apiClient.delete(`/api/admin/control/admins/${userId}`);
-            setStatusMsg({ type: 'success', text: 'Secondary administrator permanently removed.' });
-            void loadTabData();
+            try {
+              await apiClient.delete(`/api/admin/control/admins/${userId}`);
+              setStatusMsg({ type: 'success', text: 'Secondary administrator permanently removed.' });
+              void loadTabData();
+            } catch (err: unknown) {
+              setStatusMsg({ type: 'error', text: getAdminErrMsg(err, 'Failed to remove secondary administrator.') });
+              throw err;
+            }
           }}
           onRevokeAllSecondary={async () => {
-            await apiClient.post('/api/admin/control/admins/revoke-all-sessions');
-            setStatusMsg({ type: 'success', text: 'All secondary admin sessions revoked immediately.' });
+            try {
+              await apiClient.post('/api/admin/control/admins/revoke-all-sessions');
+              setStatusMsg({ type: 'success', text: 'All secondary admin sessions revoked immediately.' });
+              void loadTabData();
+            } catch (err: unknown) {
+              setStatusMsg({ type: 'error', text: getAdminErrMsg(err, 'Failed to revoke secondary sessions.') });
+              throw err;
+            }
           }}
+          onRefreshAdmins={() => void loadTabData()}
+          onNotify={(type, text) => setStatusMsg({ type, text })}
         />
       )}
 

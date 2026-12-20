@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import prisma from '../../../config/prisma';
-import { EmailDispatcherService } from '../../notifications/services/emailDispatcher.service';
+import { EmailOutboxService } from '../../notifications/services/emailOutbox.service';
 import { renderBrandedEmail } from '../../notifications/services/emailTemplates';
 import { hmacSha256Hex } from '../../auth/services/authChallenge.service';
 
@@ -17,16 +17,32 @@ async function sendAdminEmail(to: string, subject: string, text: string, userId:
     title: 'Super Admin Verification OTP',
     paragraphs: text.split('\n\n'),
   });
-  const result = await EmailDispatcherService.sendEmail({
+  const { job } = await EmailOutboxService.enqueue({
     eventId: `admin_otp_${crypto.randomUUID()}`,
     userId,
     to,
     subject: rendered.subject,
     html: rendered.html,
     text: rendered.text,
-    interactiveFast: true,
+    tags: [{ name: 'category', value: 'admin_otp' }],
+    maxAttempts: 3,
   });
-  return result.success;
+
+  const emailPromise = EmailOutboxService.processJobNow(job.id, { interactiveFast: true });
+  void emailPromise.catch(() => {});
+
+  const race = await Promise.race([
+    emailPromise.then((res) => ({ settled: true as const, res })),
+    new Promise<{ settled: false }>((resolve) => setTimeout(() => resolve({ settled: false }), 2500)),
+  ]);
+
+  if (race.settled && race.res?.success) {
+    return { delivered: true, status: 'provider_accepted' as const, jobId: job.id };
+  }
+  if (race.settled && race.res && !race.res.success) {
+    return { delivered: false, status: 'failed' as const, jobId: job.id };
+  }
+  return { delivered: false, status: 'queued' as const, jobId: job.id };
 }
 
 export class AdminOtpService {
@@ -62,7 +78,7 @@ export class AdminOtpService {
       }),
     ]);
 
-    const delivered = await sendAdminEmail(
+    const emailOutcome = await sendAdminEmail(
       params.email,
       'CortexCode Super Admin Verification OTP',
       `Your 6-digit CortexCode verification code for "${params.purpose}" is: ${code}\n\nThis code expires in ${OTP_EXPIRY_MINUTES} minutes and replaces any previous code.`,
@@ -73,7 +89,9 @@ export class AdminOtpService {
       expiresAt: expiresAt.toISOString(),
       cooldownSeconds: OTP_COOLDOWN_SECONDS,
       expiryMinutes: OTP_EXPIRY_MINUTES,
-      deliveredByEmail: delivered,
+      deliveredByEmail: emailOutcome.delivered,
+      emailDelivery: emailOutcome.status,
+      jobId: emailOutcome.jobId,
     };
   }
 

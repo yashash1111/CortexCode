@@ -4,7 +4,8 @@ import prisma from '../../../config/prisma';
 import { hashPassword, verifyPassword } from '../../../shared/utils/password';
 import { revokeUserSessions } from '../../users/services/securityService';
 import { AdminOtpService } from './adminOtp.service';
-import { EmailDispatcherService } from '../../notifications/services/emailDispatcher.service';
+import { EmailOutboxService } from '../../notifications/services/emailOutbox.service';
+import { AuthChallengeService } from '../../auth/services/authChallenge.service';
 import { NotificationService } from '../../notifications/services/notification.service';
 import { emitRealtimeEvent, disconnectUserSockets } from '../../realtime/socket.service';
 import { AdminDashboardService } from './adminDashboard.service';
@@ -181,6 +182,44 @@ export class AdminManagementService {
     });
 
     const clientUrl = (process.env.FRONTEND_URL || process.env.CLIENT_URL || 'https://cortexcode-frontend.vercel.app').replace(/\/+$/, '');
+    const activationUrl = `${clientUrl}/admin/activate?token=${rawToken}`;
+    const safeName = payload.name.trim().replace(/[<>]/g, '');
+    const permsSummary = validPermissions.length > 0 ? validPermissions.join(', ') : 'Standard Admin Access';
+
+    const { job } = await EmailOutboxService.enqueue({
+      eventId: `admin_invite_${invitation.id}`,
+      to: targetEmail,
+      subject: 'Your CortexCode Secondary Admin Invitation',
+      html: `
+        <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#09090b;color:#fafafa;padding:32px;border-radius:16px;max-width:560px;margin:0 auto;border:1px solid #27272a;">
+          <h2 style="margin:0 0 12px;color:#fff;font-size:20px;">CortexCode Admin Invitation</h2>
+          <p style="color:#d4d4d8;font-size:14px;line-height:1.6;">
+            Hi ${safeName}, you have been invited as a <strong>${invitation.title}</strong> on CortexCode by <strong>${actor.email}</strong>.
+          </p>
+          <p style="color:#a1a1aa;font-size:12px;margin:12px 0 20px;">
+            Assigned permissions: ${permsSummary}
+          </p>
+          <a href="${activationUrl}" style="display:inline-block;padding:12px 24px;background:#2563eb;color:#fff;text-decoration:none;border-radius:10px;font-weight:600;font-size:13px;">Accept Invitation &amp; Set Password</a>
+          <p style="margin-top:16px;font-size:11px;color:#71717a;word-break:break-all;">Single-use link (expires in 24 hours): ${activationUrl}</p>
+        </div>
+      `,
+      text: `Hi ${safeName},\n\nYou have been invited as ${invitation.title} on CortexCode by ${actor.email}.\nAssigned permissions: ${permsSummary}\n\nActivate your account and set your password (expires in 24 hours): ${activationUrl}`,
+      tags: [{ name: 'category', value: 'admin_invitation' }],
+    });
+
+    const emailPromise = EmailOutboxService.processJobNow(job.id, { interactiveFast: true });
+    void emailPromise.catch(() => {});
+    const emailRace = await Promise.race([
+      emailPromise.then((res) => ({ settled: true as const, res })),
+      new Promise<{ settled: false }>((resolve) => setTimeout(() => resolve({ settled: false }), 2500)),
+    ]);
+    const emailSent = Boolean(emailRace.settled && emailRace.res?.success);
+    const emailStatus = emailSent
+      ? 'provider_accepted'
+      : emailRace.settled && emailRace.res && !emailRace.res.success
+        ? 'failed'
+        : 'queued';
+
     return {
       invitation: {
         id: invitation.id,
@@ -191,7 +230,14 @@ export class AdminManagementService {
         expiresAt: invitation.expiresAt,
       },
       activationPath: `/admin/activate?token=${rawToken}`,
-      activationUrl: `${clientUrl}/admin/activate?token=${rawToken}`,
+      activationUrl,
+      emailNotification: {
+        sent: emailSent,
+        status: emailStatus,
+        jobId: job.id,
+        provider: emailRace.settled ? emailRace.res?.provider : 'queued',
+        error: emailRace.settled && emailRace.res && !emailRace.res.success ? emailRace.res.error : undefined,
+      },
     };
   }
 
@@ -582,11 +628,13 @@ export class AdminManagementService {
 
     await prisma.$transaction([
       prisma.adminPermission.deleteMany({ where: { adminRoleId: role.id } }),
-      ...validPermissions.map((permission) =>
-        prisma.adminPermission.create({
-          data: { adminRoleId: role.id, permission },
-        })
-      ),
+      ...(validPermissions.length > 0
+        ? [
+            prisma.adminPermission.createMany({
+              data: validPermissions.map((permission) => ({ adminRoleId: role.id, permission })),
+            }),
+          ]
+        : []),
     ]);
 
     await recordAdminAuditLog({
@@ -600,18 +648,26 @@ export class AdminManagementService {
       metadata: { targetEmail, title: role.title, permissions: validPermissions },
     });
 
-    const clientUrl = (process.env.CLIENT_URL || 'https://cortexcode-frontend.vercel.app').replace(/\/$/, '');
+    const resetChallenge = await AuthChallengeService.issueChallenge({
+      userId: user.id,
+      email: user.email,
+      purpose: 'PASSWORD_RESET',
+      ipAddress: payload.ipAddress,
+      includeResetToken: true,
+    });
+
+    const clientUrl = (process.env.FRONTEND_URL || process.env.CLIENT_URL || 'https://cortexcode-frontend.vercel.app').replace(/\/$/, '');
     const adminUrl = `${clientUrl}/admin`;
-    const settingsUrl = `${clientUrl}/settings`;
+    const setupPasswordUrl = `${clientUrl}/reset-password?token=${encodeURIComponent(resetChallenge.resetToken || '')}`;
     const safeName = (user.name || 'Admin').replace(/[<>]/g, '');
     const permsSummary = validPermissions.length > 0 ? validPermissions.join(', ') : 'Standard Admin Access';
-    const eventId = `admin_created_${user.id}_${Date.now()}`;
+    const eventId = `admin_created_${user.id}`;
 
-    const emailResult = await EmailDispatcherService.sendEmail({
+    const { job } = await EmailOutboxService.enqueue({
       eventId,
       userId: user.id,
       to: user.email,
-      subject: 'Your CortexCode Admin Access & Temporary Password',
+      subject: 'Your CortexCode Admin Access & Secure Password Setup',
       html: `
         <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#09090b;color:#fafafa;padding:32px;border-radius:16px;max-width:560px;margin:0 auto;border:1px solid #27272a;">
           <h2 style="margin:0 0 12px;color:#fff;font-size:20px;">CortexCode Admin Access Granted</h2>
@@ -620,29 +676,36 @@ export class AdminManagementService {
           </p>
           <div style="margin:20px 0;padding:18px;background:#18181b;border:1px solid #27272a;border-radius:12px;">
             <p style="margin:0 0 8px;font-size:12px;color:#a1a1aa;">Login Email</p>
-            <p style="margin:0 0 14px;font-size:14px;font-weight:600;color:#fff;">${user.email}</p>
-            <p style="margin:0 0 8px;font-size:12px;color:#a1a1aa;">Temporary Password</p>
-            <p style="margin:0;font-family:monospace;font-size:16px;font-weight:700;color:#38bdf8;letter-spacing:1px;">${generatedPassword}</p>
+            <p style="margin:0;font-size:14px;font-weight:600;color:#fff;">${user.email}</p>
           </div>
           <p style="color:#fbbf24;font-size:13px;line-height:1.5;margin:0 0 16px;">
-            <strong>Security Action Required:</strong> Please sign in and change this temporary password immediately from your Account Settings.
+            <strong>Security Action Required:</strong> Use the single-use link below to set your own password before signing in (expires in 15 minutes).
           </p>
           <p style="color:#a1a1aa;font-size:12px;margin:0 0 20px;">
             Assigned permissions: ${permsSummary}
           </p>
           <div style="display:flex;gap:12px;flex-wrap:wrap;">
-            <a href="${adminUrl}" style="display:inline-block;padding:11px 22px;background:#2563eb;color:#fff;text-decoration:none;border-radius:10px;font-weight:600;font-size:13px;">Open Admin Dashboard</a>
-            <a href="${settingsUrl}" style="display:inline-block;padding:11px 22px;background:#27272a;color:#fafafa;text-decoration:none;border-radius:10px;font-weight:600;font-size:13px;">Change Password</a>
+            <a href="${setupPasswordUrl}" style="display:inline-block;padding:11px 22px;background:#2563eb;color:#fff;text-decoration:none;border-radius:10px;font-weight:600;font-size:13px;">Set Your Admin Password</a>
+            <a href="${adminUrl}" style="display:inline-block;padding:11px 22px;background:#27272a;color:#fafafa;text-decoration:none;border-radius:10px;font-weight:600;font-size:13px;">Open Admin Dashboard</a>
           </div>
         </div>
       `,
-      text: `Hi ${safeName},\n\nYou have been granted CortexCode Admin Access (${role.title}) by ${actor.email}.\n\nLogin Email: ${user.email}\nTemporary Password: ${generatedPassword}\nAssigned Permissions: ${permsSummary}\n\nIMPORTANT: Please sign in at ${adminUrl} and change your temporary password immediately at ${settingsUrl}.`,
+      text: `Hi ${safeName},\n\nYou have been granted CortexCode Admin Access (${role.title}) by ${actor.email}.\n\nLogin Email: ${user.email}\nAssigned Permissions: ${permsSummary}\n\nSet your password (single-use link, valid 15 minutes): ${setupPasswordUrl}\nAdmin Dashboard: ${adminUrl}`,
       tags: [{ name: 'category', value: 'admin_access' }],
-    }).catch((err: any) => ({
-      success: false,
-      provider: 'resend_api' as const,
-      error: err?.message || 'Email dispatch failed',
-    }));
+    });
+
+    const emailPromise = EmailOutboxService.processJobNow(job.id, { interactiveFast: true });
+    void emailPromise.catch(() => {});
+    const emailRace = await Promise.race([
+      emailPromise.then((res) => ({ settled: true as const, res })),
+      new Promise<{ settled: false }>((resolve) => setTimeout(() => resolve({ settled: false }), 2500)),
+    ]);
+    const emailSent = Boolean(emailRace.settled && emailRace.res?.success);
+    const emailStatus = emailSent
+      ? 'provider_accepted'
+      : emailRace.settled && emailRace.res && !emailRace.res.success
+        ? 'failed'
+        : 'queued';
 
     void NotificationService.notify({
       userId: user.id,
@@ -662,7 +725,7 @@ export class AdminManagementService {
       userId: user.id,
       title: 'Secondary Admin Created',
       summary: `${user.email} was granted ${role.title} access`,
-      data: { targetEmail: user.email, title: role.title, emailSent: emailResult.success },
+      data: { targetEmail: user.email, title: role.title, emailSent, emailStatus },
     });
 
     return {
@@ -673,9 +736,11 @@ export class AdminManagementService {
         name: user.name,
         title: role.title,
         emailNotification: {
-          sent: emailResult.success,
-          provider: emailResult.provider,
-          error: emailResult.error,
+          sent: emailSent,
+          status: emailStatus,
+          jobId: job.id,
+          provider: emailRace.settled ? emailRace.res?.provider : 'queued',
+          error: emailRace.settled && emailRace.res && !emailRace.res.success ? emailRace.res.error : undefined,
         },
         level: role.level,
         status: role.status,
@@ -869,14 +934,16 @@ export class AdminManagementService {
       metadata: { targetEmail: existing.user.email },
     });
 
-    await EmailDispatcherService.sendEmail({
+    const { job } = await EmailOutboxService.enqueue({
       eventId: `admin_pw_reset_${targetUserId}_${Date.now()}`,
       userId: targetUserId,
       to: existing.user.email,
       subject: 'CortexCode Secondary Admin Password Reset',
       html: `<p>Hello ${existing.user.name},</p><p>The Main Admin has reset your Secondary Admin password. Please sign in with your new temporary password and update it immediately.</p>`,
       text: `Hello ${existing.user.name},\n\nThe Main Admin has reset your Secondary Admin password. Please sign in with your new temporary password and update it immediately.`,
-    }).catch(console.error);
+      tags: [{ name: 'category', value: 'admin_password_reset' }],
+    });
+    void EmailOutboxService.processJobNow(job.id, { interactiveFast: true }).catch(() => {});
 
     return { generatedPassword };
   }

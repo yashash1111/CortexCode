@@ -116,6 +116,8 @@ export function AdminsSection({
   onSetAdminStatus,
   onDeleteAdmin,
   onRevokeAllSecondary,
+  onRefreshAdmins,
+  onNotify,
 }: {
   adminsList: { admins: AdminDirectoryEntry[]; pendingInvitations: AdminInvitationEntry[] };
   inviteEmail: string;
@@ -141,6 +143,8 @@ export function AdminsSection({
   onSetAdminStatus: (userId: string, status: 'active' | 'suspended' | 'revoked') => Promise<void>;
   onDeleteAdmin: (userId: string) => Promise<void>;
   onRevokeAllSecondary: () => Promise<void> | void;
+  onRefreshAdmins?: () => void;
+  onNotify?: (type: 'success' | 'error', text: string) => void;
 }) {
   const [createMode, setCreateMode] = useState<'direct' | 'invite'>('direct');
   const [showPassword, setShowPassword] = useState(false);
@@ -166,6 +170,7 @@ export function AdminsSection({
   const [actionBusyUserId, setActionBusyUserId] = useState<string | null>(null);
 
   const handleResetSecondaryPassword = async (adminUserId: string, email: string) => {
+    if (actionBusyUserId) return;
     setActionBusyUserId(adminUserId);
     try {
       const res = await apiClient.post(`/api/admin/control/admins/${encodeURIComponent(adminUserId)}/reset-password`);
@@ -173,21 +178,28 @@ export function AdminsSection({
       if (pw) {
         setResetPwResult({ email, password: pw });
       }
-    } catch {
-      /* handled by global interceptor / toast */
+      onNotify?.('success', `Generated new temporary password for ${email}.`);
+      onRefreshAdmins?.();
+    } catch (err: unknown) {
+      const apiErr = err as { response?: { data?: { error?: { message?: string } } } };
+      onNotify?.('error', apiErr?.response?.data?.error?.message || `Failed to reset password for ${email}.`);
     } finally {
       setActionBusyUserId(null);
     }
   };
 
   const handleToggleSecondaryLock = async (adminUserId: string, currentlyLocked: boolean) => {
+    if (actionBusyUserId) return;
     setActionBusyUserId(adminUserId);
     try {
       await apiClient.post(
         `/api/admin/control/admins/${encodeURIComponent(adminUserId)}/${currentlyLocked ? 'unlock' : 'lock'}`
       );
-    } catch {
-      /* ignore */
+      onNotify?.('success', `Secondary admin session ${currentlyLocked ? 'unlocked' : 'locked'}.`);
+      onRefreshAdmins?.();
+    } catch (err: unknown) {
+      const apiErr = err as { response?: { data?: { error?: { message?: string } } } };
+      onNotify?.('error', apiErr?.response?.data?.error?.message || 'Failed to update admin lock state.');
     } finally {
       setActionBusyUserId(null);
     }
@@ -735,6 +747,8 @@ export function AdminsSection({
                   try {
                     await onUpdatePermissions(editingPermsAdmin.userId, editingPerms);
                     setEditingPermsAdmin(null);
+                  } catch {
+                    /* error surfaced via onNotify/statusMsg; keep modal open */
                   } finally {
                     setActionBusy(false);
                   }
@@ -792,6 +806,8 @@ export function AdminsSection({
                       await onSetAdminStatus(confirmAdminAction.admin.userId, 'active');
                     }
                     setConfirmAdminAction(null);
+                  } catch {
+                    /* error surfaced via onNotify/statusMsg; keep modal open */
                   } finally {
                     setActionBusy(false);
                   }
@@ -872,37 +888,6 @@ export function AuditLogsSection({
 }) {
   const totalPages = Math.max(1, Math.ceil(total / limit));
 
-  const [resetPwResult, setResetPwResult] = useState<{ email: string; password: string } | null>(null);
-  const [actionBusyUserId, setActionBusyUserId] = useState<string | null>(null);
-
-  const handleResetSecondaryPassword = async (adminUserId: string, email: string) => {
-    setActionBusyUserId(adminUserId);
-    try {
-      const res = await apiClient.post(`/api/admin/control/admins/${encodeURIComponent(adminUserId)}/reset-password`);
-      const pw = res.data?.data?.generatedPassword as string | undefined;
-      if (pw) {
-        setResetPwResult({ email, password: pw });
-      }
-    } catch {
-      /* handled by global interceptor / toast */
-    } finally {
-      setActionBusyUserId(null);
-    }
-  };
-
-  const handleToggleSecondaryLock = async (adminUserId: string, currentlyLocked: boolean) => {
-    setActionBusyUserId(adminUserId);
-    try {
-      await apiClient.post(
-        `/api/admin/control/admins/${encodeURIComponent(adminUserId)}/${currentlyLocked ? 'unlock' : 'lock'}`
-      );
-    } catch {
-      /* ignore */
-    } finally {
-      setActionBusyUserId(null);
-    }
-  };
-
   return (
     <div className="space-y-4">
       <div className="p-4 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] flex items-center justify-between gap-3 flex-wrap">
@@ -968,37 +953,6 @@ export function AuditLogsSection({
 }
 
 export function SettingsSection() {
-  const [resetPwResult, setResetPwResult] = useState<{ email: string; password: string } | null>(null);
-  const [actionBusyUserId, setActionBusyUserId] = useState<string | null>(null);
-
-  const handleResetSecondaryPassword = async (adminUserId: string, email: string) => {
-    setActionBusyUserId(adminUserId);
-    try {
-      const res = await apiClient.post(`/api/admin/control/admins/${encodeURIComponent(adminUserId)}/reset-password`);
-      const pw = res.data?.data?.generatedPassword as string | undefined;
-      if (pw) {
-        setResetPwResult({ email, password: pw });
-      }
-    } catch {
-      /* handled by global interceptor / toast */
-    } finally {
-      setActionBusyUserId(null);
-    }
-  };
-
-  const handleToggleSecondaryLock = async (adminUserId: string, currentlyLocked: boolean) => {
-    setActionBusyUserId(adminUserId);
-    try {
-      await apiClient.post(
-        `/api/admin/control/admins/${encodeURIComponent(adminUserId)}/${currentlyLocked ? 'unlock' : 'lock'}`
-      );
-    } catch {
-      /* ignore */
-    } finally {
-      setActionBusyUserId(null);
-    }
-  };
-
   return (
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
       <div className="p-5 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] space-y-3">
