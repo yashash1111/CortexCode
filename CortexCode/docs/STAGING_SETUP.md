@@ -44,8 +44,9 @@ This guide describes how to provision a **completely isolated staging environmen
    - `JWT_SECRET`, `JWT_REFRESH_SECRET`, `OTP_HMAC_SECRET`, `SUPPORT_ATTACHMENT_SECRET` (32+ random bytes each)
    - `AI_SERVICE_TOKEN` (shared 24+ random bytes between API and AI service)
    - `AI_SERVICE_URL` (`https://<your-staging-ai-service>`)
-   - `CLIENT_URL` / `FRONTEND_URL` (`https://<your-staging-vercel-url>`)
+   - `CLIENT_URL` / `FRONTEND_URL` (`https://<your-staging-vercel-url>`) and optionally `ALLOWED_ORIGINS` (comma-separated for additional preview origins)
    - `RAZORPAY_KEY_ID=rzp_test_...`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`
+   - Note: `env.ts` validates `AI_SERVICE_URL` as a full URL (`http://...` or `https://...`); if deploying via Render `hostport` (which omits scheme), set `AI_SERVICE_URL` explicitly with `https://` or `http://`.
 3. Verify health endpoints:
    ```bash
    curl -fsS "https://<your-staging-api>/health/live"
@@ -55,8 +56,10 @@ This guide describes how to provision a **completely isolated staging environmen
 ## 6. Vercel Staging Frontend
 1. Connect a staging/preview project in Vercel pointing to `CortexCode/frontend`.
 2. Set environment variables:
-   - `NEXT_PUBLIC_API_URL=https://<your-staging-api>`
+   - `NEXT_PUBLIC_API_URL=https://<your-staging-api>` (required so Vercel preview/staging never falls back to production `cortexcode-api-8t3c.onrender.com`)
    - `INTERNAL_API_URL=https://<your-staging-api>`
+   - `NEXT_PUBLIC_REALTIME_URL=https://<your-staging-api>`
+   - `RAZORPAY_KEY_ID=rzp_test_...`, `RAZORPAY_KEY_SECRET` (if Next.js server-side `/api/billing/*` routes are used)
    - `NEXT_PUBLIC_FIREBASE_API_KEY`, `NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN`, `NEXT_PUBLIC_FIREBASE_PROJECT_ID`, `NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET`, `NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID`, `NEXT_PUBLIC_FIREBASE_APP_ID`
 3. Verify `/login` loads cleanly (`HTTP 200`).
 
