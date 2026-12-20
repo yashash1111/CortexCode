@@ -137,8 +137,8 @@ export function AdminsSection({
   onSuperPasswordChange: (v: string) => void;
   onOtpCodeChange: (v: string) => void;
   onRequestOtp: () => Promise<{ ok: boolean; expiresAt?: string; cooldownSeconds?: number; error?: string }>;
-  onSubmitInvite: (e: React.FormEvent) => void;
-  onCreateDirect: (e: React.FormEvent) => void;
+  onSubmitInvite: (e?: React.FormEvent, otpOverride?: string) => Promise<{ ok: boolean; message?: string } | void> | void;
+  onCreateDirect: (e?: React.FormEvent, otpOverride?: string) => Promise<{ ok: boolean; message?: string } | void> | void;
   onUpdatePermissions: (userId: string, permissions: string[]) => Promise<void>;
   onSetAdminStatus: (userId: string, status: 'active' | 'suspended' | 'revoked') => Promise<void>;
   onDeleteAdmin: (userId: string) => Promise<void>;
@@ -423,7 +423,36 @@ export function AdminsSection({
                 </div>
               </div>
 
-              <SixDigitOtpInput value={otpCode} onChange={onOtpCodeChange} onRequestOtp={onRequestOtp} />
+              <SixDigitOtpInput
+                value={otpCode}
+                onChange={onOtpCodeChange}
+                onRequestOtp={onRequestOtp}
+                disabled={inviting}
+                label="6-Digit Email OTP (auto-verifies on 6th digit)"
+                onComplete={async (code) => {
+                  if (!inviteEmail.trim() || !inviteName.trim()) {
+                    const msg = 'Enter the new admin email and full name before verifying OTP.';
+                    onNotify?.('error', msg);
+                    return { ok: false, message: msg };
+                  }
+                  if (invitePerms.length === 0) {
+                    const msg = 'Select at least one permission before verifying OTP.';
+                    onNotify?.('error', msg);
+                    return { ok: false, message: msg };
+                  }
+                  if (!superPassword.trim()) {
+                    const msg = 'Enter your current Super Admin password before verifying OTP.';
+                    onNotify?.('error', msg);
+                    return { ok: false, message: msg };
+                  }
+                  const fn = createMode === 'direct' ? onCreateDirect : onSubmitInvite;
+                  const result = await fn(undefined, code);
+                  if (result && typeof result === 'object' && 'ok' in result) {
+                    return result;
+                  }
+                  return undefined;
+                }}
+              />
             </div>
 
             {generatedPassword && (

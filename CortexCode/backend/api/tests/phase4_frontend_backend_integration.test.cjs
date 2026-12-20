@@ -742,7 +742,7 @@ test('Secondary Admin: durable outbox OTP/invite/create, no plaintext password i
   // Ensure plaintext generatedPassword is never embedded in email HTML/text
   assert.equal(adminMgmtSrc.includes('Temporary Password: ${generatedPassword}'), false);
   assert.equal(adminMgmtSrc.includes('setupPasswordUrl'), true);
-  assert.equal(adminCtrlUi.includes('if (inviting) return;'), true);
+  assert.equal(adminCtrlUi.includes('if (inviting || adminActionRef.current)'), true);
   assert.equal(adminCtrlUi.includes('onRefreshAdmins'), true);
   assert.equal(adminSectionUi.includes('onRefreshAdmins?.()'), true);
 });

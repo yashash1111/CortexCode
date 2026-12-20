@@ -597,45 +597,44 @@ export class AdminManagementService {
     const generatedPassword = AdminManagementService.generateStrongPassword(18);
     const passwordHash = await hashPassword(generatedPassword);
 
-    const user = await prisma.user.create({
-      data: {
-        name: payload.name.trim(),
-        email: targetEmail,
-        passwordHash,
-        role: 'ADMIN',
-        accountStatus: 'active',
-        emailVerified: true,
-        mustChangePassword: true,
-      },
+    const user = await prisma.$transaction(async (tx) => {
+      const createdUser = await tx.user.create({
+        data: {
+          name: payload.name.trim(),
+          email: targetEmail,
+          passwordHash,
+          role: 'ADMIN',
+          accountStatus: 'active',
+          emailVerified: true,
+          mustChangePassword: true,
+        },
+      });
+
+      const createdRole = await tx.adminRole.create({
+        data: {
+          userId: createdUser.id,
+          level: 'SECONDARY_ADMIN',
+          title: payload.title?.trim() || 'Secondary Admin',
+          status: 'active',
+          createdById: actor.userId,
+        },
+      });
+
+      if (validPermissions.length > 0) {
+        await tx.adminPermission.createMany({
+          data: validPermissions.map((permission) => ({
+            adminRoleId: createdRole.id,
+            permission,
+            grantedById: actor.userId,
+          })),
+        });
+      }
+
+      return { user: createdUser, role: createdRole };
     });
 
-    const role = await prisma.adminRole.upsert({
-      where: { userId: user.id },
-      update: {
-        level: 'SECONDARY_ADMIN',
-        title: payload.title?.trim() || 'Secondary Admin',
-        status: 'active',
-        sessionLockedAt: null,
-      },
-      create: {
-        userId: user.id,
-        level: 'SECONDARY_ADMIN',
-        title: payload.title?.trim() || 'Secondary Admin',
-        status: 'active',
-        createdById: actor.userId,
-      },
-    });
-
-    await prisma.$transaction([
-      prisma.adminPermission.deleteMany({ where: { adminRoleId: role.id } }),
-      ...(validPermissions.length > 0
-        ? [
-            prisma.adminPermission.createMany({
-              data: validPermissions.map((permission) => ({ adminRoleId: role.id, permission })),
-            }),
-          ]
-        : []),
-    ]);
+    const createdUser = user.user;
+    const role = user.role;
 
     await recordAdminAuditLog({
       actorId: actor.userId,
@@ -643,14 +642,14 @@ export class AdminManagementService {
       actorLevel: actor.level,
       action: 'admin.created_direct',
       targetType: 'user',
-      targetId: user.id,
+      targetId: createdUser.id,
       ipAddress: payload.ipAddress,
       metadata: { targetEmail, title: role.title, permissions: validPermissions },
     });
 
     const resetChallenge = await AuthChallengeService.issueChallenge({
-      userId: user.id,
-      email: user.email,
+      userId: createdUser.id,
+      email: createdUser.email,
       purpose: 'PASSWORD_RESET',
       ipAddress: payload.ipAddress,
       includeResetToken: true,
@@ -659,14 +658,14 @@ export class AdminManagementService {
     const clientUrl = (process.env.FRONTEND_URL || process.env.CLIENT_URL || 'https://cortexcode-frontend.vercel.app').replace(/\/$/, '');
     const adminUrl = `${clientUrl}/admin`;
     const setupPasswordUrl = `${clientUrl}/reset-password?token=${encodeURIComponent(resetChallenge.resetToken || '')}`;
-    const safeName = (user.name || 'Admin').replace(/[<>]/g, '');
+    const safeName = (createdUser.name || 'Admin').replace(/[<>]/g, '');
     const permsSummary = validPermissions.length > 0 ? validPermissions.join(', ') : 'Standard Admin Access';
-    const eventId = `admin_created_${user.id}`;
+    const eventId = `admin_created_${createdUser.id}`;
 
     const { job } = await EmailOutboxService.enqueue({
       eventId,
-      userId: user.id,
-      to: user.email,
+      userId: createdUser.id,
+      to: createdUser.email,
       subject: 'Your CortexCode Admin Access & Secure Password Setup',
       html: `
         <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#09090b;color:#fafafa;padding:32px;border-radius:16px;max-width:560px;margin:0 auto;border:1px solid #27272a;">
@@ -676,7 +675,7 @@ export class AdminManagementService {
           </p>
           <div style="margin:20px 0;padding:18px;background:#18181b;border:1px solid #27272a;border-radius:12px;">
             <p style="margin:0 0 8px;font-size:12px;color:#a1a1aa;">Login Email</p>
-            <p style="margin:0;font-size:14px;font-weight:600;color:#fff;">${user.email}</p>
+            <p style="margin:0;font-size:14px;font-weight:600;color:#fff;">${createdUser.email}</p>
           </div>
           <p style="color:#fbbf24;font-size:13px;line-height:1.5;margin:0 0 16px;">
             <strong>Security Action Required:</strong> Use the single-use link below to set your own password before signing in (expires in 15 minutes).
@@ -690,7 +689,7 @@ export class AdminManagementService {
           </div>
         </div>
       `,
-      text: `Hi ${safeName},\n\nYou have been granted CortexCode Admin Access (${role.title}) by ${actor.email}.\n\nLogin Email: ${user.email}\nAssigned Permissions: ${permsSummary}\n\nSet your password (single-use link, valid 15 minutes): ${setupPasswordUrl}\nAdmin Dashboard: ${adminUrl}`,
+      text: `Hi ${safeName},\n\nYou have been granted CortexCode Admin Access (${role.title}) by ${actor.email}.\n\nLogin Email: ${createdUser.email}\nAssigned Permissions: ${permsSummary}\n\nSet your password (single-use link, valid 15 minutes): ${setupPasswordUrl}\nAdmin Dashboard: ${adminUrl}`,
       tags: [{ name: 'category', value: 'admin_access' }],
     });
 
@@ -698,7 +697,7 @@ export class AdminManagementService {
     void emailPromise.catch(() => {});
     const emailRace = await Promise.race([
       emailPromise.then((res) => ({ settled: true as const, res })),
-      new Promise<{ settled: false }>((resolve) => setTimeout(() => resolve({ settled: false }), 2500)),
+      new Promise<{ settled: false }>((resolve) => setTimeout(() => resolve({ settled: false }), 2000)),
     ]);
     const emailSent = Boolean(emailRace.settled && emailRace.res?.success);
     const emailStatus = emailSent
@@ -708,7 +707,7 @@ export class AdminManagementService {
         : 'queued';
 
     void NotificationService.notify({
-      userId: user.id,
+      userId: createdUser.id,
       eventId: `${eventId}_inapp`,
       type: 'security',
       category: 'admin',
@@ -722,18 +721,18 @@ export class AdminManagementService {
     emitRealtimeEvent({
       eventId: `${eventId}_rt`,
       type: 'admin_audit',
-      userId: user.id,
+      userId: createdUser.id,
       title: 'Secondary Admin Created',
-      summary: `${user.email} was granted ${role.title} access`,
-      data: { targetEmail: user.email, title: role.title, emailSent, emailStatus },
+      summary: `${createdUser.email} was granted ${role.title} access`,
+      data: { targetEmail: createdUser.email, title: role.title, emailSent, emailStatus },
     });
 
     return {
       admin: {
         id: role.id,
-        userId: user.id,
-        email: user.email,
-        name: user.name,
+        userId: createdUser.id,
+        email: createdUser.email,
+        name: createdUser.name,
         title: role.title,
         emailNotification: {
           sent: emailSent,

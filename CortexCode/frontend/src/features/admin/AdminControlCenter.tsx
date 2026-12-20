@@ -251,6 +251,7 @@ function AdminControlCenterInner({ initialTab = 'overview' }: { initialTab?: Adm
   const [superPassword, setSuperPassword] = useState('');
   const [otpCode, setOtpCode] = useState('');
   const [inviting, setInviting] = useState(false);
+  const adminActionRef = useRef(false);
   const [createdActivationUrl, setCreatedActivationUrl] = useState<string | null>(null);
   const [generatedPassword, setGeneratedPassword] = useState<string | null>(null);
 
@@ -764,15 +765,38 @@ function AdminControlCenterInner({ initialTab = 'overview' }: { initialTab?: Adm
     }
   };
 
-  const handleCreateAdminDirect = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (inviting) return;
+  const handleCreateAdminDirect = async (
+    e?: React.FormEvent,
+    otpOverride?: string
+  ): Promise<{ ok: boolean; message: string }> => {
+    e?.preventDefault();
+    if (inviting || adminActionRef.current) {
+      return { ok: false, message: 'Admin creation is already in progress.' };
+    }
+    const finalOtp = (otpOverride ?? otpCode).trim();
+    if (!inviteEmail.trim() || !inviteName.trim()) {
+      const msg = 'Enter the new admin email and full name.';
+      setStatusMsg({ type: 'error', text: msg });
+      return { ok: false, message: msg };
+    }
+    if (!superPassword.trim()) {
+      const msg = 'Enter your current Super Admin password.';
+      setStatusMsg({ type: 'error', text: msg });
+      return { ok: false, message: msg };
+    }
+    if (!/^\d{6}$/.test(finalOtp)) {
+      const msg = 'Enter the 6-digit email OTP.';
+      setStatusMsg({ type: 'error', text: msg });
+      return { ok: false, message: msg };
+    }
+
+    adminActionRef.current = true;
     setInviting(true);
     setStatusMsg(null);
     setCreatedActivationUrl(null);
     setGeneratedPassword(null);
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 15000);
+    const timer = setTimeout(() => controller.abort(), 35000);
     try {
       const res = await apiClient.post(
         '/api/admin/control/admins/create',
@@ -782,9 +806,9 @@ function AdminControlCenterInner({ initialTab = 'overview' }: { initialTab?: Adm
           title: inviteTitle.trim(),
           permissions: invitePerms,
           currentPassword: superPassword,
-          otpCode: otpCode.trim(),
+          otpCode: finalOtp,
         },
-        { timeout: 15000, signal: controller.signal }
+        { timeout: 35000, signal: controller.signal }
       );
       setGeneratedPassword(res.data?.data?.generatedPassword || null);
       const emailInfo = res.data?.data?.admin?.emailNotification;
@@ -792,39 +816,73 @@ function AdminControlCenterInner({ initialTab = 'overview' }: { initialTab?: Adm
       setInviteName('');
       setSuperPassword('');
       setOtpCode('');
+      let msg: string;
       if (emailInfo?.sent || emailInfo?.status === 'provider_accepted') {
-        const msg = 'Secondary admin created and secure setup email accepted by provider.';
+        msg = 'Secondary admin created and secure setup email accepted by provider.';
         setStatusMsg({ type: 'success', text: msg });
         toast.showSuccess('Admin Created & Notified', msg);
       } else if (emailInfo?.status === 'queued') {
-        const msg = 'Secondary admin created. Setup email is queued for background delivery.';
+        msg = 'Secondary admin created. Setup email is queued for background delivery.';
         setStatusMsg({ type: 'success', text: msg });
         toast.showInfo('Admin Created · Email Queued', msg);
       } else {
-        const msg = emailInfo?.error
+        msg = emailInfo?.error
           ? `Secondary admin created. Email delivery warning: ${emailInfo.error}`
           : 'Secondary admin created with auto-generated password.';
         setStatusMsg({ type: 'success', text: msg });
         toast.showWarning('Admin Created', msg);
       }
       void loadTabData();
+      return { ok: true, message: msg };
     } catch (err: unknown) {
-      setStatusMsg({ type: 'error', text: getAdminErrMsg(err, 'Admin creation failed.') });
+      const isTimeout = isRequestCanceled(err);
+      const msg = isTimeout
+        ? 'Request timed out while creating the secondary admin. Refreshing list to check status...'
+        : getAdminErrMsg(err, 'Admin creation failed.');
+      setStatusMsg({ type: 'error', text: msg });
+      if (isTimeout) {
+        void loadTabData();
+      }
+      return { ok: false, message: msg };
     } finally {
       clearTimeout(timer);
+      adminActionRef.current = false;
       setInviting(false);
     }
   };
 
-  const handleInviteAdmin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (inviting) return;
+  const handleInviteAdmin = async (
+    e?: React.FormEvent,
+    otpOverride?: string
+  ): Promise<{ ok: boolean; message: string }> => {
+    e?.preventDefault();
+    if (inviting || adminActionRef.current) {
+      return { ok: false, message: 'Invitation request is already in progress.' };
+    }
+    const finalOtp = (otpOverride ?? otpCode).trim();
+    if (!inviteEmail.trim() || !inviteName.trim()) {
+      const msg = 'Enter the new admin email and full name.';
+      setStatusMsg({ type: 'error', text: msg });
+      return { ok: false, message: msg };
+    }
+    if (!superPassword.trim()) {
+      const msg = 'Enter your current Super Admin password.';
+      setStatusMsg({ type: 'error', text: msg });
+      return { ok: false, message: msg };
+    }
+    if (!/^\d{6}$/.test(finalOtp)) {
+      const msg = 'Enter the 6-digit email OTP.';
+      setStatusMsg({ type: 'error', text: msg });
+      return { ok: false, message: msg };
+    }
+
+    adminActionRef.current = true;
     setInviting(true);
     setStatusMsg(null);
     setCreatedActivationUrl(null);
     setGeneratedPassword(null);
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 15000);
+    const timer = setTimeout(() => controller.abort(), 35000);
     try {
       const res = await apiClient.post(
         '/api/admin/control/admins/invite',
@@ -834,9 +892,9 @@ function AdminControlCenterInner({ initialTab = 'overview' }: { initialTab?: Adm
           title: inviteTitle.trim(),
           permissions: invitePerms,
           currentPassword: superPassword,
-          otpCode: otpCode.trim(),
+          otpCode: finalOtp,
         },
-        { timeout: 15000, signal: controller.signal }
+        { timeout: 35000, signal: controller.signal }
       );
       setCreatedActivationUrl(res.data?.data?.activationUrl || null);
       const emailInfo = res.data?.data?.emailNotification;
@@ -844,23 +902,34 @@ function AdminControlCenterInner({ initialTab = 'overview' }: { initialTab?: Adm
       setInviteName('');
       setSuperPassword('');
       setOtpCode('');
+      let msg: string;
       if (emailInfo?.sent || emailInfo?.status === 'provider_accepted') {
-        setStatusMsg({ type: 'success', text: 'Secondary admin invitation created and email accepted by provider.' });
+        msg = 'Secondary admin invitation created and email accepted by provider.';
+        setStatusMsg({ type: 'success', text: msg });
       } else if (emailInfo?.status === 'queued') {
-        setStatusMsg({ type: 'success', text: 'Secondary admin invitation created; email queued for delivery.' });
+        msg = 'Secondary admin invitation created; email queued for delivery.';
+        setStatusMsg({ type: 'success', text: msg });
       } else {
-        setStatusMsg({
-          type: 'success',
-          text: emailInfo?.error
-            ? `Invitation created, but email delivery failed: ${emailInfo.error}`
-            : 'Secondary admin invitation created with single-use activation link.',
-        });
+        msg = emailInfo?.error
+          ? `Invitation created, but email delivery failed: ${emailInfo.error}`
+          : 'Secondary admin invitation created with single-use activation link.';
+        setStatusMsg({ type: 'success', text: msg });
       }
       void loadTabData();
+      return { ok: true, message: msg };
     } catch (err: unknown) {
-      setStatusMsg({ type: 'error', text: getAdminErrMsg(err, 'Invitation failed.') });
+      const isTimeout = isRequestCanceled(err);
+      const msg = isTimeout
+        ? 'Request timed out while sending the invitation. Refreshing list to check status...'
+        : getAdminErrMsg(err, 'Invitation failed.');
+      setStatusMsg({ type: 'error', text: msg });
+      if (isTimeout) {
+        void loadTabData();
+      }
+      return { ok: false, message: msg };
     } finally {
       clearTimeout(timer);
+      adminActionRef.current = false;
       setInviting(false);
     }
   };
@@ -1186,8 +1255,8 @@ function AdminControlCenterInner({ initialTab = 'overview' }: { initialTab?: Adm
           onSuperPasswordChange={setSuperPassword}
           onOtpCodeChange={setOtpCode}
           onRequestOtp={handleRequestOtp}
-          onSubmitInvite={(e) => void handleInviteAdmin(e)}
-          onCreateDirect={(e) => void handleCreateAdminDirect(e)}
+          onSubmitInvite={(e, otpOverride) => handleInviteAdmin(e, otpOverride)}
+          onCreateDirect={(e, otpOverride) => handleCreateAdminDirect(e, otpOverride)}
           onUpdatePermissions={async (userId, permissions) => {
             try {
               await apiClient.put(`/api/admin/control/admins/${userId}/permissions`, { permissions });
