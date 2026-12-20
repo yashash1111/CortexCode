@@ -473,4 +473,25 @@ export class ConversationController {
       });
     }
   }
+
+  static async submitFeedback(req: Request, res: Response) {
+    try {
+      const userId = req.user!.userId;
+      const { id, messageId } = req.params;
+      const raw = req.body?.feedback;
+      if (raw !== 'like' && raw !== 'dislike' && raw !== null) {
+        return res.status(400).json({
+          success: false,
+          error: { message: 'feedback must be "like", "dislike", or null' },
+        });
+      }
+      const data = await ConversationService.submitMessageFeedback(userId, id, messageId, raw);
+      return res.json({ success: true, data });
+    } catch (err: any) {
+      return res.status(err?.status || 500).json({
+        success: false,
+        error: { message: redactSecrets(err?.message || 'Failed to record feedback') },
+      });
+    }
+  }
 }

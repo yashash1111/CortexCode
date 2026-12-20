@@ -56,6 +56,10 @@ const MonitoringAndAiSection = dynamic(
   () => import('@/features/admin/MonitoringAndAiSection').then((m) => m.MonitoringAndAiSection),
   { loading: () => <AdminSectionSkeleton /> }
 );
+const ChatFeedbackSection = dynamic(
+  () => import('@/features/admin/ChatFeedbackSection').then((m) => m.ChatFeedbackSection),
+  { loading: () => <AdminSectionSkeleton /> }
+);
 const SupportAdminSection = dynamic(
   () => import('@/features/admin/SupportAdminSection').then((m) => m.SupportAdminSection),
   { loading: () => <AdminSectionSkeleton /> }
@@ -76,6 +80,7 @@ import type {
   AdminMe,
   AdminTab,
   AdminUserRow,
+  ChatFeedbackPayload,
   DateRangeKey,
   MonitoringData,
   OverviewMetrics,
@@ -160,6 +165,12 @@ function AdminControlCenterInner() {
   const [billingPage, setBillingPage] = useState(1);
 
   const [monitoring, setMonitoring] = useState<MonitoringData | null>(null);
+  const [chatFeedbackData, setChatFeedbackData] = useState<ChatFeedbackPayload | null>(null);
+  const [feedbackFilter, setFeedbackFilter] = useState('all');
+  const [feedbackContentType, setFeedbackContentType] = useState('all');
+  const [feedbackSearch, setFeedbackSearch] = useState('');
+  const debouncedFeedbackSearch = useDebouncedValue(feedbackSearch, 300);
+  const [feedbackPage, setFeedbackPage] = useState(1);
   const [notificationMetrics, setNotificationMetrics] = useState<AdminNotificationMetrics | null>(null);
   const [supportUnreadCount, setSupportUnreadCount] = useState<number>(0);
   const [supportData, setSupportData] = useState<AdminSupportListPayload>({
@@ -243,7 +254,7 @@ function AdminControlCenterInner() {
     queueMicrotask(() => {
       if (
         initialTab &&
-        ['overview', 'users', 'sessions', 'billing', 'monitoring', 'support', 'admins', 'audit', 'settings'].includes(initialTab)
+        ['overview', 'users', 'sessions', 'billing', 'monitoring', 'feedback', 'support', 'admins', 'audit', 'settings'].includes(initialTab)
       ) {
         setTab(initialTab);
       }
@@ -288,6 +299,7 @@ function AdminControlCenterInner() {
       sessions: '/api/admin/control/live-sessions',
       billing: '/api/admin/control/subscriptions',
       monitoring: '/api/admin/control/monitoring',
+      feedback: '/api/admin/control/chat-feedback',
       support: '/api/support/admin/tickets',
       audit: '/api/admin/control/audit-logs',
       admins: '/api/admin/control/admins',
@@ -391,6 +403,22 @@ function AdminControlCenterInner() {
         } else if (notifSettled.status === 'rejected' && !isRequestCanceled(notifSettled.reason)) {
           setNotificationsError(classifyAdminError(notifSettled.reason, '/api/admin/control/notifications'));
         }
+      } else if (activeTab === 'feedback') {
+        const res = await apiClient.get('/api/admin/control/chat-feedback', {
+          signal: controller.signal,
+          params: {
+            feedback: feedbackFilter,
+            contentType: feedbackContentType,
+            search: debouncedFeedbackSearch,
+            page: feedbackPage,
+            limit: 25,
+          },
+        });
+        if (reqSeq !== tabReqSeqRef.current) return;
+        if (res.data?.success) {
+          setChatFeedbackData(res.data.data);
+          setTabErrors((prev) => ({ ...prev, feedback: undefined }));
+        }
       } else if (activeTab === 'support') {
         const res = await apiClient.get('/api/support/admin/tickets', {
           signal: controller.signal,
@@ -470,6 +498,10 @@ function AdminControlCenterInner() {
     supportSortBy,
     supportSortOrder,
     supportPage,
+    feedbackFilter,
+    feedbackContentType,
+    debouncedFeedbackSearch,
+    feedbackPage,
     isMainSuperAdmin,
   ]);
 
@@ -841,6 +873,7 @@ function AdminControlCenterInner() {
             (tab === 'sessions' && (liveSessions.onlineUsers.length > 0 || liveSessions.activeSessions.length > 0)) ||
             (tab === 'billing' && billingData.payments.length > 0) ||
             (tab === 'monitoring' && Boolean(monitoring)) ||
+            (tab === 'feedback' && Boolean(chatFeedbackData)) ||
             (tab === 'support' && supportData.tickets.length > 0) ||
             (tab === 'audit' && auditLogs.length > 0) ||
             (tab === 'admins' && adminsList.admins.length > 0)
@@ -952,6 +985,30 @@ function AdminControlCenterInner() {
 
       {tab === 'monitoring' && (
         <MonitoringAndAiSection data={monitoring} notificationMetrics={notificationMetrics} loading={tabLoading} />
+      )}
+
+      {tab === 'feedback' && (
+        <ChatFeedbackSection
+          data={chatFeedbackData}
+          loading={tabLoading}
+          feedbackFilter={feedbackFilter}
+          contentTypeFilter={feedbackContentType}
+          search={feedbackSearch}
+          page={feedbackPage}
+          onFeedbackFilterChange={(v) => {
+            setFeedbackFilter(v);
+            setFeedbackPage(1);
+          }}
+          onContentTypeFilterChange={(v) => {
+            setFeedbackContentType(v);
+            setFeedbackPage(1);
+          }}
+          onSearchChange={(v) => {
+            setFeedbackSearch(v);
+            setFeedbackPage(1);
+          }}
+          onPageChange={setFeedbackPage}
+        />
       )}
 
       {tab === 'support' && (

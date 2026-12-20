@@ -1431,6 +1431,7 @@ function WorkspaceContent() {
                     <MessageItem
                       key={msg.id}
                       message={msg}
+                      conversationId={activeConvId}
                       userName={userProfile.name}
                       onRegenerate={() => handleSendMessage(messages.filter(m => m.role === 'user').slice(-1)[0]?.content || 'Explain again')}
                       onCreateVariation={(imgPrompt) => handleSendMessage(`Generate a fresh creative variation of: ${imgPrompt}`)}

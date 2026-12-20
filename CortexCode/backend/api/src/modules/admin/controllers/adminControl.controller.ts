@@ -478,4 +478,22 @@ export class AdminControlController {
       return res.status(500).json({ success: false, error: { message: 'Failed to record presence heartbeat.' } });
     }
   }
+
+  static async getChatFeedback(req: Request, res: Response) {
+    try {
+      const data = await AdminDashboardService.getChatFeedback({
+        feedback: req.query.feedback ? String(req.query.feedback) : undefined,
+        contentType: req.query.contentType ? String(req.query.contentType) : undefined,
+        search: req.query.search ? String(req.query.search) : undefined,
+        page: req.query.page ? Number(req.query.page) : 1,
+        limit: req.query.limit ? Number(req.query.limit) : 25,
+      });
+      return res.json({ success: true, data });
+    } catch (err: any) {
+      return res.status(err?.status || 500).json({
+        success: false,
+        error: { message: err?.message || 'Failed to load chat feedback.' },
+      });
+    }
+  }
 }

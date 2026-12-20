@@ -72,3 +72,33 @@ test('MemoryManager, BillingDashboard, Composer, and interview.api handle errors
   assert.equal(composer.includes('File Processing Failed'), true);
   assert.equal(interviewApi.includes("sessionStorage.getItem('accessToken')"), true);
 });
+
+test('Chat feedback: classifies content type, persists via API, and exposes admin endpoint', () => {
+  const { classifyMessageContentType } = require('../dist/modules/chat/services/conversation.service');
+  assert.equal(classifyMessageContentType({ mode: 'image' }), 'Image Generation');
+  assert.equal(classifyMessageContentType({ mode: 'debug' }), 'Debugging');
+  assert.equal(classifyMessageContentType({ mode: 'explain' }), 'Code Explanation');
+  assert.equal(classifyMessageContentType({ moduleType: 'doc', mode: 'chat' }), 'Document / RAG Answer');
+  assert.equal(classifyMessageContentType({ moduleType: 'repo', mode: 'chat' }), 'Repository Analysis');
+  assert.equal(
+    classifyMessageContentType({ mode: 'chat', content: 'Here is code:\n```ts\nconst x = 1;\n```' }),
+    'Code & Technical Answer'
+  );
+  assert.equal(classifyMessageContentType({ mode: 'chat', content: 'Hello world' }), 'General AI Response');
+
+  const convRoutes = readRepo('backend/api/src/modules/chat/routes/conversation.routes.ts');
+  assert.equal(convRoutes.includes("router.patch('/:id/messages/:messageId/feedback'"), true);
+
+  const adminRoutes = readRepo('backend/api/src/modules/admin/routes/adminControl.routes.ts');
+  assert.equal(
+    adminRoutes.includes("router.get('/chat-feedback', requireAdminPermission('monitoring.read'), AdminControlController.getChatFeedback)"),
+    true
+  );
+
+  const messageItem = readRepo('frontend/src/features/chat/MessageItem.tsx');
+  assert.equal(messageItem.includes('/messages/${message.id}/feedback'), true);
+
+  const adminPage = readRepo('frontend/src/app/admin/page.tsx');
+  assert.equal(adminPage.includes('/api/admin/control/chat-feedback'), true);
+  assert.equal(adminPage.includes('ChatFeedbackSection'), true);
+});

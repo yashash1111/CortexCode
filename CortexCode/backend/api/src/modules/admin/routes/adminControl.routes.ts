@@ -39,6 +39,7 @@ router.get('/live-sessions', requireAdminPermission('sessions.manage'), AdminCon
 router.get('/subscriptions', requireAdminPermission('subscriptions.read'), AdminControlController.getSubscriptions);
 router.get('/payments/:paymentId/receipt', requireAdminPermission('subscriptions.read'), AdminControlController.downloadPaymentReceipt);
 router.get('/monitoring', requireAdminPermission('monitoring.read'), AdminControlController.getMonitoring);
+router.get('/chat-feedback', requireAdminPermission('monitoring.read'), AdminControlController.getChatFeedback);
 router.get('/notifications', requireAdminPermission('monitoring.read'), AdminControlController.getNotificationMetrics);
 router.get('/diagnostics', requireAdminPermission('monitoring.read'), AdminControlController.getDiagnostics);
 router.get('/audit-logs', requireAdminPermission('audit.read'), AdminControlController.listAuditLogs);

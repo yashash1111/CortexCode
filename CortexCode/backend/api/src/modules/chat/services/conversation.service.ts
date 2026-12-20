@@ -102,6 +102,31 @@ function toConversationDTO(conv: {
   };
 }
 
+export function classifyMessageContentType(input: {
+  mode?: string | null;
+  moduleType?: string | null;
+  content?: string | null;
+  attachments?: unknown;
+  sources?: unknown;
+}): string {
+  const mode = (input.mode || '').trim().toLowerCase();
+  const moduleType = (input.moduleType || '').trim().toLowerCase();
+  const hasAttachments = Array.isArray(input.attachments) && input.attachments.length > 0;
+  const hasSources = Array.isArray(input.sources) && input.sources.length > 0;
+  const content = input.content || '';
+
+  if (mode === 'image' || hasAttachments) return 'Image Generation';
+  if (mode === 'debug') return 'Debugging';
+  if (mode === 'explain') return 'Code Explanation';
+  if (mode === 'refactor') return 'Code Refactoring';
+  if (mode === 'test') return 'Test Generation';
+  if (mode === 'notes') return 'Study Notes';
+  if (moduleType === 'doc' || hasSources) return 'Document / RAG Answer';
+  if (moduleType === 'repo') return 'Repository Analysis';
+  if (/```[\s\S]*?```/.test(content)) return 'Code & Technical Answer';
+  return 'General AI Response';
+}
+
 export class ConversationService {
   static async listConversations(
     userId: string,
@@ -545,5 +570,60 @@ export class ConversationService {
         timestamp: m.createdAt.toISOString(),
       })),
     };
+  }
+
+  static async submitMessageFeedback(
+    userId: string,
+    conversationId: string,
+    messageId: string,
+    feedback: 'like' | 'dislike' | null
+  ) {
+    const message = await prisma.message.findFirst({
+      where: {
+        id: messageId,
+        conversationId,
+        conversation: { userId },
+      },
+      include: {
+        conversation: {
+          select: { id: true, moduleType: true, title: true },
+        },
+      },
+    });
+
+    if (!message) {
+      throw Object.assign(new Error('Message not found'), { status: 404 });
+    }
+    if (message.role !== 'assistant') {
+      throw Object.assign(new Error('Feedback can only be recorded for AI assistant messages'), { status: 400 });
+    }
+
+    const contentType = feedback
+      ? classifyMessageContentType({
+          mode: message.mode,
+          moduleType: message.conversation.moduleType,
+          content: message.content,
+          attachments: message.attachments,
+          sources: message.sources,
+        })
+      : null;
+
+    const updated = await prisma.message.update({
+      where: { id: message.id },
+      data: {
+        feedback,
+        feedbackContentType: contentType,
+        feedbackUpdatedAt: feedback ? new Date() : null,
+      },
+      select: {
+        id: true,
+        conversationId: true,
+        feedback: true,
+        feedbackContentType: true,
+        feedbackUpdatedAt: true,
+      },
+    });
+
+    return updated;
   }
 }

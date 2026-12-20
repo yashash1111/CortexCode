@@ -4,12 +4,57 @@ export type AdminTab =
   | 'sessions'
   | 'billing'
   | 'monitoring'
+  | 'feedback'
   | 'support'
   | 'admins'
   | 'audit'
   | 'settings';
 
 export type DateRangeKey = 'all' | 'today' | 'yesterday' | '7d' | '30d' | 'custom';
+
+export interface ChatFeedbackContentTypeRow {
+  contentType: string;
+  total: number;
+  likes: number;
+  dislikes: number;
+}
+
+export interface ChatFeedbackItem {
+  id: string;
+  conversationId: string;
+  conversationTitle: string;
+  moduleType: string;
+  feedback: 'like' | 'dislike';
+  contentType: string;
+  mode: string;
+  provider: string | null;
+  model: string | null;
+  contentPreview: string;
+  user: {
+    id: string;
+    name: string;
+    email: string;
+  };
+  feedbackUpdatedAt: string;
+  createdAt: string;
+}
+
+export interface ChatFeedbackPayload {
+  summary: {
+    total: number;
+    likes: number;
+    dislikes: number;
+    satisfactionRate: number;
+    byContentType: ChatFeedbackContentTypeRow[];
+  };
+  items: ChatFeedbackItem[];
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
+}
 
 export interface AdminMe {
   userId: string;

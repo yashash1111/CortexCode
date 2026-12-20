@@ -30,5 +30,6 @@ router.delete('/:id/share', ConversationController.revokeShare);
 
 router.post('/:id/messages', ConversationController.sendMessage);
 router.post('/:id/messages/stream', ConversationController.streamMessage);
+router.patch('/:id/messages/:messageId/feedback', ConversationController.submitFeedback);
 
 export default router;

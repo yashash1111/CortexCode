@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { useToast } from '@/providers/ToastProvider';
 import { useTextToSpeech } from '@/hooks/useTextToSpeech';
+import { apiClient } from '@/lib/apiClient';
 import { CodeBlock } from '@/components/CodeBlock';
 import AttachmentViewer from './AttachmentViewer';
 import type { AttachedFile } from './types';
@@ -36,10 +37,11 @@ export interface MessageProps {
     isStreaming?: boolean;
     isThinking?: boolean;
     thinkingText?: string;
-    feedback?: 'like' | 'dislike';
+    feedback?: 'like' | 'dislike' | null;
     attachedFiles?: AttachedFile[];
     attachments?: GeneratedImageAttachment[];
   };
+  conversationId?: string | null;
   userName: string;
   onRegenerate?: () => void;
   onCreateVariation?: (prompt: string) => void;
@@ -47,7 +49,7 @@ export interface MessageProps {
   onEditPrompt?: (id: string, newContent: string) => void;
 }
 
-export default function MessageItem({ message, userName, onRegenerate, onCreateVariation, onUpdateContent, onEditPrompt }: MessageProps) {
+export default function MessageItem({ message, conversationId, userName, onRegenerate, onCreateVariation, onUpdateContent, onEditPrompt }: MessageProps) {
   const toast = useToast();
   const tts = useTextToSpeech();
   const [copied, setCopied] = useState(false);
@@ -136,9 +138,28 @@ export default function MessageItem({ message, userName, onRegenerate, onCreateV
     setTimeout(() => setCopied(false), 2000);
   };
 
-  const handleFeedback = (type: 'like' | 'dislike') => {
-    setFeedback(type);
-    toast.showInfo('Feedback Recorded', type === 'like' ? 'Thank you for your feedback!' : 'Feedback submitted.');
+  const handleFeedback = async (type: 'like' | 'dislike') => {
+    const previous = feedback;
+    const next = previous === type ? null : type;
+    setFeedback(next);
+
+    if (!conversationId || !message.id || message.id.startsWith('ai-temp-')) {
+      toast.showInfo('Feedback Recorded', next === 'like' ? 'Thank you for your feedback!' : next === 'dislike' ? 'Feedback submitted.' : 'Feedback cleared.');
+      return;
+    }
+
+    try {
+      await apiClient.patch(`/api/conversations/${conversationId}/messages/${message.id}/feedback`, {
+        feedback: next,
+      });
+      toast.showInfo(
+        'Feedback Recorded',
+        next === 'like' ? 'Thank you for your feedback!' : next === 'dislike' ? 'Feedback submitted.' : 'Feedback cleared.'
+      );
+    } catch {
+      setFeedback(previous);
+      toast.showError('Feedback Failed', 'Could not save your feedback. Please try again.');
+    }
   };
 
   // Helper to parse Inline Formatting (Bold, Italic, Inline Code, Links, LaTeX cleanup)

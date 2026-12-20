@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { classifyMessageContentType } from '../../chat/services/conversation.service';
 import prisma from '../../../config/prisma';
 import { checkRedisHealth, checkRedisHealthDetailed } from '../../../config/redis';
 import { getRedisQueueMetrics } from '../../../jobs/workers/workerManager';
@@ -1877,6 +1878,164 @@ export class AdminDashboardService {
       status: finalStatus,
       activeTabs,
       serverTime: now.toISOString(),
+    };
+  }
+
+  static async getChatFeedback(params: {
+    feedback?: string;
+    contentType?: string;
+    search?: string;
+    page?: number;
+    limit?: number;
+  }) {
+    const page = Math.max(1, Number(params.page || 1));
+    const limit = Math.min(100, Math.max(1, Number(params.limit || 25)));
+    const skip = (page - 1) * limit;
+
+    const feedbackFilter =
+      params.feedback === 'like' || params.feedback === 'dislike'
+        ? params.feedback
+        : { in: ['like', 'dislike'] };
+
+    const where: any = {
+      role: 'assistant',
+      feedback: feedbackFilter,
+    };
+
+    if (params.contentType && params.contentType !== 'all') {
+      where.feedbackContentType = params.contentType;
+    }
+
+    const q = (params.search || '').trim();
+    if (q) {
+      where.OR = [
+        { content: { contains: q, mode: 'insensitive' } },
+        { feedbackContentType: { contains: q, mode: 'insensitive' } },
+        { conversation: { title: { contains: q, mode: 'insensitive' } } },
+        { conversation: { user: { email: { contains: q, mode: 'insensitive' } } } },
+        { conversation: { user: { name: { contains: q, mode: 'insensitive' } } } },
+      ];
+    }
+
+    const [total, rows, allRated] = await Promise.all([
+      prisma.message.count({ where }),
+      prisma.message.findMany({
+        where,
+        orderBy: [{ feedbackUpdatedAt: 'desc' }, { createdAt: 'desc' }],
+        skip,
+        take: limit,
+        select: {
+          id: true,
+          conversationId: true,
+          content: true,
+          mode: true,
+          provider: true,
+          model: true,
+          attachments: true,
+          sources: true,
+          feedback: true,
+          feedbackContentType: true,
+          feedbackUpdatedAt: true,
+          createdAt: true,
+          conversation: {
+            select: {
+              id: true,
+              title: true,
+              moduleType: true,
+              user: {
+                select: {
+                  id: true,
+                  name: true,
+                  email: true,
+                },
+              },
+            },
+          },
+        },
+      }),
+      prisma.message.findMany({
+        where: { role: 'assistant', feedback: { in: ['like', 'dislike'] } },
+        select: {
+          feedback: true,
+          feedbackContentType: true,
+          mode: true,
+          content: true,
+          attachments: true,
+          sources: true,
+          conversation: { select: { moduleType: true } },
+        },
+      }),
+    ]);
+
+    let likes = 0;
+    let dislikes = 0;
+    const byTypeMap = new Map<string, { contentType: string; total: number; likes: number; dislikes: number }>();
+
+    for (const r of allRated) {
+      const ct =
+        r.feedbackContentType ||
+        classifyMessageContentType({
+          mode: r.mode,
+          moduleType: r.conversation?.moduleType,
+          content: r.content,
+          attachments: r.attachments,
+          sources: r.sources,
+        });
+      const entry = byTypeMap.get(ct) || { contentType: ct, total: 0, likes: 0, dislikes: 0 };
+      entry.total += 1;
+      if (r.feedback === 'like') {
+        likes += 1;
+        entry.likes += 1;
+      } else if (r.feedback === 'dislike') {
+        dislikes += 1;
+        entry.dislikes += 1;
+      }
+      byTypeMap.set(ct, entry);
+    }
+
+    const totalRated = likes + dislikes;
+    const items = rows.map((r) => {
+      const resolvedType =
+        r.feedbackContentType ||
+        classifyMessageContentType({
+          mode: r.mode,
+          moduleType: r.conversation?.moduleType,
+          content: r.content,
+          attachments: r.attachments,
+          sources: r.sources,
+        });
+      return {
+        id: r.id,
+        conversationId: r.conversationId,
+        conversationTitle: r.conversation?.title || 'Untitled Conversation',
+        moduleType: r.conversation?.moduleType || 'workspace',
+        feedback: r.feedback as 'like' | 'dislike',
+        contentType: resolvedType,
+        mode: r.mode || 'chat',
+        provider: r.provider,
+        model: r.model,
+        contentPreview: r.content.slice(0, 280),
+        user: r.conversation?.user || { id: '', name: 'Unknown User', email: '' },
+        feedbackUpdatedAt: (r.feedbackUpdatedAt || r.createdAt).toISOString(),
+        createdAt: r.createdAt.toISOString(),
+      };
+    });
+
+    return {
+      summary: {
+        total: totalRated,
+        likes,
+        dislikes,
+        satisfactionRate: totalRated > 0 ? Math.round((likes / totalRated) * 1000) / 10 : 0,
+        byContentType: Array.from(byTypeMap.values()).sort((a, b) => b.total - a.total),
+      },
+      items,
+      pagination: {
+        page,
+        limit,
+        total,
+        totalPages: Math.max(1, Math.ceil(total / limit)),
+      },
     };
   }
 }
