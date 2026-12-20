@@ -244,6 +244,45 @@ test('STAGING_SETUP.md and staging-verify.yml agree on all 9 secrets and product
   }
 });
 
+test('STAGING_SETUP.md provider contract matches API, AI service, and Render configuration', () => {
+  const doc = readRepo('docs/STAGING_SETUP.md');
+  const appTs = readRepo('backend/api/src/app.ts');
+  const renderYaml = readRepo('render.yaml');
+  const aiConfig = readRepo('backend/ai-service/app/core/config.py');
+
+  // Razorpay webhook route in app.ts must match documented webhook URL
+  assert.equal(appTs.includes("app.post('/api/billing/webhook'"), true);
+  assert.equal(doc.includes('/api/billing/webhook'), true);
+
+  // Render rootDir paths must match actual directories
+  assert.equal(renderYaml.includes('rootDir: CortexCode/backend/api'), true);
+  assert.equal(renderYaml.includes('rootDir: CortexCode/backend/ai-service'), true);
+  assert.equal(renderYaml.includes('rootDir: CortexCode/frontend'), true);
+  assert.equal(doc.includes('CortexCode/backend/api'), true);
+  assert.equal(doc.includes('CortexCode/backend/ai-service'), true);
+  assert.equal(doc.includes('CortexCode/frontend'), true);
+
+  // Provider-side env vars across API, AI service, and Firebase
+  assert.equal(aiConfig.includes('ENVIRONMENT'), true);
+  for (const v of [
+    'JWT_SECRET',
+    'JWT_REFRESH_SECRET',
+    'OTP_HMAC_SECRET',
+    'SUPPORT_ATTACHMENT_SECRET',
+    'TOKEN_ENCRYPTION_KEY',
+    'FIREBASE_SERVICE_ACCOUNT_JSON',
+    'FIREBASE_PROJECT_ID',
+    'AI_SERVICE_TOKEN',
+    'AI_SERVICE_URL',
+    'RESEND_API_KEY',
+    'STAGING_EMAIL_ALLOWLIST',
+    'ENVIRONMENT=staging',
+    'GEMINI_API_KEY',
+  ]) {
+    assert.equal(doc.includes(v), true, `docs/STAGING_SETUP.md missing provider var ${v}`);
+  }
+});
+
 test.after(async () => {
   try {
     const { closeRedisConnection } = require('../dist/config/redis');

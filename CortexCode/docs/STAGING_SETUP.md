@@ -25,7 +25,7 @@ This guide describes how to provision a **completely isolated staging environmen
 ## 3. Firebase Staging Authentication
 1. Create a separate Firebase project (e.g. `cortexcode-staging`) with Google and GitHub OAuth providers enabled.
 2. Add your Vercel staging domain to **Firebase Authentication → Settings → Authorized domains**.
-3. Generate a Firebase Admin SDK service account for the Render staging API (`FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY`).
+3. Generate a Firebase Admin SDK service account for the Render staging API (`FIREBASE_SERVICE_ACCOUNT_JSON`, or the split vars `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY` — must not use production project `cortexcode-e0352`).
 4. Set the public web config on Vercel staging (`NEXT_PUBLIC_FIREBASE_API_KEY`, `NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN`, `NEXT_PUBLIC_FIREBASE_PROJECT_ID`, etc.).
 
 ## 4. Razorpay Test Mode (Sandbox Only)
@@ -43,11 +43,14 @@ This guide describes how to provision a **completely isolated staging environmen
    - `STAGING_EMAIL_ALLOWLIST` (optional comma-separated allowlist for QA emails; `@cortexcode.test`, `@example.com`, and `*+staging@*` are always allowed)
    - `DATABASE_URL` (staging Neon URL)
    - `REDIS_URL` (`rediss://...` staging Redis URL)
-   - `JWT_SECRET`, `JWT_REFRESH_SECRET`, `OTP_HMAC_SECRET`, `SUPPORT_ATTACHMENT_SECRET` (32+ random bytes each)
+   - `JWT_SECRET`, `JWT_REFRESH_SECRET`, `OTP_HMAC_SECRET`, `SUPPORT_ATTACHMENT_SECRET` (32+ random bytes each; optionally `TOKEN_ENCRYPTION_KEY` for GitHub/integration token encryption, which otherwise defaults to `JWT_SECRET`)
+   - `FIREBASE_SERVICE_ACCOUNT_JSON` (or `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY`)
    - `AI_SERVICE_TOKEN` (shared 24+ random bytes between API and AI service)
    - `AI_SERVICE_URL` (`https://<your-staging-ai-service>`)
-   - `CLIENT_URL` / `FRONTEND_URL` (`https://<your-staging-vercel-url>`) and optionally `ALLOWED_ORIGINS` (comma-separated for additional preview origins)
+   - `CLIENT_URL` / `FRONTEND_URL` (`https://<your-staging-vercel-url>`) and optionally `ALLOWED_ORIGINS` / `CORS_ORIGINS` (comma-separated for additional preview origins)
    - `RAZORPAY_KEY_ID=rzp_test_...`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`
+   - `RESEND_API_KEY` + `RESEND_FROM_EMAIL` (or `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`) for staging email delivery
+   - On `cortexcode-ai-staging`, set `ENVIRONMENT=staging`, `AI_SERVICE_TOKEN` (matching API), and at least one AI provider key (`GEMINI_API_KEY` and/or `OPENAI_API_KEY`)
    - Note: `env.ts` validates `AI_SERVICE_URL` as a full URL (`http://...` or `https://...`); if deploying via Render `hostport` (which omits scheme), set `AI_SERVICE_URL` explicitly with `https://` or `http://`.
 3. Verify health endpoints:
    ```bash
