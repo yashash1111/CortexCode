@@ -50,6 +50,41 @@ async function ensureCriticalSchemaColumns() {
       CREATE INDEX IF NOT EXISTS "UserMemory_userId_projectKey_idx"
         ON "UserMemory"("userId", "projectKey");
     `);
+    await prisma.$executeRawUnsafe(`
+      CREATE TABLE IF NOT EXISTS "EmailOutboxJob" (
+        "id" TEXT NOT NULL,
+        "eventId" TEXT NOT NULL,
+        "notificationId" TEXT,
+        "userId" TEXT,
+        "supportTicketId" TEXT,
+        "to" TEXT NOT NULL,
+        "subject" TEXT NOT NULL,
+        "html" TEXT NOT NULL,
+        "text" TEXT NOT NULL,
+        "replyTo" TEXT,
+        "tags" JSONB,
+        "attachments" JSONB,
+        "status" TEXT NOT NULL DEFAULT 'queued',
+        "provider" TEXT,
+        "providerMessageId" TEXT,
+        "attempts" INTEGER NOT NULL DEFAULT 0,
+        "maxAttempts" INTEGER NOT NULL DEFAULT 5,
+        "nextAttemptAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        "lockedAt" TIMESTAMP(3),
+        "lockedBy" TEXT,
+        "lastError" TEXT,
+        "sentAt" TIMESTAMP(3),
+        "deliveredAt" TIMESTAMP(3),
+        "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT "EmailOutboxJob_pkey" PRIMARY KEY ("id")
+      );
+    `);
+    await prisma.$executeRawUnsafe(`CREATE UNIQUE INDEX IF NOT EXISTS "EmailOutboxJob_eventId_key" ON "EmailOutboxJob"("eventId");`);
+    await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "EmailOutboxJob_status_nextAttemptAt_idx" ON "EmailOutboxJob"("status", "nextAttemptAt");`);
+    await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "EmailOutboxJob_supportTicketId_idx" ON "EmailOutboxJob"("supportTicketId");`);
+    await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "EmailOutboxJob_userId_idx" ON "EmailOutboxJob"("userId");`);
+    await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "EmailOutboxJob_providerMessageId_idx" ON "EmailOutboxJob"("providerMessageId");`);
   } catch (err: any) {
     console.warn('[SchemaGuard] Non-fatal startup schema check failed:', err?.message || err);
   }
@@ -58,7 +93,7 @@ async function ensureCriticalSchemaColumns() {
 httpServer.listen(Number(PORT), '0.0.0.0', async () => {
   console.log(`Server is running on port ${PORT} (HTTP + Socket.IO)`);
   void prisma.$queryRaw`SELECT 1`.catch(() => {});
-  void ensureCriticalSchemaColumns();
+  await ensureCriticalSchemaColumns();
   EmailOutboxService.startWorker();
   void refreshInfraHealthSnapshot().catch(() => {});
   const started = await initBackgroundWorkers();
