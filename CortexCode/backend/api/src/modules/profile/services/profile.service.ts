@@ -122,6 +122,34 @@ export const updateEmailSchema = z.object({
   currentPassword: z.string().min(1, 'Current password is required.').optional(),
 });
 
+const coverValueSchema = z
+  .string()
+  .trim()
+  .max(600000, 'Cover image payload is too large (please use an image under 400 KB after compression).')
+  .refine(
+    (val) => {
+      if (val === '') return true;
+      if (/^https?:\/\/\S+$/i.test(val) && val.length <= 2048) {
+        try {
+          const parsed = new URL(val);
+          return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname.includes('.');
+        } catch {
+          return false;
+        }
+      }
+      if (/^(linear|radial)-gradient\([^;<>]+\)$/i.test(val) && !/url\(|expression\(/i.test(val) && val.length <= 512) {
+        return true;
+      }
+      if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(val)) {
+        return true;
+      }
+      return false;
+    },
+    { message: 'Invalid cover format. Use a preset gradient, an https:// image URL, or a PNG/JPG/WebP image.' }
+  )
+  .optional()
+  .nullable();
+
 export const preferencesSchema = z.object({
   theme: z.enum(['light', 'dark', 'system']).optional(),
   accentColor: z.enum(['purple', 'blue', 'emerald', 'rose', 'amber']).optional(),
@@ -148,7 +176,7 @@ export const preferencesSchema = z.object({
   education: z.string().trim().max(160).optional().nullable(),
   college: z.string().trim().max(160).optional().nullable(),
   achievements: z.array(z.string().trim().min(1).max(120)).max(20).optional(),
-  coverImageUrl: optionalUrlSchema,
+  coverImageUrl: coverValueSchema,
   publicFields: z.record(z.string(), z.boolean()).optional(),
 });
 
@@ -495,7 +523,7 @@ export class ProfileService {
       },
     });
 
-    await recordProfileActivity({
+    void recordProfileActivity({
       userId,
       email: updated.email,
       name: updated.name,
@@ -553,7 +581,7 @@ export class ProfileService {
     });
 
     const isRemoval = !newAvatarUrl;
-    await recordProfileActivity({
+    void recordProfileActivity({
       userId,
       email: updated.email,
       name: updated.name,
@@ -702,7 +730,7 @@ export class ProfileService {
     });
 
     const isCoverUpdate = data.coverImageUrl !== undefined;
-    await recordProfileActivity({
+    void recordProfileActivity({
       userId,
       email: updated.email,
       name: updated.name,
@@ -734,7 +762,7 @@ export class ProfileService {
       data: { skills: deduped as unknown as Prisma.InputJsonValue },
     });
 
-    await recordProfileActivity({
+    void recordProfileActivity({
       userId,
       email: updated.email,
       name: updated.name,
@@ -806,7 +834,7 @@ export class ProfileService {
       await tx.user.delete({ where: { id: userId } });
     });
 
-    await revokeUserSessions(userId).catch(() => {});
+    void revokeUserSessions(userId).catch(() => {});
     invalidateAuthSessionCache(userId);
     disconnectUserSockets(userId, 'account_deleted');
     deleteLocalAvatarFile(user.avatarUrl);

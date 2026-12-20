@@ -149,3 +149,31 @@ test('Resume Analyzer: bounded queue enqueue, duplicate prevention, decoupled li
   assert.equal(frontendApiSrc.includes('timeout: 45000'), true);
   assert.equal(frontendApiSrc.includes('timeout: 60000'), true);
 });
+
+test('Profile performance & Customize Cover: supports gradients, compressed images, URLs, reset, and async activity', () => {
+  const { preferencesSchema } = require(path.resolve(
+    __dirname,
+    '../dist/modules/profile/services/profile.service.js'
+  ));
+  assert.ok(
+    preferencesSchema.parse({
+      coverImageUrl: 'linear-gradient(135deg, #1e1b4b 0%, #312e81 45%, #0f172a 100%)',
+    })
+  );
+  assert.ok(preferencesSchema.parse({ coverImageUrl: 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4' }));
+  assert.ok(preferencesSchema.parse({ coverImageUrl: 'https://example.com/banner.jpg' }));
+  assert.ok(preferencesSchema.parse({ coverImageUrl: '' }));
+  assert.throws(() =>
+    preferencesSchema.parse({ coverImageUrl: 'linear-gradient(red, blue); background: url(https://evil.test)' })
+  );
+  assert.throws(() => preferencesSchema.parse({ coverImageUrl: 'javascript:alert(1)' }));
+
+  const profileSvcSrc = readRepo('backend/api/src/modules/profile/services/profile.service.ts');
+  assert.equal(profileSvcSrc.includes('await recordProfileActivity('), false);
+  assert.equal(profileSvcSrc.includes('void recordProfileActivity('), true);
+  assert.equal(profileSvcSrc.includes('void revokeUserSessions('), true);
+
+  const profileUiSrc = readRepo('frontend/src/features/profile/ProfilePageContent.tsx');
+  assert.equal(profileUiSrc.includes('compressCoverImage'), true);
+  assert.equal(profileUiSrc.includes('Reset to Default'), true);
+});

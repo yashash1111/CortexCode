@@ -200,21 +200,59 @@ export function ProfilePageContent() {
     }
   }, [globalToast]);
 
-  const handleCoverFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const compressCoverImage = (file: File): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const objectUrl = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const maxWidth = 1440;
+          const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(img.width * scale));
+          canvas.height = Math.max(1, Math.round(img.height * scale));
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            URL.revokeObjectURL(objectUrl);
+            reject(new Error('Canvas context unavailable'));
+            return;
+          }
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          const dataUrl = canvas.toDataURL('image/webp', 0.82);
+          URL.revokeObjectURL(objectUrl);
+          resolve(dataUrl);
+        } catch (err) {
+          URL.revokeObjectURL(objectUrl);
+          reject(err);
+        }
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(objectUrl);
+        reject(new Error('Could not decode selected image.'));
+      };
+      img.src = objectUrl;
+    });
+
+  const handleCoverFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
-    if (file.size > 3 * 1024 * 1024) {
-      showNotice('error', 'Cover image must be 3 MB or smaller.');
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+      showNotice('error', 'Please upload a PNG, JPG, or WebP cover image.');
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        void handleSaveCover(reader.result);
-      }
-    };
-    reader.readAsDataURL(file);
-    e.target.value = '';
+    if (file.size > 5 * 1024 * 1024) {
+      showNotice('error', 'Cover image must be 5 MB or smaller.');
+      return;
+    }
+    setSavingSection('cover');
+    try {
+      const compressedDataUrl = await compressCoverImage(file);
+      await handleSaveCover(compressedDataUrl);
+    } catch (err: unknown) {
+      showNotice('error', getApiErrMsg(err, 'Failed to process cover image.'));
+      setSavingSection(null);
+    }
   };
 
   const hydrateFromUser = useCallback((u: ProfileUser) => {
@@ -348,13 +386,17 @@ export function ProfilePageContent() {
   };
 
   const handleSaveCover = async (coverValue: string) => {
+    const previousCover =
+      (profile?.preferences as { coverImageUrl?: string | null } | undefined)?.coverImageUrl ?? customCoverUrl;
     setSavingSection('cover');
+    setCustomCoverUrl(coverValue);
     try {
       const updated = await saveProfilePreferences({ coverImageUrl: coverValue } as Partial<ProfilePreferences>);
       hydrateFromUser(updated);
       setShowCoverPicker(false);
-      showNotice('success', 'Cover theme saved.');
+      showNotice('success', coverValue ? 'Cover theme saved.' : 'Cover reset to default.');
     } catch (err: unknown) {
+      setCustomCoverUrl(previousCover || '');
       showNotice('error', getApiErrMsg(err, 'Failed to save cover.'));
     } finally {
       setSavingSection(null);
@@ -737,6 +779,24 @@ export function ProfilePageContent() {
                   Apply
                 </button>
               </div>
+            </div>
+
+            <div className="flex items-center justify-between border-t border-[var(--border-default)] pt-3">
+              <button
+                type="button"
+                onClick={() => void handleSaveCover('')}
+                disabled={savingSection === 'cover'}
+                className="text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] disabled:opacity-50 cursor-pointer"
+              >
+                Reset to Default
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowCoverPicker(false)}
+                className="rounded-xl border border-[var(--border-default)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              >
+                Close
+              </button>
             </div>
           </div>
         </div>
