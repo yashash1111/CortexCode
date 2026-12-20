@@ -16,16 +16,12 @@ export function resolveAvatarUrl(url?: string | null): string | null {
 
 export const resolveUserAvatarUrl = resolveAvatarUrl;
 
-function computeInitials(name?: string | null, email?: string | null): string {
-  const n = (name || '').trim();
-  if (n) {
-    const parts = n.split(/\s+/);
-    if (parts.length >= 2) {
-      return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
-    }
-    return n.slice(0, 2).toUpperCase();
-  }
-  return (email || 'U').slice(0, 2).toUpperCase();
+export function computeInitials(name?: string | null, email?: string | null): string {
+  const source = (name || '').trim() || (email || '').trim();
+  if (!source) return 'U';
+  const firstWord = source.split(/\s+/)[0] || source;
+  const firstLetter = firstWord.match(/[a-zA-Z0-9]/)?.[0] || firstWord[0];
+  return firstLetter.toUpperCase();
 }
 
 export function UserAvatar({

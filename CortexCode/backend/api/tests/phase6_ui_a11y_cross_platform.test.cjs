@@ -26,6 +26,7 @@ test('UserAvatar: lazy loading, onError fallback, and accessible initials role',
   assert.equal(avatar.includes('onError={() => setFailedUrl(resolved)}'), true);
   assert.equal(avatar.includes('role="img"'), true);
   assert.equal(avatar.includes('aria-label='), true);
+  assert.equal(avatar.includes('firstWord.match(/[a-zA-Z0-9]/)'), true);
 });
 
 test('Modals & Drawers: body scroll lock, Escape handling, focus restoration, and broken image guards', () => {
