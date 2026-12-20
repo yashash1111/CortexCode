@@ -166,6 +166,7 @@ function WorkspaceContent() {
   const [hydrated, setHydrated] = useState(false);
   const [inputMessage, setInputMessage] = useState('');
   const chatRequestIdRef = useRef(0);
+  const autoCreateConvRef = useRef<string | null>(null);
   const backendOfflineRef = useRef(
     typeof window !== 'undefined' && sessionStorage.getItem('cortexcode_backend_offline') === '1'
   );
@@ -203,8 +204,10 @@ function WorkspaceContent() {
           : DEFAULT_CONVERSATIONS;
 
         const shouldStartNewChat = localStorage.getItem('cortexcode_start_new_chat') === '1';
-        if (shouldStartNewChat) {
-          localStorage.removeItem('cortexcode_start_new_chat');
+        const urlParams = new URLSearchParams(window.location.search);
+        const hasRequestedChat = Boolean(urlParams.get('chat') || urlParams.get('conversationId'));
+        if (shouldStartNewChat || !hasRequestedChat) {
+          localStorage.removeItem(STORAGE_ACTIVE_KEY);
           setConversations(parsedConvs);
           setActiveConvId(null);
           setMessages([]);
@@ -401,8 +404,13 @@ function WorkspaceContent() {
     if (!user) return;
     const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
     const requestedChatId = params?.get('chat') || params?.get('conversationId') || null;
+    const forceNewChat =
+      typeof window !== 'undefined' && localStorage.getItem('cortexcode_start_new_chat') === '1';
+    if (forceNewChat && typeof window !== 'undefined') {
+      localStorage.removeItem('cortexcode_start_new_chat');
+    }
 
-    if (requestedChatId && requestedChatId !== DEFAULT_CONV_ID) {
+    if (!forceNewChat && requestedChatId && requestedChatId !== DEFAULT_CONV_ID) {
       apiClient
         .get(`/api/conversations/${encodeURIComponent(requestedChatId)}`)
         .then((res) => {
@@ -421,6 +429,36 @@ function WorkspaceContent() {
             toast.showError('Conversation Not Found', 'This chat link does not exist or is no longer available.');
           }
         });
+    } else {
+      const initKey = `${user.id || user.email}:${forceNewChat ? 'login' : 'entry'}`;
+      if (autoCreateConvRef.current !== initKey) {
+        autoCreateConvRef.current = initKey;
+        setActiveConvId(null);
+        setMessages([]);
+        setActiveWorkspaceTab('chat');
+        apiClient
+          .post('/api/conversations', {
+            title: 'New Conversation',
+            model: selectedModel,
+          })
+          .then((res) => {
+            const created = res.data?.data as WorkspaceConversation | undefined;
+            if (created?.id) {
+              setConversations((prev) => ({
+                ...prev,
+                Today: [created, ...(prev.Today || []).filter((c) => c.id !== created.id)],
+              }));
+              setActiveConvId(created.id);
+              setMessages([]);
+              if (typeof window !== 'undefined') {
+                window.history.replaceState(null, '', `/workspace?chat=${encodeURIComponent(created.id)}`);
+              }
+            }
+          })
+          .catch(() => {
+            // Keep clean empty state if backend creation fails transiently
+          });
+      }
     }
 
     apiClient
@@ -430,18 +468,15 @@ function WorkspaceContent() {
         if (!grouped) return;
         const total = Object.values(grouped).reduce((acc, arr) => acc + arr.length, 0);
         if (total > 0) {
-          setConversations(grouped);
-          const firstConv = Object.values(grouped).flat()[0];
-          if (!requestedChatId && firstConv && (!activeConvId || activeConvId === DEFAULT_CONV_ID || activeConvId.startsWith('conv-'))) {
-            setActiveConvId(firstConv.id);
-            if (typeof window !== 'undefined') {
-              window.history.replaceState(null, '', `/workspace?chat=${encodeURIComponent(firstConv.id)}`);
-            }
-            const convMsgs = (firstConv as unknown as { messages?: WorkspaceMessage[] }).messages;
-            if (Array.isArray(convMsgs) && convMsgs.length > 0) {
-              setMessages(convMsgs);
-            }
-          }
+          setConversations((prev) => {
+            const todayPending = (prev.Today || []).filter(
+              (c) => !Object.values(grouped).flat().some((g) => g.id === c.id)
+            );
+            return {
+              ...grouped,
+              Today: [...todayPending, ...(grouped.Today || [])],
+            };
+          });
         }
       })
       .catch(() => {

@@ -240,3 +240,14 @@ test('OTP validation performance & safety: non-blocking audit/metadata updates, 
   // 4. AdminLockScreen prevents duplicate submit while unlock verification is in flight
   assert.equal(lockScreen.includes("if (unlocking) {\n      return { ok: false, message: 'Verification already in progress.' };"), true);
 });
+
+test('Workspace: automatically creates a fresh empty conversation on login/entry without reopening old chats', () => {
+  const workspaceSrc = readRepo('frontend/src/app/workspace/page.tsx');
+  const authProviderSrc = readRepo('frontend/src/providers/AuthProvider.tsx');
+
+  assert.equal(authProviderSrc.includes("localStorage.setItem('cortexcode_start_new_chat', '1');"), true);
+  assert.equal(workspaceSrc.includes('autoCreateConvRef'), true);
+  assert.equal(workspaceSrc.includes('!forceNewChat && requestedChatId && requestedChatId !== DEFAULT_CONV_ID'), true);
+  assert.equal(workspaceSrc.includes("apiClient\n          .post('/api/conversations'"), true);
+  assert.equal(workspaceSrc.includes('const firstConv = Object.values(grouped).flat()[0];'), false);
+});
