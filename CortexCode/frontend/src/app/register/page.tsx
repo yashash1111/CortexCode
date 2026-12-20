@@ -163,7 +163,7 @@ export default function RegisterPage() {
       if (!oauthRes.token || !oauthRes.user?.email) {
         throw new Error('GitHub Sign-In popup did not return a valid verified session.');
       }
-      await loginWithFirebase(oauthRes.token);
+      await loginWithFirebase(oauthRes.token, oauthRes.githubAccessToken);
       router.replace('/workspace');
     } catch (err: unknown) {
       const apiErr = err as { response?: { data?: { error?: { message?: string } } }; message?: string };

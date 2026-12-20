@@ -56,7 +56,7 @@ function LoginContent() {
         setLoading(true);
         setError('');
         try {
-          await loginWithFirebase(res.token);
+          await loginWithFirebase(res.token, res.githubAccessToken);
           router.replace(redirectTarget);
         } catch (err: unknown) {
           const apiErr = err as { response?: { data?: { error?: { message?: string } } }; message?: string };
@@ -138,7 +138,7 @@ function LoginContent() {
       if (!oauthRes.token || !oauthRes.user?.email) {
         throw new Error('GitHub Sign-In popup did not return a valid verified session.');
       }
-      await loginWithFirebase(oauthRes.token);
+      await loginWithFirebase(oauthRes.token, oauthRes.githubAccessToken);
       router.replace(redirectTarget);
     } catch (err: unknown) {
       const apiErr = err as { response?: { data?: { error?: { message?: string } } }; message?: string };

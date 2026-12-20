@@ -38,7 +38,8 @@ test('OAuth: backend blocks Main Super Admin, secondary admins, and unverified/m
   const block = authServiceSrc.slice(idx, idx + 2200);
 
   assert.equal(block.includes('FirebaseAdminService.verifyIdToken'), true);
-  assert.equal(block.includes('decoded.email_verified !== true'), true);
+  assert.equal(block.includes('decoded.email_verified === true'), true);
+  assert.equal(block.includes('if (!emailVerified)'), true);
   assert.equal(block.includes('isMainSuperAdminEmail(rawEmail)'), true);
   assert.equal(block.includes("user.role !== 'USER'"), true);
   assert.equal(fbAdminSrc.includes('verifyIdToken'), true);

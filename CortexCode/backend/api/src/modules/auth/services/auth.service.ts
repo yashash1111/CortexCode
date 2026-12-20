@@ -234,7 +234,46 @@ export class AuthService {
     return this.issueSession(user);
   }
 
-  static async firebaseLogin(idToken: string) {
+  private static async resolveVerifiedGitHubEmail(
+    githubAccessToken: string,
+    expectedGithubUid?: string
+  ): Promise<{ email: string; verified: boolean } | null> {
+    try {
+      const headers = {
+        Authorization: `Bearer ${githubAccessToken.trim()}`,
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'CortexCode-Auth',
+      };
+      const [userRes, emailsRes] = await Promise.all([
+        fetch('https://api.github.com/user', { headers, signal: AbortSignal.timeout(6000) }),
+        fetch('https://api.github.com/user/emails', { headers, signal: AbortSignal.timeout(6000) }),
+      ]);
+      if (!userRes.ok || !emailsRes.ok) return null;
+      const ghUser = (await userRes.json()) as { id?: number | string };
+      if (expectedGithubUid && String(ghUser?.id || '') !== String(expectedGithubUid)) {
+        return null;
+      }
+      const emails = (await emailsRes.json()) as Array<{
+        email?: string;
+        primary?: boolean;
+        verified?: boolean;
+      }>;
+      if (!Array.isArray(emails)) return null;
+      const verifiedEmails = emails.filter((e) => e.verified === true && typeof e.email === 'string' && e.email.trim());
+      const nonNoreply = verifiedEmails.filter((e) => !e.email!.toLowerCase().endsWith('@users.noreply.github.com'));
+      const chosen =
+        nonNoreply.find((e) => e.primary) ||
+        nonNoreply[0] ||
+        verifiedEmails.find((e) => e.primary) ||
+        verifiedEmails[0];
+      if (!chosen?.email) return null;
+      return { email: chosen.email.trim().toLowerCase(), verified: true };
+    } catch {
+      return null;
+    }
+  }
+
+  static async firebaseLogin(idToken: string, githubAccessToken?: string) {
     if (!idToken || typeof idToken !== 'string' || !idToken.trim()) {
       throw new Error('Firebase ID token is required.');
     }
@@ -252,11 +291,23 @@ export class AuthService {
       throw err;
     }
 
-    const rawEmail = decoded.email?.trim().toLowerCase();
+    let rawEmail = decoded.email?.trim().toLowerCase();
+    let emailVerified = decoded.email_verified === true;
+
+    const signInProvider = decoded.firebase?.sign_in_provider;
+    if ((!rawEmail || !emailVerified) && signInProvider === 'github.com' && githubAccessToken?.trim()) {
+      const expectedGhUid = decoded.firebase?.identities?.['github.com']?.[0];
+      const ghResolved = await AuthService.resolveVerifiedGitHubEmail(githubAccessToken, expectedGhUid);
+      if (ghResolved) {
+        if (!rawEmail) rawEmail = ghResolved.email;
+        if (ghResolved.email === rawEmail) emailVerified = ghResolved.verified;
+      }
+    }
+
     if (!rawEmail) {
       throw new Error('OAuth provider did not return an email address.');
     }
-    if (decoded.email_verified !== true) {
+    if (!emailVerified) {
       throw new Error('OAuth email address must be verified before signing in.');
     }
 

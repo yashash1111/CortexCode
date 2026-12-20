@@ -55,7 +55,7 @@ interface AuthContextType {
   isAuthenticated: boolean;
   login: (email: string, password: string) => Promise<AdminOtpChallenge | void>;
   verifyAdminLoginOtp: (challengeToken: string, otp: string) => Promise<void>;
-  loginWithFirebase: (idToken: string) => Promise<void>;
+  loginWithFirebase: (idToken: string, githubAccessToken?: string) => Promise<void>;
   loginDemo: () => Promise<void>;
   register: (name: string, email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
@@ -288,10 +288,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const loginWithFirebase = async (idToken: string) => {
+  const loginWithFirebase = async (idToken: string, githubAccessToken?: string) => {
     setAuthStatus('initializing');
     try {
-      const response = await apiClient.post('/api/auth/firebase', { idToken });
+      const response = await apiClient.post('/api/auth/firebase', {
+        idToken,
+        ...(githubAccessToken ? { githubAccessToken } : {}),
+      });
       applyAuthResponse(response, undefined, 'OAuth login failed.');
     } catch (err) {
       setAuthStatus('unauthenticated');

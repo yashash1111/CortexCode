@@ -19,6 +19,7 @@ export interface FirebaseOAuthResult {
     photoURL: string;
   };
   token: string;
+  githubAccessToken?: string;
 }
 
 async function getFirebaseAuthInstance() {
@@ -103,6 +104,16 @@ async function formatOAuthResult(
     throw new Error("Selected account did not return a valid email address.");
   }
 
+  let githubAccessToken: string | undefined;
+  if (isGitHub) {
+    try {
+      const { GithubAuthProvider } = await import("firebase/auth");
+      githubAccessToken = GithubAuthProvider.credentialFromResult(result)?.accessToken || undefined;
+    } catch {
+      githubAccessToken = undefined;
+    }
+  }
+
   return {
     user: {
       displayName: result.user.displayName || userEmail.split("@")[0],
@@ -110,6 +121,7 @@ async function formatOAuthResult(
       photoURL: result.user.photoURL || "",
     },
     token: idToken,
+    ...(githubAccessToken ? { githubAccessToken } : {}),
   };
 }
 

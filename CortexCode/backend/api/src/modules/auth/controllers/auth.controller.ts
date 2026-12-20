@@ -336,7 +336,9 @@ export class AuthController {
   static async firebaseLogin(req: Request, res: Response) {
     try {
       const idToken = typeof req.body?.idToken === 'string' ? req.body.idToken : '';
-      const { user, accessToken, refreshToken } = await AuthService.firebaseLogin(idToken);
+      const githubAccessToken =
+        typeof req.body?.githubAccessToken === 'string' ? req.body.githubAccessToken : undefined;
+      const { user, accessToken, refreshToken } = await AuthService.firebaseLogin(idToken, githubAccessToken);
       setAuthCookies(res, accessToken, refreshToken);
 
       recordLoginSecurityEvent(req, user).catch(console.error);
