@@ -255,7 +255,9 @@ export async function signInWithGoogleFirebase(): Promise<FirebaseOAuthResult | 
 }
 
 // GitHub Sign-In Provider
-export async function signInWithGitHubFirebase(): Promise<FirebaseOAuthResult | null> {
+export async function signInWithGitHubFirebase(options?: {
+  includeRepoScope?: boolean;
+}): Promise<FirebaseOAuthResult | null> {
   if (typeof window === "undefined") {
     throw new Error("GitHub Sign-In is only supported in browser environments");
   }
@@ -268,6 +270,9 @@ export async function signInWithGitHubFirebase(): Promise<FirebaseOAuthResult | 
     const provider = new GithubAuthProvider();
     provider.addScope("user:email");
     provider.addScope("read:user");
+    if (options?.includeRepoScope) {
+      provider.addScope("repo");
+    }
     provider.setCustomParameters({ allow_signup: "true", prompt: "select_account" });
 
     try {

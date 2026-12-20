@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { ProtectedRoute } from '@/features/auth/ProtectedRoute';
 import { apiClient } from '@/lib/apiClient';
+import { signInWithGitHubFirebase } from '@/lib/firebase';
 import { useToast } from '@/providers/ToastProvider';
 
 interface GitHubAccountInfo {
@@ -69,11 +70,43 @@ function GitHubIntegrationInner({
       if (!url) throw new Error('Could not obtain GitHub authorization URL.');
       window.location.href = url;
     } catch (err: unknown) {
-      const apiErr = err as { response?: { data?: { error?: { message?: string } } }; message?: string };
-      const msg =
-        apiErr?.response?.data?.error?.message ||
-        apiErr?.message ||
-        'GitHub OAuth is unavailable. You can connect with a Personal Access Token below.';
+      const apiErr = err as {
+        response?: { status?: number; data?: { error?: { message?: string } } };
+        message?: string;
+      };
+      const backendMsg = apiErr?.response?.data?.error?.message || apiErr?.message || '';
+      const isServerOAuthUnconfigured =
+        apiErr?.response?.status === 503 || backendMsg.includes('GitHub OAuth App is not configured');
+
+      if (isServerOAuthUnconfigured) {
+        try {
+          const oauthRes = await signInWithGitHubFirebase({ includeRepoScope: true });
+          if (oauthRes?.githubAccessToken) {
+            const tokenRes = await apiClient.post(
+              '/api/github/connect-token',
+              { token: oauthRes.githubAccessToken },
+              { timeout: 20000 }
+            );
+            if (tokenRes.data?.success && tokenRes.data?.data) {
+              setAccount(tokenRes.data.data);
+              toast.showSuccess('GitHub Connected', `Connected as @${tokenRes.data.data.username}`);
+              return;
+            }
+          }
+          throw new Error('GitHub sign-in did not return an access token. You can also connect with a Personal Access Token below.');
+        } catch (fbErr: unknown) {
+          const fbMsg =
+            (fbErr as { response?: { data?: { error?: { message?: string } } }; message?: string })?.response?.data?.error
+              ?.message ||
+            (fbErr as { message?: string })?.message ||
+            'GitHub OAuth is unavailable. You can connect with a Personal Access Token below.';
+          setStatusError(fbMsg);
+          toast.showError('GitHub Connection Failed', fbMsg);
+          return;
+        }
+      }
+
+      const msg = backendMsg || 'GitHub OAuth is unavailable. You can connect with a Personal Access Token below.';
       setStatusError(msg);
       toast.showError('GitHub OAuth Unavailable', msg);
     } finally {
