@@ -343,6 +343,7 @@ export class AuthService {
     }
 
     let user = await prisma.user.findUnique({ where: { email: rawEmail } });
+    let isNewUser = false;
     if (user) {
       if (user.role !== 'USER') {
         const err: any = new Error('Administrative accounts must sign in with password and OTP verification.');
@@ -363,6 +364,7 @@ export class AuthService {
         },
       });
     } else {
+      isNewUser = true;
       const displayName =
         (typeof decoded.name === 'string' && decoded.name.trim()) || rawEmail.split('@')[0] || 'Developer';
       user = await prisma.user.create({
@@ -391,14 +393,14 @@ export class AuthService {
         },
         accessToken: null,
         refreshToken: null,
-        isNewUser: !user.createdAt || Date.now() - new Date(user.createdAt).getTime() < 5000,
+        isNewUser,
       };
     }
 
     return {
       requiresOtp: false as const,
       ...(await this.issueSession(user)),
-      isNewUser: !user.createdAt || Date.now() - new Date(user.createdAt).getTime() < 5000,
+      isNewUser,
     };
   }
 

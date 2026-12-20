@@ -22,37 +22,50 @@ export interface FirebaseOAuthResult {
   githubAccessToken?: string;
 }
 
+let cachedAuthPromise: Promise<import("firebase/auth").Auth> | null = null;
+
 async function getFirebaseAuthInstance() {
   if (!firebaseConfig.apiKey || !firebaseConfig.authDomain || !firebaseConfig.projectId) {
     throw new Error("Firebase OAuth is not configured (missing NEXT_PUBLIC_FIREBASE_API_KEY, AUTH_DOMAIN, or PROJECT_ID).");
   }
-  const { initializeApp, getApps, getApp } = await import("firebase/app");
-  const {
-    initializeAuth,
-    browserSessionPersistence,
-    inMemoryPersistence,
-    setPersistence,
-    getAuth,
-  } = await import("firebase/auth");
-
-  const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
-
-  let auth;
-  try {
-    auth = getAuth(app);
-  } catch {
-    auth = initializeAuth(app, {
-      persistence: browserSessionPersistence,
-    });
+  if (cachedAuthPromise) {
+    return cachedAuthPromise;
   }
 
-  try {
-    await setPersistence(auth, browserSessionPersistence);
-  } catch {
-    await setPersistence(auth, inMemoryPersistence);
-  }
+  cachedAuthPromise = (async () => {
+    const { initializeApp, getApps, getApp } = await import("firebase/app");
+    const {
+      initializeAuth,
+      browserSessionPersistence,
+      inMemoryPersistence,
+      setPersistence,
+      getAuth,
+    } = await import("firebase/auth");
 
-  return auth;
+    const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
+
+    let auth;
+    try {
+      auth = getAuth(app);
+    } catch {
+      auth = initializeAuth(app, {
+        persistence: browserSessionPersistence,
+      });
+    }
+
+    try {
+      await setPersistence(auth, browserSessionPersistence);
+    } catch {
+      await setPersistence(auth, inMemoryPersistence);
+    }
+
+    return auth;
+  })().catch((err) => {
+    cachedAuthPromise = null;
+    throw err;
+  });
+
+  return cachedAuthPromise;
 }
 
 async function resolveGitHubEmail(
@@ -70,6 +83,7 @@ async function resolveGitHubEmail(
           Authorization: `Bearer ${credential.accessToken}`,
           Accept: "application/vnd.github+json",
         },
+        signal: AbortSignal.timeout(4000),
       });
       if (res.ok) {
         const emails = (await res.json()) as Array<{
@@ -113,6 +127,7 @@ async function resolveGoogleEmail(
     if (cred?.accessToken) {
       const res = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
         headers: { Authorization: `Bearer ${cred.accessToken}` },
+        signal: AbortSignal.timeout(4000),
       });
       if (res.ok) {
         const profile = (await res.json()) as { email?: string };
@@ -230,7 +245,9 @@ export async function signInWithGoogleFirebase(): Promise<FirebaseOAuthResult | 
   try {
     const { GoogleAuthProvider, signInWithPopup, signInWithRedirect, signOut } = await import("firebase/auth");
     const auth = await getFirebaseAuthInstance();
-    await signOut(auth).catch(() => {});
+    if (auth.currentUser) {
+      await signOut(auth).catch(() => {});
+    }
 
     const provider = new GoogleAuthProvider();
     provider.addScope("email");
@@ -265,7 +282,9 @@ export async function signInWithGitHubFirebase(options?: {
   try {
     const { GithubAuthProvider, signInWithPopup, signInWithRedirect, signOut } = await import("firebase/auth");
     const auth = await getFirebaseAuthInstance();
-    await signOut(auth).catch(() => {});
+    if (auth.currentUser) {
+      await signOut(auth).catch(() => {});
+    }
 
     const provider = new GithubAuthProvider();
     provider.addScope("user:email");

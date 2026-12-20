@@ -1,12 +1,13 @@
 'use client';
 
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   apiClient,
   clearStoredAuthTokens,
   persistAuthTokens,
   readStoredRefreshToken,
+  readValidAccessToken,
 } from '@/lib/apiClient';
 import { signOutFirebase } from '@/lib/firebase';
 import { useToast } from '@/providers/ToastProvider';
@@ -111,6 +112,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [authStatus, setAuthStatus] = useState<AuthStatus>('initializing');
   const loading = authStatus === 'initializing';
   const router = useRouter();
+  const authEpochRef = useRef(0);
 
   // Hydrate cached user immediately for smooth UI while checkAuth validates with backend
   useEffect(() => {
@@ -124,8 +126,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Verify existing session on startup (apiClient auto-refreshes expired access tokens via singleFlightRefresh)
   const checkAuth = useCallback(async () => {
+    const epochAtStart = authEpochRef.current;
     try {
       const response = await apiClient.get('/api/auth/me', { timeout: 15000 });
+      if (epochAtStart !== authEpochRef.current) return;
       if (response.data?.success && response.data?.data?.user) {
         const currentUser = response.data.data.user;
         setUser(currentUser);
@@ -137,6 +141,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setAuthStatus('unauthenticated');
       }
     } catch (err: unknown) {
+      if (epochAtStart !== authEpochRef.current) return;
       const status = (err as { response?: { status?: number } })?.response?.status;
       if (status === 401 || status === 403 || status === 423) {
         // Definitive auth rejection (refresh failed, session revoked, or account suspended)
@@ -144,9 +149,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setUser(null);
         setAuthStatus('unauthenticated');
       } else {
-        // Transient network error or Render cold-start timeout: preserve cached user if available
+        // Transient network error or Render cold-start timeout: preserve cached user only if session evidence exists
         const cached = readCachedUser();
-        if (cached) {
+        const hasSessionProof = Boolean(
+          readValidAccessToken() ||
+          readStoredRefreshToken() ||
+          (typeof window !== 'undefined' && sessionStorage.getItem(SESSION_ACTIVE_KEY) === '1')
+        );
+        if (cached && hasSessionProof) {
           setUser(cached);
           setAuthStatus('authenticated');
         } else {
@@ -162,6 +172,42 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       void checkAuth();
     });
   }, [checkAuth]);
+
+  // Cross-tab authentication state synchronization
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === 'cortexcode_logout_at' && event.newValue) {
+        authEpochRef.current += 1;
+        clearStoredSession();
+        setUser(null);
+        setAuthStatus('unauthenticated');
+        router.replace('/login');
+        return;
+      }
+      if (event.key === 'cortexcode_user') {
+        if (event.newValue) {
+          try {
+            const parsed = JSON.parse(event.newValue) as User;
+            if (parsed?.email) {
+              authEpochRef.current += 1;
+              setUser(parsed);
+              setAuthStatus('authenticated');
+              refreshRealtimeSocketAuth();
+            }
+          } catch {
+            // ignore malformed JSON
+          }
+        } else if (!sessionStorage.getItem('cortexcode_user')) {
+          authEpochRef.current += 1;
+          setUser(null);
+          setAuthStatus('unauthenticated');
+        }
+      }
+    };
+    window.addEventListener('storage', handleStorage);
+    return () => window.removeEventListener('storage', handleStorage);
+  }, [router]);
 
   useEffect(() => {
     if (authStatus !== 'authenticated') return;
@@ -227,21 +273,28 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [user?.email]);
 
-  const applyAuthResponse = (
-    response: { data?: { success?: boolean; error?: { message?: string }; data?: { user?: User; accessToken?: string; refreshToken?: string } } },
+  const applyAuthResponse = useCallback((
+    response: { data?: { success?: boolean; error?: { message?: string }; data?: { user?: User; accessToken?: string; refreshToken?: string }; user?: User; accessToken?: string; refreshToken?: string } },
     fallbackUser?: { name: string; email: string },
     failureMsg = 'Authentication failed.'
   ) => {
-    if (response.data?.success && response.data?.data?.user) {
-      const authenticatedUser = response.data.data.user || fallbackUser;
-      const token =
-        typeof response.data?.data?.accessToken === 'string' && response.data.data.accessToken.trim()
-          ? response.data.data.accessToken.trim()
-          : undefined;
-      const refreshTok =
-        typeof response.data?.data?.refreshToken === 'string' && response.data.data.refreshToken.trim()
-          ? response.data.data.refreshToken.trim()
-          : undefined;
+    const payloadData = response.data?.data;
+    const resolvedUser = payloadData?.user ?? response.data?.user;
+    const resolvedSuccess = Boolean(response.data?.success || resolvedUser);
+
+    if (resolvedSuccess && resolvedUser) {
+      const authenticatedUser = resolvedUser || fallbackUser;
+      const rawAccess = payloadData?.accessToken ?? response.data?.accessToken;
+      const rawRefresh = payloadData?.refreshToken ?? response.data?.refreshToken;
+      const token = typeof rawAccess === 'string' && rawAccess.trim() ? rawAccess.trim() : undefined;
+      const refreshTok = typeof rawRefresh === 'string' && rawRefresh.trim() ? rawRefresh.trim() : undefined;
+
+      if (!token && !readValidAccessToken()) {
+        setAuthStatus('unauthenticated');
+        throw new Error(failureMsg);
+      }
+
+      authEpochRef.current += 1;
       persistSessionData(authenticatedUser, token, refreshTok);
       setUser(authenticatedUser);
       setAuthStatus('authenticated');
@@ -259,9 +312,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setAuthStatus('unauthenticated');
       throw new Error(response.data?.error?.message || failureMsg);
     }
-  };
+  }, [toast]);
 
-  const login = async (email: string, password: string): Promise<AdminOtpChallenge | void> => {
+  const login = useCallback(async (email: string, password: string): Promise<AdminOtpChallenge | void> => {
     setAuthStatus('initializing');
     try {
       const response = await apiClient.post('/api/auth/login', { email, password }, { timeout: 45000 });
@@ -280,9 +333,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setAuthStatus('unauthenticated');
       throw err;
     }
-  };
+  }, [applyAuthResponse]);
 
-  const verifyAdminLoginOtp = async (challengeToken: string, otp: string) => {
+  const verifyAdminLoginOtp = useCallback(async (challengeToken: string, otp: string) => {
     setAuthStatus('initializing');
     try {
       const response = await apiClient.post('/api/auth/admin-login/verify-otp', {
@@ -294,9 +347,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setAuthStatus('unauthenticated');
       throw err;
     }
-  };
+  }, [applyAuthResponse]);
 
-  const verifyOAuthOtp = async (challengeToken: string, otp: string) => {
+  const verifyOAuthOtp = useCallback(async (challengeToken: string, otp: string) => {
     setAuthStatus('initializing');
     try {
       const response = await apiClient.post('/api/auth/oauth/verify-otp', {
@@ -308,9 +361,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setAuthStatus('unauthenticated');
       throw err;
     }
-  };
+  }, [applyAuthResponse]);
 
-  const loginWithFirebase = async (idToken: string, githubAccessToken?: string): Promise<AdminOtpChallenge | void> => {
+  const loginWithFirebase = useCallback(async (idToken: string, githubAccessToken?: string): Promise<AdminOtpChallenge | void> => {
     setAuthStatus('initializing');
     try {
       const response = await apiClient.post('/api/auth/firebase', {
@@ -332,9 +385,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setAuthStatus('unauthenticated');
       throw err;
     }
-  };
+  }, [applyAuthResponse]);
 
-  const loginDemo = async () => {
+  const loginDemo = useCallback(async () => {
     setAuthStatus('initializing');
     try {
       const response = await apiClient.post('/api/auth/demo-login', undefined, { timeout: 45000 });
@@ -343,9 +396,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setAuthStatus('unauthenticated');
       throw err;
     }
-  };
+  }, [applyAuthResponse]);
 
-  const register = async (name: string, email: string, password: string) => {
+  const register = useCallback(async (name: string, email: string, password: string) => {
     setAuthStatus('initializing');
     try {
       const response = await apiClient.post('/api/auth/register', { name, email, password }, { timeout: 45000 });
@@ -354,7 +407,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setAuthStatus('unauthenticated');
       throw err;
     }
-  };
+  }, [applyAuthResponse]);
 
   const completeInterviewerLogin = useCallback(async (token: string) => {
     setAuthStatus('initializing');
@@ -371,8 +424,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [applyAuthResponse]);
 
-  const logout = async () => {
+  const logout = useCallback(async () => {
     const refreshTok = readStoredRefreshToken();
+    authEpochRef.current += 1;
     try {
       await Promise.race([
         Promise.all([
@@ -389,10 +443,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } finally {
       setUser(null);
       clearStoredSession();
+      if (typeof window !== 'undefined') {
+        try {
+          localStorage.setItem('cortexcode_logout_at', String(Date.now()));
+        } catch { /* ignore */ }
+      }
       setAuthStatus('unauthenticated');
       router.replace('/login');
     }
-  };
+  }, [router]);
 
   const setUserProfile = useCallback((userData: Partial<User>) => {
     setUser(prev => {

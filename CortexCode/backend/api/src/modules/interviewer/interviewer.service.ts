@@ -7,6 +7,7 @@ import { isMainSuperAdminEmail } from '../admin/services/adminHierarchy';
 import { disconnectUserSockets } from '../realtime/socket.service';
 import { invalidateAuthSessionCache } from '../../middleware/auth.middleware';
 import { hashPassword } from '../../shared/utils/password';
+import { getPublicAppUrl } from '../../utils/appUrl';
 
 export interface InterviewerInviteInput {
   email: string;
@@ -18,7 +19,7 @@ export interface InterviewerInviteInput {
 }
 
 function buildOneClickLoginUrl(rawToken: string): string {
-  const baseUrl = (process.env.FRONTEND_URL || 'http://localhost:3000').replace(/\/+$/, '');
+  const baseUrl = getPublicAppUrl().replace(/\/+$/, '');
   return `${baseUrl}/interviewer/login?token=${encodeURIComponent(rawToken)}`;
 }
 

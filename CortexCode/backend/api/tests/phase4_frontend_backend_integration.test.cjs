@@ -177,3 +177,44 @@ test('Profile performance & Customize Cover: supports gradients, compressed imag
   assert.equal(profileUiSrc.includes('compressCoverImage'), true);
   assert.equal(profileUiSrc.includes('Reset to Default'), true);
 });
+
+test('Auth, OAuth, One-Click Login & Email Delivery: envelope, race guard, welcome email, and password reset', () => {
+  const interviewerCtrl = readRepo('backend/api/src/modules/interviewer/interviewer.controller.ts');
+  const interviewerSvc = readRepo('backend/api/src/modules/interviewer/interviewer.service.ts');
+  const authCtrl = readRepo('backend/api/src/modules/auth/controllers/auth.controller.ts');
+  const authSvc = readRepo('backend/api/src/modules/auth/services/auth.service.ts');
+  const emailDispatcher = readRepo('backend/api/src/modules/notifications/services/emailDispatcher.service.ts');
+  const authProvider = readRepo('frontend/src/providers/AuthProvider.tsx');
+  const firebaseClient = readRepo('frontend/src/lib/firebase.ts');
+  const forgotPwdPage = readRepo('frontend/src/app/forgot-password/page.tsx');
+
+  // 1. One-click interviewer login returns canonical { success: true, data: { user, accessToken, refreshToken } } and public app URL
+  assert.equal(interviewerCtrl.includes('success: true,'), true);
+  assert.equal(interviewerCtrl.includes("redirectTo: '/interviewer'"), true);
+  assert.equal(interviewerSvc.includes('getPublicAppUrl()'), true);
+  assert.equal(interviewerSvc.includes("process.env.FRONTEND_URL || 'http://localhost:3000'"), false);
+
+  // 2. AuthProvider guards against stale checkAuth() race, syncs tabs via storage, and verifies token before success toast
+  assert.equal(authProvider.includes('authEpochRef'), true);
+  assert.equal(authProvider.includes("event.key === 'cortexcode_logout_at'"), true);
+  assert.equal(authProvider.includes('if (!token && !readValidAccessToken())'), true);
+
+  // 3. Firebase client caches auth instance, skips unnecessary signOut, and enforces provider fetch timeouts
+  assert.equal(firebaseClient.includes('cachedAuthPromise'), true);
+  assert.equal(firebaseClient.includes('if (auth.currentUser)'), true);
+  assert.equal(firebaseClient.includes('AbortSignal.timeout(4000)'), true);
+
+  // 4. OAuth new users trigger idempotent welcome email; forgotPassword guards suspended accounts and cleans up on send failure
+  assert.equal(authSvc.includes('let isNewUser = false;'), true);
+  assert.equal(authCtrl.includes('if (result.isNewUser)'), true);
+  assert.equal(authCtrl.includes("eventId: `auth_welcome_${user.id}`"), true);
+  assert.equal(authCtrl.includes("user.accountStatus !== 'suspended'"), true);
+
+  // 5. EmailDispatcher resolves Gmail From on Resend sandbox fallback, retries SMTP with 465 fallback, and bounds Resend HTTP fetch
+  assert.equal(emailDispatcher.includes('resolveSmtpFrom'), true);
+  assert.equal(emailDispatcher.includes('sendViaSmtpWithFallback'), true);
+  assert.equal(emailDispatcher.includes('AbortSignal.timeout(10000)'), true);
+
+  // 6. Forgot password UI preserves privacy-preserving response text
+  assert.equal(forgotPwdPage.includes('If an account with that email exists'), true);
+});

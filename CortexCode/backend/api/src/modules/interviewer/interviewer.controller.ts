@@ -90,6 +90,14 @@ export class InterviewerController {
       });
 
       return res.json({
+        success: true,
+        message: 'Interviewer login successful.',
+        data: {
+          user: result.user,
+          accessToken: result.accessToken,
+          refreshToken: result.refreshToken,
+          redirectTo: '/interviewer',
+        },
         user: result.user,
         accessToken: result.accessToken,
         refreshToken: result.refreshToken,

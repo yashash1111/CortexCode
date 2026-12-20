@@ -16,6 +16,7 @@ export default function ForgotPasswordPage() {
 
   const [email, setEmail] = useState('');
   const [submitted, setSubmitted] = useState(false);
+  const [submittedMessage, setSubmittedMessage] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
@@ -38,7 +39,10 @@ export default function ForgotPasswordPage() {
       const res = await apiClient.post('/api/auth/forgot-password', { email });
       const expiresAt = res.data?.data?.expiresAt as string | undefined;
       if (expiresAt) setOtpExpiresAt(expiresAt);
-      toast.showSuccess('Reset Code Sent', `Check ${email} for your 6-digit OTP (valid 30s).`);
+      const serverMsg =
+        res.data?.message ||
+        'If an account with that email exists, a 6-digit reset OTP and link have been sent.';
+      toast.showSuccess('Password Reset Requested', serverMsg);
       return { ok: true, expiresAt, cooldownSeconds: 30 };
     } catch (err: unknown) {
       const msg = getApiErrMsg(err, 'Failed to send reset code.');
@@ -58,8 +62,12 @@ export default function ForgotPasswordPage() {
       const res = await apiClient.post('/api/auth/forgot-password', { email });
       const expiresAt = res.data?.data?.expiresAt as string | undefined;
       if (expiresAt) setOtpExpiresAt(expiresAt);
+      const serverMsg =
+        res.data?.message ||
+        'If an account with that email exists, a 6-digit reset OTP and link have been sent.';
+      setSubmittedMessage(serverMsg);
       setSubmitted(true);
-      toast.showSuccess('Reset Instructions Sent', `Check ${email} for your 6-digit OTP (valid 30s).`);
+      toast.showSuccess('Password Reset Requested', serverMsg);
     } catch (err: unknown) {
       const msg = getApiErrMsg(err, 'Unable to send reset instructions right now. Please try again.');
       setError(msg);
@@ -143,7 +151,7 @@ export default function ForgotPasswordPage() {
           <h1 className="text-2xl font-black mb-1 text-[var(--text-primary)]">Password Recovery</h1>
           <p className="text-[var(--text-muted)] text-xs font-medium">
             {submitted
-              ? `Enter the 6-digit code sent to ${email}`
+              ? submittedMessage || 'If an account with that email exists, check your inbox for your 6-digit code and reset link.'
               : 'Enter your email address to receive a 6-digit verification code'}
           </p>
         </div>

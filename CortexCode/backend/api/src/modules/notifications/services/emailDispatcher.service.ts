@@ -261,6 +261,53 @@ export class EmailDispatcherService {
     await new Promise((resolve) => setTimeout(resolve, ms));
   }
 
+  private static resolveSmtpFrom(
+    cfg: ReturnType<typeof getEmailProviderConfig>,
+    hostname: string
+  ): string {
+    if (
+      hostname === 'smtp.gmail.com' &&
+      cfg.gmailUser &&
+      cfg.from.toLowerCase().includes('onboarding@resend.dev')
+    ) {
+      return `CortexCode <${cfg.gmailUser}>`;
+    }
+    return cfg.from;
+  }
+
+  private static async sendViaSmtpWithFallback(
+    input: EmailDispatchInput,
+    cfg: ReturnType<typeof getEmailProviderConfig>,
+    smtp: NonNullable<Awaited<ReturnType<typeof getSmtpTransporter>>>
+  ): Promise<EmailDispatchResult> {
+    const fromAddr = this.resolveSmtpFrom(cfg, smtp.hostname);
+    let lastSmtpResult: EmailDispatchResult = {
+      success: false,
+      provider: smtp.provider,
+      error: 'SMTP delivery failed',
+    };
+    for (let attempt = 1; attempt <= this.MAX_RETRIES; attempt++) {
+      lastSmtpResult = await this.sendViaSmtp(input, fromAddr, smtp.transporter, smtp.provider);
+      if (lastSmtpResult.success) return lastSmtpResult;
+      if (attempt < this.MAX_RETRIES) {
+        await this.sleep(400 * Math.pow(2, attempt - 1));
+      }
+    }
+
+    // If port 587 failed (e.g. outbound 587 blocked on host), try SMTPS port 465 over IPv4 for supported hosts
+    if (smtp.port === 587 && (smtp.hostname === 'smtp.gmail.com' || smtp.hostname === 'smtp.resend.com')) {
+      console.warn(`[EmailDispatcher] Port 587 failed for ${smtp.hostname}; retrying over SMTPS port 465 (IPv4)`);
+      const smtps = await getSmtpTransporter(465).catch(() => null);
+      if (smtps) {
+        const smtpsRes = await this.sendViaSmtp(input, fromAddr, smtps.transporter, smtps.provider);
+        if (smtpsRes.success) return smtpsRes;
+        lastSmtpResult = smtpsRes;
+      }
+    }
+
+    return lastSmtpResult;
+  }
+
   /**
    * Dispatches an email using EITHER Resend HTTP API OR Nodemailer SMTP (never both for the same eventId),
    * with automatic retries on transient failures and structured server-side logging.
@@ -330,7 +377,7 @@ export class EmailDispatcherService {
         });
         if (fallbackSmtp && fallbackSmtp.provider === 'smtp') {
           console.info(`[EmailDispatcher] Falling back to ${fallbackSmtp.provider} (${fallbackSmtp.hostname}:${fallbackSmtp.port}) for ${input.to}`);
-          return this.sendViaSmtp(input, cfg.from, fallbackSmtp.transporter, 'smtp');
+          return this.sendViaSmtpWithFallback(input, cfg, fallbackSmtp);
         }
       }
       return lastResult;
@@ -341,31 +388,7 @@ export class EmailDispatcherService {
       return null;
     });
     if (smtp) {
-      let lastSmtpResult: EmailDispatchResult = {
-        success: false,
-        provider: smtp.provider,
-        error: 'SMTP delivery failed',
-      };
-      for (let attempt = 1; attempt <= this.MAX_RETRIES; attempt++) {
-        lastSmtpResult = await this.sendViaSmtp(input, cfg.from, smtp.transporter, smtp.provider);
-        if (lastSmtpResult.success) return lastSmtpResult;
-        if (attempt < this.MAX_RETRIES) {
-          await this.sleep(400 * Math.pow(2, attempt - 1));
-        }
-      }
-
-      // If port 587 failed (e.g. outbound 587 blocked on host), try SMTPS port 465 over IPv4 for supported hosts
-      if (smtp.port === 587 && (smtp.hostname === 'smtp.gmail.com' || smtp.hostname === 'smtp.resend.com')) {
-        console.warn(`[EmailDispatcher] Port 587 failed for ${smtp.hostname}; retrying over SMTPS port 465 (IPv4)`);
-        const smtps = await getSmtpTransporter(465).catch(() => null);
-        if (smtps) {
-          const smtpsRes = await this.sendViaSmtp(input, cfg.from, smtps.transporter, smtps.provider);
-          if (smtpsRes.success) return smtpsRes;
-          lastSmtpResult = smtpsRes;
-        }
-      }
-
-      return lastSmtpResult;
+      return this.sendViaSmtpWithFallback(input, cfg, smtp);
     }
 
     await prisma.notificationDeliveryLog.upsert({
@@ -425,6 +448,7 @@ export class EmailDispatcherService {
           'Idempotency-Key': input.eventId,
         },
         body: JSON.stringify(body),
+        signal: AbortSignal.timeout(10000),
       });
 
       const data = (await res.json().catch(() => ({}))) as { id?: string; message?: string; name?: string };

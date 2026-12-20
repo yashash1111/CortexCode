@@ -411,6 +411,20 @@ export class AuthController {
       const { user, accessToken, refreshToken } = result;
       setAuthCookies(res, accessToken!, refreshToken!);
 
+      if (result.isNewUser) {
+        void NotificationService.notify({
+          userId: user.id,
+          eventId: `auth_welcome_${user.id}`,
+          type: 'system',
+          category: 'auth',
+          title: 'Welcome to CortexCode',
+          content: 'Your account is active. Explore your workspace and configure your notification preferences.',
+          link: '/workspace',
+          critical: true,
+          email: buildWelcomeEmail(user.name),
+        }).catch(console.error);
+      }
+
       recordLoginSecurityEvent(req, user).catch(console.error);
       emitRealtimeEvent({
         eventId: `user_login_${user.id}_${Date.now()}`,
@@ -636,11 +650,11 @@ export class AuthController {
       const normalizedEmail = data.email.trim().toLowerCase();
       const user = await prisma.user.findUnique({
         where: { email: normalizedEmail },
-        select: { id: true, name: true, email: true },
+        select: { id: true, name: true, email: true, accountStatus: true },
       });
 
       let expiresAtIso: string | undefined;
-      if (user) {
+      if (user && user.accountStatus !== 'suspended') {
         const challenge = await AuthChallengeService.issueChallenge({
           userId: user.id,
           email: user.email,
@@ -674,6 +688,12 @@ export class AuthController {
         });
 
         if (!emailRes.success) {
+          await prisma.authChallenge
+            .updateMany({
+              where: { id: challenge.challengeId, consumedAt: null, invalidatedAt: null },
+              data: { invalidatedAt: new Date() },
+            })
+            .catch(() => {});
           return res.status(503).json({
             success: false,
             error: { message: 'Email delivery service is temporarily unavailable. Please try again shortly.' },
