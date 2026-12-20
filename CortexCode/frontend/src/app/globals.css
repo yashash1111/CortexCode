@@ -729,9 +729,14 @@ body {
 }
 
 /* Keyboard Focus Visibility */
-:where(button, a, input, select, textarea, [tabindex]):focus-visible {
+:where(button, a, select, [tabindex]):focus-visible {
   outline: 2px solid var(--focus-ring, #2563EB);
   outline-offset: 2px;
+}
+
+input:focus-visible,
+textarea:focus-visible {
+  outline: none;
 }
 
 /* Respect Reduced Motion Accessibility Preferences */

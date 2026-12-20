@@ -44,6 +44,18 @@ function computeDateGroup(date: Date): ConversationItemDTO['group'] {
   return 'Older';
 }
 
+const SAFE_MESSAGE_SELECT = {
+  id: true,
+  role: true,
+  content: true,
+  mode: true,
+  provider: true,
+  model: true,
+  attachments: true,
+  feedback: true,
+  createdAt: true,
+} as const;
+
 function toMessageDTO(msg: {
   id: string;
   role: string;
@@ -189,7 +201,7 @@ export class ConversationService {
         model: model || 'CortexCode AI (GPT-4o)',
         archived: false,
       },
-      include: { messages: true },
+      include: { messages: { select: SAFE_MESSAGE_SELECT } },
     });
     return toConversationDTO(conv);
   }
@@ -200,6 +212,7 @@ export class ConversationService {
       include: {
         messages: {
           orderBy: { createdAt: 'asc' },
+          select: SAFE_MESSAGE_SELECT,
         },
       },
     });
@@ -228,7 +241,7 @@ export class ConversationService {
         ...(data.model !== undefined ? { model: data.model } : {}),
       },
       include: {
-        messages: { orderBy: { createdAt: 'asc' } },
+        messages: { orderBy: { createdAt: 'asc' }, select: SAFE_MESSAGE_SELECT },
       },
     });
     return toConversationDTO(updated);
@@ -264,6 +277,7 @@ export class ConversationService {
         include: {
           messages: {
             orderBy: { createdAt: 'asc' },
+            select: SAFE_MESSAGE_SELECT,
           },
         },
       });
@@ -277,7 +291,7 @@ export class ConversationService {
             title: autoTitle,
             model: 'CortexCode AI (GPT-4o)',
           },
-          include: { messages: true },
+          include: { messages: { select: SAFE_MESSAGE_SELECT } },
         });
       } else if (conv.messages.length === 0 || conv.title === 'New Conversation' || conv.title === 'New Chat') {
         const autoTitle = trimmed.split(/\s+/).slice(0, 6).join(' ').slice(0, 60) || conv.title;
@@ -301,6 +315,7 @@ export class ConversationService {
           mode: activeMode,
           ...(params.attachments ? { attachments: params.attachments as any } : {}),
         },
+        select: SAFE_MESSAGE_SELECT,
       });
 
       await tx.conversation.update({
@@ -341,6 +356,7 @@ export class ConversationService {
           model: params.model,
           ...(params.attachments ? { attachments: params.attachments as any } : {}),
         },
+        select: SAFE_MESSAGE_SELECT,
       });
       await tx.conversation.update({
         where: { id: params.conversationId },

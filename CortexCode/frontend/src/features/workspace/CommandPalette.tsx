@@ -209,13 +209,13 @@ export default function CommandPalette({
         <div
           style={{
             backgroundColor: isLight ? '#FFFFFF' : '#0F172A',
-            borderColor: isLight ? '#E2E8F0' : 'rgba(56, 189, 248, 0.28)',
+            borderColor: isLight ? '#E2E8F0' : 'rgba(255, 255, 255, 0.14)',
           }}
-          className="w-full rounded-2xl border shadow-[0_20px_50px_rgba(0,0,0,0.35)] flex items-center px-4 py-3.5 gap-3"
+          className="w-full rounded-2xl border focus-within:border-slate-400/50 shadow-[0_20px_50px_rgba(0,0,0,0.35)] flex items-center px-4 py-3.5 gap-3 transition-colors"
         >
           <Search
             size={17}
-            className={isLight ? 'text-slate-400 shrink-0' : 'text-[#38BDF8] shrink-0'}
+            className={isLight ? 'text-slate-400 shrink-0' : 'text-slate-400 shrink-0'}
           />
           <input
             ref={inputRef}
@@ -224,7 +224,7 @@ export default function CommandPalette({
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleInputKeyDown}
             placeholder="Ask CortexCode..."
-            className={`w-full bg-transparent text-sm font-medium outline-none ${
+            className={`w-full bg-transparent text-sm font-medium outline-none focus:outline-none focus-visible:outline-none ${
               isLight
                 ? 'text-slate-900 placeholder-slate-400'
                 : 'text-[#F8FAFC] placeholder-slate-400'

@@ -190,7 +190,7 @@ export default function Sidebar({
                 value={searchQuery}
                 onChange={(e) => onSearchChange(autoCapitalizeSentences(e.target.value))}
                 placeholder="Ask CortexCode..."
-                className="w-full px-3 py-2 pl-8 pr-7 bg-[var(--input-bg)] border border-[var(--border-default)] rounded-xl text-xs text-[var(--text-primary)] placeholder-[var(--input-placeholder)] focus:outline-none focus:border-[var(--accent-primary)] transition-colors"
+                className="w-full px-3 py-2 pl-8 pr-7 bg-[var(--input-bg)] border border-[var(--border-default)] rounded-xl text-xs text-[var(--text-primary)] placeholder-[var(--input-placeholder)] focus:outline-none focus-visible:outline-none focus:border-[var(--border-strong)] transition-colors"
               />
               <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
               {searchQuery && (

@@ -80,6 +80,7 @@ export class GitHubClient {
         Accept: 'application/json',
       },
       body: JSON.stringify({ client_id: clientId, client_secret: clientSecret, code }),
+      signal: AbortSignal.timeout(8_000),
     });
 
     const data = await response.json();
@@ -92,6 +93,7 @@ export class GitHubClient {
   static async getAuthenticatedUser(token: string): Promise<GitHubUser> {
     const response = await fetch(`${this.API_BASE_URL}/user`, {
       headers: this.buildHeaders(token),
+      signal: AbortSignal.timeout(6_000),
     });
     await this.handleResponse(response, 'getAuthenticatedUser');
     return response.json();
@@ -100,9 +102,41 @@ export class GitHubClient {
   static async getRepositories(token: string): Promise<GitHubRepository[]> {
     const response = await fetch(`${this.API_BASE_URL}/user/repos?per_page=100&sort=updated`, {
       headers: this.buildHeaders(token),
+      signal: AbortSignal.timeout(6_000),
     });
     await this.handleResponse(response, 'getRepositories');
     return response.json();
+  }
+
+  static async getRecentCommits(
+    owner: string,
+    repo: string,
+    token?: string,
+    perPage = 5
+  ): Promise<Array<{ sha: string; commit?: { message?: string; author?: { name?: string; date?: string } } }>> {
+    const response = await fetch(
+      `${this.API_BASE_URL}/repos/${owner}/${repo}/commits?per_page=${perPage}`,
+      {
+        headers: this.buildHeaders(token),
+        signal: AbortSignal.timeout(5_000),
+      }
+    );
+    await this.handleResponse(response, `getRecentCommits(${owner}/${repo})`);
+    return response.json();
+  }
+
+  static async getReadme(owner: string, repo: string, token?: string): Promise<string | null> {
+    const response = await fetch(`${this.API_BASE_URL}/repos/${owner}/${repo}/readme`, {
+      headers: this.buildHeaders(token),
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (response.status === 404) return null;
+    await this.handleResponse(response, `getReadme(${owner}/${repo})`);
+    const data = await response.json();
+    if (data?.encoding === 'base64' && typeof data.content === 'string') {
+      return Buffer.from(data.content, 'base64').toString('utf-8').slice(0, 2500);
+    }
+    return null;
   }
 
   static async getRepository(owner: string, repo: string, token?: string): Promise<any> {

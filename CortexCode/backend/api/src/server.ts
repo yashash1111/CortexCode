@@ -27,9 +27,26 @@ const httpServer = http.createServer(app);
 initSocketServer(httpServer);
 attachRedisWorkerLifecycle();
 
+async function ensureCriticalSchemaColumns() {
+  try {
+    await prisma.$executeRawUnsafe(`
+      ALTER TABLE "Message"
+        ADD COLUMN IF NOT EXISTS "feedbackContentType" TEXT,
+        ADD COLUMN IF NOT EXISTS "feedbackUpdatedAt" TIMESTAMP(3);
+    `);
+    await prisma.$executeRawUnsafe(`
+      CREATE INDEX IF NOT EXISTS "Message_feedback_feedbackUpdatedAt_idx"
+        ON "Message"("feedback", "feedbackUpdatedAt");
+    `);
+  } catch (err: any) {
+    console.warn('[SchemaGuard] Non-fatal startup schema check failed:', err?.message || err);
+  }
+}
+
 httpServer.listen(Number(PORT), '0.0.0.0', async () => {
   console.log(`Server is running on port ${PORT} (HTTP + Socket.IO)`);
   void prisma.$queryRaw`SELECT 1`.catch(() => {});
+  void ensureCriticalSchemaColumns();
   void refreshInfraHealthSnapshot().catch(() => {});
   const started = await initBackgroundWorkers();
   if (!started) {

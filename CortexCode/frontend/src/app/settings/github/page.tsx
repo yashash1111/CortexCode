@@ -16,6 +16,7 @@ import {
 import { ProtectedRoute } from '@/features/auth/ProtectedRoute';
 import { apiClient } from '@/lib/apiClient';
 import { signInWithGitHubFirebase } from '@/lib/firebase';
+import { getRealtimeSocket, type RealtimeAdminEvent } from '@/lib/socketClient';
 import { useToast } from '@/providers/ToastProvider';
 
 interface GitHubAccountInfo {
@@ -37,6 +38,7 @@ function GitHubIntegrationInner({
   const toast = useToast();
   const [loading, setLoading] = useState(true);
   const [account, setAccount] = useState<GitHubAccountInfo | null>(null);
+  const [serverOAuthConfigured, setServerOAuthConfigured] = useState<boolean | null>(null);
   const [oauthLoading, setOauthLoading] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
   const [patToken, setPatToken] = useState('');
@@ -46,8 +48,11 @@ function GitHubIntegrationInner({
   const loadAccount = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await apiClient.get('/api/github/account', { timeout: 15000 });
+      const res = await apiClient.get('/api/github/account', { timeout: 10000 });
       setAccount(res.data?.data || null);
+      if (typeof res.data?.oauthConfigured === 'boolean') {
+        setServerOAuthConfigured(res.data.oauthConfigured);
+      }
     } catch {
       setAccount(null);
     } finally {
@@ -58,17 +63,57 @@ function GitHubIntegrationInner({
   useEffect(() => {
     queueMicrotask(() => {
       void loadAccount();
+      if (isSuccess) {
+        toast.showSuccess('GitHub Connected', 'Your GitHub account is connected and synced with AI Chat.');
+      } else if (errorMsg) {
+        toast.showError('GitHub Connection Failed', errorMsg);
+      }
     });
+  }, [loadAccount, isSuccess, errorMsg, toast]);
+
+  useEffect(() => {
+    const socket = getRealtimeSocket();
+    if (!socket) return;
+    const onRealtime = (evt: RealtimeAdminEvent) => {
+      const data = evt?.data as { githubConnected?: boolean; username?: string } | undefined;
+      if (typeof data?.githubConnected === 'boolean') {
+        void loadAccount();
+      }
+    };
+    socket.on('realtime:event', onRealtime);
+    return () => {
+      socket.off('realtime:event', onRealtime);
+    };
   }, [loadAccount]);
 
   const handleOAuthConnect = async () => {
     setOauthLoading(true);
     setStatusError(null);
     try {
-      const res = await apiClient.get('/api/github/connect', { timeout: 15000 });
-      const url = res.data?.data?.url;
-      if (!url) throw new Error('Could not obtain GitHub authorization URL.');
-      window.location.href = url;
+      // Skip wasted /api/github/connect round-trip when server OAuth App env vars are not set
+      if (serverOAuthConfigured !== false) {
+        const res = await apiClient.get('/api/github/connect', { timeout: 5000 });
+        const url = res.data?.data?.url;
+        if (url) {
+          window.location.href = url;
+          return;
+        }
+      }
+
+      const oauthRes = await signInWithGitHubFirebase({ includeRepoScope: true });
+      if (oauthRes?.githubAccessToken) {
+        const tokenRes = await apiClient.post(
+          '/api/github/connect-token',
+          { token: oauthRes.githubAccessToken },
+          { timeout: 15000 }
+        );
+        if (tokenRes.data?.success && tokenRes.data?.data) {
+          setAccount(tokenRes.data.data);
+          toast.showSuccess('GitHub Connected', `Connected as @${tokenRes.data.data.username}. AI Chat can now access your repositories.`);
+          return;
+        }
+      }
+      throw new Error('GitHub sign-in did not return an access token. You can also connect with a Personal Access Token below.');
     } catch (err: unknown) {
       const apiErr = err as {
         response?: { status?: number; data?: { error?: { message?: string } } };
@@ -78,18 +123,19 @@ function GitHubIntegrationInner({
       const isServerOAuthUnconfigured =
         apiErr?.response?.status === 503 || backendMsg.includes('GitHub OAuth App is not configured');
 
-      if (isServerOAuthUnconfigured) {
+      if (isServerOAuthUnconfigured && serverOAuthConfigured !== false) {
+        setServerOAuthConfigured(false);
         try {
           const oauthRes = await signInWithGitHubFirebase({ includeRepoScope: true });
           if (oauthRes?.githubAccessToken) {
             const tokenRes = await apiClient.post(
               '/api/github/connect-token',
               { token: oauthRes.githubAccessToken },
-              { timeout: 20000 }
+              { timeout: 15000 }
             );
             if (tokenRes.data?.success && tokenRes.data?.data) {
               setAccount(tokenRes.data.data);
-              toast.showSuccess('GitHub Connected', `Connected as @${tokenRes.data.data.username}`);
+              toast.showSuccess('GitHub Connected', `Connected as @${tokenRes.data.data.username}. AI Chat can now access your repositories.`);
               return;
             }
           }
@@ -108,7 +154,7 @@ function GitHubIntegrationInner({
 
       const msg = backendMsg || 'GitHub OAuth is unavailable. You can connect with a Personal Access Token below.';
       setStatusError(msg);
-      toast.showError('GitHub OAuth Unavailable', msg);
+      toast.showError('GitHub Connection Failed', msg);
     } finally {
       setOauthLoading(false);
     }

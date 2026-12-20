@@ -53,7 +53,11 @@ export class GitHubController {
   static async account(req: Request, res: Response) {
     try {
       const account = await GitHubService.getAccount(req.user!.userId);
-      res.json({ success: true, data: account });
+      const oauthConfigured = Boolean(
+        (process.env.GITHUB_CLIENT_ID || '').trim() &&
+          (process.env.GITHUB_CLIENT_SECRET || '').trim()
+      );
+      res.json({ success: true, data: account, oauthConfigured });
     } catch (error: any) {
       res.status(400).json({ success: false, error: { message: error.message } });
     }
