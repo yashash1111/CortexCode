@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { AdminDashboardService, type OverviewDateRange } from '../services/adminDashboard.service';
 import { AdminManagementService } from '../services/adminManagement.service';
 import { AdminOtpService } from '../services/adminOtp.service';
+import { verifyPassword } from '../../../shared/utils/password';
 import { GRANULAR_ADMIN_PERMISSIONS } from '../services/adminHierarchy';
 import { NotificationService } from '../../notifications/services/notification.service';
 import prisma from '../../../config/prisma';
@@ -126,6 +127,42 @@ export class AdminControlController {
     try {
       const ctx = req.adminContext!;
       const purpose = String(req.body?.purpose || 'create_secondary_admin');
+      const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+
+      if (!currentPassword) {
+        return res.status(400).json({
+          success: false,
+          error: { message: 'Enter your current Super Admin password before requesting an OTP.' },
+        });
+      }
+
+      const dbUser = await prisma.user.findUnique({
+        where: { id: ctx.userId },
+        select: { passwordHash: true },
+      });
+      const validPassword =
+        Boolean(dbUser?.passwordHash) && (await verifyPassword(currentPassword, dbUser!.passwordHash!));
+      if (!validPassword) {
+        void prisma.adminAuditLog
+          .create({
+            data: {
+              actorId: ctx.userId,
+              actorEmail: ctx.email,
+              actorLevel: ctx.level,
+              action: 'ADMIN_OTP_PASSWORD_FAILED',
+              targetType: 'admin_otp',
+              outcome: 'failure',
+              ipAddress: req.ip || null,
+              metadata: { purpose },
+            },
+          })
+          .catch(() => {});
+        return res.status(401).json({
+          success: false,
+          error: { message: 'Current Super Admin password is incorrect. OTP was not generated.' },
+        });
+      }
+
       const result = await AdminOtpService.requestOtp({
         userId: ctx.userId,
         email: ctx.email,

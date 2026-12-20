@@ -39,7 +39,124 @@ export const SUPPORT_CATEGORY_LABELS: Record<string, string> = {
 };
 
 export const SUPPORT_PRIORITIES = ['low', 'medium', 'high', 'urgent'] as const;
-export const SUPPORT_STATUSES = ['open', 'in_progress', 'waiting_for_user', 'resolved', 'reopened'] as const;
+export const SUPPORT_STATUSES = ['open', 'in_progress', 'pending', 'waiting_for_user', 'resolved', 'reopened'] as const;
+
+async function dispatchSupportUserNotification(params: {
+  ticketId: string;
+  ticketCode: string;
+  userId: string;
+  eventId: string;
+  title: string;
+  content: string;
+  link: string;
+  metadata?: Record<string, unknown>;
+  email: NonNullable<Parameters<typeof NotificationService.notify>[0]['email']>;
+}) {
+  await prisma.supportTicket
+    .update({
+      where: { id: params.ticketId },
+      data: { emailDeliveryStatus: 'queued', lastEmailError: null },
+    })
+    .catch(() => {});
+
+  try {
+    const notifyRes = await NotificationService.notify({
+      userId: params.userId,
+      eventId: params.eventId,
+      type: 'system',
+      category: 'system',
+      critical: true,
+      channels: { inApp: true, email: true, push: true },
+      title: params.title,
+      content: params.content,
+      link: params.link,
+      metadata: params.metadata,
+      email: params.email,
+    });
+
+    if (!notifyRes) {
+      await prisma.supportTicket
+        .update({
+          where: { id: params.ticketId },
+          data: {
+            emailDeliveryStatus: 'failed',
+            lastEmailError: 'Ticket owner account not found or deleted.',
+          },
+        })
+        .catch(() => {});
+      return;
+    }
+
+    if (notifyRes.deduplicated) {
+      return;
+    }
+
+    const deliveryPromise = notifyRes.emailDeliveryPromise;
+    if (!deliveryPromise) {
+      return;
+    }
+
+    void deliveryPromise
+      .then(async (emailRes) => {
+        if (!emailRes || emailRes.skippedDuplicate) return;
+        if (emailRes.success) {
+          await prisma.supportTicket
+            .update({
+              where: { id: params.ticketId },
+              data: { emailDeliveryStatus: 'sent', lastEmailSentAt: new Date(), lastEmailError: null },
+            })
+            .catch(() => {});
+        } else {
+          const errText = String(emailRes.error || 'Email delivery failed').slice(0, 300);
+          console.error(
+            `[SupportEmail] Delivery failed for ticket ${params.ticketCode} (${params.ticketId}) via ${emailRes.provider}: ${errText}`
+          );
+          await prisma.supportTicket
+            .update({
+              where: { id: params.ticketId },
+              data: { emailDeliveryStatus: 'failed', lastEmailError: errText },
+            })
+            .catch(() => {});
+        }
+        emitRealtimeEvent({
+          eventId: `${params.eventId}_email_status`,
+          type: 'support_ticket',
+          action: 'email_delivery_updated',
+          entityType: 'support_ticket',
+          entityId: params.ticketId,
+          userId: params.userId,
+          title: `Support Email ${emailRes.success ? 'Delivered' : 'Failed'}`,
+          summary: emailRes.success
+            ? `Email delivered for ${params.ticketCode}`
+            : `Email delivery failed for ${params.ticketCode}`,
+          data: {
+            ticketId: params.ticketId,
+            ticketCode: params.ticketCode,
+            emailDeliveryStatus: emailRes.success ? 'sent' : 'failed',
+          },
+        });
+      })
+      .catch((emailErr: any) => {
+        const errText = String(emailErr?.message || 'Notification dispatch failed').slice(0, 300);
+        console.error(`[SupportEmail] Unexpected error for ticket ${params.ticketCode}:`, errText);
+        return prisma.supportTicket
+          .update({
+            where: { id: params.ticketId },
+            data: { emailDeliveryStatus: 'failed', lastEmailError: errText },
+          })
+          .catch(() => {});
+      });
+  } catch (err: any) {
+    const errText = String(err?.message || 'Notification dispatch failed').slice(0, 300);
+    console.error(`[SupportEmail] Failed to enqueue notification for ticket ${params.ticketCode}:`, errText);
+    await prisma.supportTicket
+      .update({
+        where: { id: params.ticketId },
+        data: { emailDeliveryStatus: 'failed', lastEmailError: errText },
+      })
+      .catch(() => {});
+  }
+}
 
 export const DEFAULT_RESOLUTION_DAYS = 3;
 export const ETA_DISCLAIMER =
@@ -675,7 +792,7 @@ export class SupportService {
     }
 
     const cleanNote = note ? sanitizeText(note, 300) : undefined;
-    await prisma.$transaction(async (tx) => {
+    const auditLogId = await prisma.$transaction(async (tx) => {
       const updated = await tx.supportTicket.updateMany({
         where: { id: ticket.id, status: { not: 'resolved' } },
         data: {
@@ -1054,22 +1171,30 @@ export class SupportService {
         timeStyle: 'short',
         timeZone: ticket.timezone || 'UTC',
       });
+      const statusChanged = nextStatus !== ticket.status;
+      const statusLabel = nextStatus.replace(/_/g, ' ').toUpperCase();
+      const prevStatusLabel = ticket.status.replace(/_/g, ' ').toUpperCase();
+      const baseBody = body || 'CortexCode Support attached supporting files for your request.';
+      const combinedMessage = statusChanged
+        ? `${baseBody}\n\nTicket Status Updated: ${prevStatusLabel} → ${statusLabel}`
+        : baseBody;
+      const emailTitle = statusChanged
+        ? nextStatus === 'resolved'
+          ? 'Support Reply & Ticket Resolved'
+          : 'New Support Reply & Status Update'
+        : 'New Support Reply';
+      const emailSubject = statusChanged
+        ? `[${ticket.ticketCode}] Reply & Status Updated (${statusLabel}) — ${ticket.subject}`
+        : `[${ticket.ticketCode}] New Reply from CortexCode Support — ${ticket.subject}`;
 
-      void prisma.supportTicket
-        .update({
-          where: { id: ticket.id },
-          data: { emailDeliveryStatus: 'queued', lastEmailError: null },
-        })
-        .catch(() => {});
-
-      void NotificationService.notify({
+      void dispatchSupportUserNotification({
+        ticketId: ticket.id,
+        ticketCode: ticket.ticketCode,
         userId: ticket.user.id,
         eventId: `support_user_reply_${msg.id}`,
-        type: 'system',
-        category: 'system',
-        critical: true,
-        channels: { inApp: true, email: true, push: true },
-        title: `Support Reply on ${ticket.ticketCode}`,
+        title: statusChanged
+          ? `Support Reply & Status (${statusLabel}) on ${ticket.ticketCode}`
+          : `Support Reply on ${ticket.ticketCode}`,
         content: `CortexCode Support replied: "${(body || 'Sent an attachment').slice(0, 140)}"`,
         link: `/support?ticket=${ticket.id}`,
         metadata: {
@@ -1077,12 +1202,13 @@ export class SupportService {
           ticketCode: ticket.ticketCode,
           messageId: msg.id,
           senderRole: 'admin',
+          status: nextStatus,
         },
         email: buildSupportTicketEmail({
           recipientName: ticket.user.name,
-          subject: `[${ticket.ticketCode}] New Reply from CortexCode Support — ${ticket.subject}`,
-          title: 'New Support Reply',
-          message: body || 'CortexCode Support attached supporting files for your request.',
+          subject: emailSubject,
+          title: emailTitle,
+          message: combinedMessage,
           ticketCode: ticket.ticketCode,
           ticketSubject: ticket.subject,
           status: nextStatus,
@@ -1092,29 +1218,7 @@ export class SupportService {
           ctaLabel: 'View Reply & Respond',
           ctaPath: `/support?ticket=${ticket.id}`,
         }),
-      })
-        .then((notifyRes) => {
-          if (notifyRes && !notifyRes.deduplicated) {
-            return prisma.supportTicket
-              .update({
-                where: { id: ticket.id },
-                data: { emailDeliveryStatus: 'sent', lastEmailSentAt: new Date(), lastEmailError: null },
-              })
-              .catch(() => {});
-          }
-          return undefined;
-        })
-        .catch((emailErr: any) => {
-          return prisma.supportTicket
-            .update({
-              where: { id: ticket.id },
-              data: {
-                emailDeliveryStatus: 'failed',
-                lastEmailError: String(emailErr?.message || 'Notification dispatch failed').slice(0, 300),
-              },
-            })
-            .catch(() => {});
-        });
+      });
     }
 
     return this.getAdminTicketDetail(adminCtx.userId, ticket.id);
@@ -1224,7 +1328,7 @@ export class SupportService {
       : undefined;
     const nextEtaText = nextEta ? formatDateTimeInTimezone(nextEta, tz) : 'To be confirmed';
 
-    await prisma.$transaction(async (tx) => {
+    const auditLogId = await prisma.$transaction(async (tx) => {
       const updated = await tx.supportTicket.updateMany({
         where: { id: ticket.id, status: { not: 'resolved' } },
         data,
@@ -1251,7 +1355,7 @@ export class SupportService {
         });
       }
 
-      await tx.adminAuditLog.create({
+      const auditLog = await tx.adminAuditLog.create({
         data: {
           actorId: adminCtx.userId,
           actorEmail: adminCtx.email,
@@ -1272,6 +1376,7 @@ export class SupportService {
           },
         },
       });
+      return auditLog.id;
     });
 
     emitRealtimeEvent({
@@ -1299,9 +1404,6 @@ export class SupportService {
     const categoryLabel = SUPPORT_CATEGORY_LABELS[ticket.category] || ticket.category.replace(/_/g, ' ');
 
     if ((statusChanged || etaChanged) && ticket.user) {
-      const eventSuffix = etaChanged
-        ? `eta_${nextEta ? nextEta.toISOString() : 'cleared'}_${nextStatus}`
-        : `status_${nextStatus}`;
       const isResolved = statusChanged && nextStatus === 'resolved';
       const emailTitle = isResolved
         ? 'Support Ticket Resolved'
@@ -1318,16 +1420,22 @@ export class SupportService {
         : etaChanged && !statusChanged
         ? `Our support team has updated the estimated resolution target for your ticket "${ticket.subject}" to ${nextEtaText}.${cleanNote ? ` Note: ${cleanNote}` : ''}`
         : `The status of your support ticket "${ticket.subject}" has been updated from ${ticket.status.replace(/_/g, ' ')} to ${nextStatus.replace(/_/g, ' ')}.${cleanNote ? ` Note: ${cleanNote}` : ''}`;
+      const updateTimestampText = formatDateTimeInTimezone(new Date(), tz);
 
-      void NotificationService.notify({
+      void dispatchSupportUserNotification({
+        ticketId: ticket.id,
+        ticketCode: ticket.ticketCode,
         userId: ticket.user.id,
-        eventId: `support_user_${eventSuffix}_${ticket.id}_${Math.floor(Date.now() / 60_000)}`,
-        type: 'system',
-        category: 'system',
-        critical: true,
+        eventId: `support_user_update_${auditLogId}`,
         title: `Ticket ${ticket.ticketCode} ${isResolved ? 'Resolved' : etaChanged && !statusChanged ? 'ETA Updated' : 'Status Updated'}`,
         content: emailMsg,
         link: `/support?ticket=${ticket.id}`,
+        metadata: {
+          ticketId: ticket.id,
+          ticketCode: ticket.ticketCode,
+          status: nextStatus,
+          etaChanged,
+        },
         email: buildSupportTicketEmail({
           recipientName: ticket.user.name,
           subject: emailSubject,
@@ -1339,13 +1447,14 @@ export class SupportService {
           customReason: ticket.customReason,
           status: nextStatus,
           priority: updates.priority || ticket.priority,
+          replyTimestampText: updateTimestampText,
           previousEtaText: etaChanged ? previousEtaText : undefined,
           expectedResolutionText: nextEta ? nextEtaText : undefined,
           etaDisclaimer: !isResolved && nextEta ? 'Note: This is an estimated resolution target, not a guaranteed deadline.' : undefined,
           ctaLabel: 'Open Support Ticket',
           ctaPath: `/support?ticket=${ticket.id}`,
         }),
-      }).catch(() => {});
+      });
     }
 
     return this.getAdminTicketDetail(adminCtx.userId, ticket.id);

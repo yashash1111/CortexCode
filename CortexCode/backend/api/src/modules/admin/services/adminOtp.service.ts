@@ -24,6 +24,7 @@ async function sendAdminEmail(to: string, subject: string, text: string, userId:
     subject: rendered.subject,
     html: rendered.html,
     text: rendered.text,
+    interactiveFast: true,
   });
   return result.success;
 }

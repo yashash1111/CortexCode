@@ -734,10 +734,15 @@ function AdminControlCenterInner({ initialTab = 'overview' }: { initialTab?: Adm
 
   const handleRequestOtp = async () => {
     setStatusMsg(null);
+    if (!superPassword.trim()) {
+      const msg = 'Enter your current Super Admin password first before requesting an OTP.';
+      setStatusMsg({ type: 'error', text: msg });
+      return { ok: false, error: msg };
+    }
     try {
       const res = await apiClient.post(
         '/api/admin/control/otp/request',
-        { purpose: 'create_secondary_admin' },
+        { purpose: 'create_secondary_admin', currentPassword: superPassword },
         { timeout: 25000 }
       );
       return {
@@ -746,9 +751,11 @@ function AdminControlCenterInner({ initialTab = 'overview' }: { initialTab?: Adm
         cooldownSeconds: res.data?.data?.cooldownSeconds || 60,
       };
     } catch (err: unknown) {
+      const msg = getAdminErrMsg(err, 'Failed to send OTP.');
+      setStatusMsg({ type: 'error', text: msg });
       return {
         ok: false,
-        error: getAdminErrMsg(err, 'Failed to send OTP.'),
+        error: msg,
       };
     }
   };

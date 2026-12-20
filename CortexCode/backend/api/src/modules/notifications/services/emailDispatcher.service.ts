@@ -70,6 +70,7 @@ export interface EmailDispatchInput {
   replyTo?: string;
   attachments?: Array<{ filename: string; content: Buffer; contentType?: string }>;
   tags?: Array<{ name: string; value: string }>;
+  interactiveFast?: boolean;
 }
 
 export interface EmailDispatchResult {
@@ -286,10 +287,11 @@ export class EmailDispatcherService {
       provider: smtp.provider,
       error: 'SMTP delivery failed',
     };
-    for (let attempt = 1; attempt <= this.MAX_RETRIES; attempt++) {
+    const maxAttempts = input.interactiveFast ? 1 : this.MAX_RETRIES;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       lastSmtpResult = await this.sendViaSmtp(input, fromAddr, smtp.transporter, smtp.provider);
       if (lastSmtpResult.success) return lastSmtpResult;
-      if (attempt < this.MAX_RETRIES) {
+      if (attempt < maxAttempts) {
         await this.sleep(400 * Math.pow(2, attempt - 1));
       }
     }
@@ -337,6 +339,7 @@ export class EmailDispatcherService {
     }
 
     const useResendApi = cfg.resendApiConfigured && cfg.preferredTransport !== 'smtp';
+    const maxAttempts = input.interactiveFast ? 1 : this.MAX_RETRIES;
 
     if (useResendApi) {
       let lastResult: EmailDispatchResult = {
@@ -345,7 +348,7 @@ export class EmailDispatcherService {
         error: 'Resend API request failed',
       };
 
-      for (let attempt = 1; attempt <= this.MAX_RETRIES; attempt++) {
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         const res = await this.sendViaResendApi(input, cfg.from, cfg.resendApiKey, attempt);
         lastResult = res;
         if (res.success) return res;
@@ -360,10 +363,10 @@ export class EmailDispatcherService {
           break;
         }
 
-        if (attempt < this.MAX_RETRIES) {
+        if (attempt < maxAttempts) {
           const backoffMs = 400 * Math.pow(2, attempt - 1);
           console.warn(
-            `[EmailDispatcher] Retrying Resend API (attempt ${attempt + 1}/${this.MAX_RETRIES}) for ${input.to} in ${backoffMs}ms`
+            `[EmailDispatcher] Retrying Resend API (attempt ${attempt + 1}/${maxAttempts}) for ${input.to} in ${backoffMs}ms`
           );
           await this.sleep(backoffMs);
         }
@@ -448,7 +451,7 @@ export class EmailDispatcherService {
           'Idempotency-Key': input.eventId,
         },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(10000),
+        signal: AbortSignal.timeout(input.interactiveFast ? 6000 : 10000),
       });
 
       const data = (await res.json().catch(() => ({}))) as { id?: string; message?: string; name?: string };

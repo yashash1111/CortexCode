@@ -703,6 +703,7 @@ export class AuthController {
         `,
         text: `Your CortexCode password reset OTP is ${challenge.otpCode} (valid for ${OTP_VALIDITY_SECONDS} seconds). Or reset via link: ${resetUrl}`,
         tags: [{ name: 'category', value: 'password_reset' }],
+        interactiveFast: true,
       });
 
       if (!emailRes.success) {

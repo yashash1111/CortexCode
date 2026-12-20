@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import type { Prisma } from '@prisma/client';
 import prisma from '../../../config/prisma';
-import { EmailDispatcherService, getEmailProviderConfig } from './emailDispatcher.service';
+import { EmailDispatcherService, EmailDispatchResult, getEmailProviderConfig } from './emailDispatcher.service';
 import { FirebaseAdminService, getFirebaseAdminStatus } from './firebaseAdmin.service';
 import { emitRealtimeEvent } from '../../realtime/socket.service';
 
@@ -97,18 +97,33 @@ function isCategoryEnabled(prefs: NotificationPreferences, category: Notificatio
   return true;
 }
 
-async function runWithRetry(task: () => Promise<boolean>, maxAttempts = 3) {
+async function runEmailWithRetry(
+  task: () => Promise<EmailDispatchResult>,
+  maxAttempts = 3
+): Promise<EmailDispatchResult> {
+  let lastResult: EmailDispatchResult = {
+    success: false,
+    provider: 'smtp',
+    error: 'Email delivery failed',
+  };
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      const ok = await task();
-      if (ok) return;
-    } catch {
-      // Fall through to retry backoff
+      lastResult = await task();
+      if (lastResult.success || lastResult.skippedDuplicate || lastResult.provider === 'unconfigured') {
+        return lastResult;
+      }
+    } catch (err: any) {
+      lastResult = {
+        success: false,
+        provider: 'smtp',
+        error: err?.message || 'Unexpected email dispatch error',
+      };
     }
     if (attempt < maxAttempts) {
       await new Promise((resolve) => setTimeout(resolve, 400 * Math.pow(2, attempt - 1)));
     }
   }
+  return lastResult;
 }
 
 export class NotificationService {
@@ -118,7 +133,11 @@ export class NotificationService {
     // Idempotency check
     const existing = await prisma.notification.findUnique({ where: { eventId } });
     if (existing) {
-      return { notification: existing, deduplicated: true };
+      return {
+        notification: existing,
+        deduplicated: true,
+        emailDeliveryPromise: Promise.resolve<EmailDispatchResult | null>(null),
+      };
     }
 
     const user = await prisma.user.findUnique({
@@ -182,12 +201,13 @@ export class NotificationService {
       });
     }
 
-    // Dispatch email with retry queue
+    // Dispatch email with retry queue and expose real delivery promise
+    let emailDeliveryPromise: Promise<EmailDispatchResult | null> = Promise.resolve(null);
     if (wantEmail && input.email) {
       const emailPayload = input.email;
       const notifId = notification?.id;
-      void runWithRetry(async () => {
-        const res = await EmailDispatcherService.sendEmail({
+      emailDeliveryPromise = runEmailWithRetry(() =>
+        EmailDispatcherService.sendEmail({
           eventId,
           notificationId: notifId,
           userId: user.id,
@@ -200,28 +220,37 @@ export class NotificationService {
             { name: 'category', value: input.category },
             { name: 'event_id', value: eventId },
           ],
-        });
-        return res.success;
-      });
+        })
+      );
+      void emailDeliveryPromise.catch(() => {});
     }
 
     // Dispatch FCM push with retry queue
     if (wantPush) {
       const notifId = notification?.id;
-      void runWithRetry(async () => {
-        const res = await FirebaseAdminService.sendPushToUser(user.id, {
-          eventId,
-          notificationId: notifId,
-          title: input.title,
-          body: input.content,
-          link: input.link,
-          category: input.category,
-        });
-        return res.success || res.error === 'No active device tokens';
-      }, 2);
+      void (async () => {
+        for (let attempt = 1; attempt <= 2; attempt++) {
+          try {
+            const res = await FirebaseAdminService.sendPushToUser(user.id, {
+              eventId,
+              notificationId: notifId,
+              title: input.title,
+              body: input.content,
+              link: input.link,
+              category: input.category,
+            });
+            if (res.success || res.error === 'No active device tokens') return;
+          } catch {
+            // Fall through to retry
+          }
+          if (attempt < 2) {
+            await new Promise((resolve) => setTimeout(resolve, 400));
+          }
+        }
+      })();
     }
 
-    return { notification, deduplicated: false };
+    return { notification, deduplicated: false, emailDeliveryPromise };
   }
 
   static async listUserNotifications(

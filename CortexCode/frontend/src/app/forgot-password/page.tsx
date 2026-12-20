@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ArrowLeft, KeyRound, CheckCircle2, RefreshCw, Send, Loader2 } from 'lucide-react';
@@ -28,6 +28,31 @@ export default function ForgotPasswordPage() {
   const [resetting, setResetting] = useState(false);
   const [resetSuccess, setResetSuccess] = useState(false);
 
+  const RESET_STORAGE_KEY = 'cortexcode_pwd_reset_flow';
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const raw = sessionStorage.getItem(RESET_STORAGE_KEY);
+      if (!raw) return;
+      const saved = JSON.parse(raw) as {
+        email?: string;
+        expiresAt?: string;
+        message?: string;
+      };
+      if (saved?.email) {
+        queueMicrotask(() => {
+          setEmail(saved.email!);
+          setOtpExpiresAt(saved.expiresAt || null);
+          setSubmittedMessage(saved.message || '');
+          setSubmitted(true);
+        });
+      }
+    } catch {
+      // ignore invalid session cache
+    }
+  }, []);
+
   const getApiErrMsg = (err: unknown, fallback: string) =>
     (err as { response?: { data?: { error?: { message?: string } } }; message?: string })?.response?.data?.error
       ?.message ||
@@ -36,12 +61,18 @@ export default function ForgotPasswordPage() {
 
   const requestResetOtp = async () => {
     try {
-      const res = await apiClient.post('/api/auth/forgot-password', { email });
+      const res = await apiClient.post('/api/auth/forgot-password', { email }, { timeout: 25000 });
       const expiresAt = res.data?.data?.expiresAt as string | undefined;
       if (expiresAt) setOtpExpiresAt(expiresAt);
       const serverMsg =
         res.data?.message ||
         `A 6-digit reset OTP and link have been sent to ${email}.`;
+      try {
+        sessionStorage.setItem(
+          RESET_STORAGE_KEY,
+          JSON.stringify({ email: email.trim(), expiresAt: expiresAt || null, message: serverMsg })
+        );
+      } catch { /* ignore */ }
       toast.showSuccess('Reset Code Sent', serverMsg);
       return { ok: true, expiresAt, cooldownSeconds: 30 };
     } catch (err: unknown) {
@@ -53,13 +84,14 @@ export default function ForgotPasswordPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading) return;
     setLoading(true);
     setError('');
     setOtpCode('');
     setOtpVerified(false);
 
     try {
-      const res = await apiClient.post('/api/auth/forgot-password', { email });
+      const res = await apiClient.post('/api/auth/forgot-password', { email }, { timeout: 25000 });
       const expiresAt = res.data?.data?.expiresAt as string | undefined;
       if (expiresAt) setOtpExpiresAt(expiresAt);
       const serverMsg =
@@ -67,6 +99,12 @@ export default function ForgotPasswordPage() {
         `A 6-digit reset OTP and link have been sent to ${email}.`;
       setSubmittedMessage(serverMsg);
       setSubmitted(true);
+      try {
+        sessionStorage.setItem(
+          RESET_STORAGE_KEY,
+          JSON.stringify({ email: email.trim(), expiresAt: expiresAt || null, message: serverMsg })
+        );
+      } catch { /* ignore */ }
       toast.showSuccess('Reset Instructions Sent', serverMsg);
     } catch (err: unknown) {
       const msg = getApiErrMsg(err, 'Unable to send reset instructions right now. Please try again.');
@@ -114,6 +152,9 @@ export default function ForgotPasswordPage() {
         password: newPassword,
       });
       setResetSuccess(true);
+      try {
+        sessionStorage.removeItem(RESET_STORAGE_KEY);
+      } catch { /* ignore */ }
       toast.showSuccess('Password Reset', 'Redirecting you to login...');
       setTimeout(() => router.push('/login'), 1500);
     } catch (err: unknown) {
@@ -223,6 +264,9 @@ export default function ForgotPasswordPage() {
                 setSubmitted(false);
                 setOtpCode('');
                 setOtpVerified(false);
+                try {
+                  sessionStorage.removeItem(RESET_STORAGE_KEY);
+                } catch { /* ignore */ }
               }}
               className="w-full py-2.5 bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] rounded-xl text-xs font-semibold text-[var(--text-secondary)] flex items-center justify-center gap-2 cursor-pointer"
             >

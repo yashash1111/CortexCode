@@ -213,7 +213,8 @@ test('Auth, OAuth, One-Click Login & Email Delivery: envelope, race guard, welco
   // 5. EmailDispatcher resolves Gmail From on Resend sandbox fallback, retries SMTP with 465 fallback, and bounds Resend HTTP fetch
   assert.equal(emailDispatcher.includes('resolveSmtpFrom'), true);
   assert.equal(emailDispatcher.includes('sendViaSmtpWithFallback'), true);
-  assert.equal(emailDispatcher.includes('AbortSignal.timeout(10000)'), true);
+  assert.equal(emailDispatcher.includes('AbortSignal.timeout('), true);
+  assert.equal(emailDispatcher.includes('input.interactiveFast ? 6000 : 10000'), true);
 
   // 6. Forgot password rejects unregistered emails without issuing OTPs or sending emails
   assert.equal(authCtrl.includes('No account found with this email address. Please check your email or create an account.'), true);
@@ -370,6 +371,236 @@ test('Support thumbnails & non-blocking reply email: authenticated fallback and 
   assert.equal(userSupportSrc.includes('<SupportAttachmentThumb'), true);
   assert.equal(supportSvcSrc.includes('void NotificationService.notify('), true);
   assert.equal(supportSvcSrc.includes('eventId: `support_user_reply_${msg.id}`'), true);
+});
+
+test('Forgot password & admin OTP use interactiveFast bounded email retries, sessionStorage recovery, and currentPassword check', () => {
+  const dispatcherSrc = readRepo('backend/api/src/modules/notifications/services/emailDispatcher.service.ts');
+  const authCtrlSrc = readRepo('backend/api/src/modules/auth/controllers/auth.controller.ts');
+  const adminOtpSrc = readRepo('backend/api/src/modules/admin/services/adminOtp.service.ts');
+  const forgotPageSrc = readRepo('frontend/src/app/forgot-password/page.tsx');
+  const adminControlUiSrc = readRepo('frontend/src/features/admin/AdminControlCenter.tsx');
+
+  assert.equal(dispatcherSrc.includes('interactiveFast?: boolean'), true);
+  assert.equal(authCtrlSrc.includes('interactiveFast: true'), true);
+  assert.equal(adminOtpSrc.includes('interactiveFast: true'), true);
+  assert.equal(forgotPageSrc.includes("RESET_STORAGE_KEY = 'cortexcode_pwd_reset_flow'"), true);
+  assert.equal(forgotPageSrc.includes('timeout: 25000'), true);
+  assert.equal(adminControlUiSrc.includes('currentPassword: superPassword'), true);
+});
+
+test('AdminControlController.requestOtp strictly verifies currentPassword before generating any OTP', async () => {
+  const prisma = require(path.resolve(__dirname, '../dist/config/prisma.js')).default;
+  const { hashPassword } = require(path.resolve(__dirname, '../dist/shared/utils/password.js'));
+  const { AdminOtpService } = require(path.resolve(__dirname, '../dist/modules/admin/services/adminOtp.service.js'));
+  const { AdminControlController } = require(path.resolve(__dirname, '../dist/modules/admin/controllers/adminControl.controller.js'));
+
+  const origFindUnique = prisma.user.findUnique;
+  const origRequestOtp = AdminOtpService.requestOtp;
+  const origAuditCreate = prisma.adminAuditLog.create;
+
+  let otpCalled = 0;
+  let auditActions = [];
+  const validHash = await hashPassword('CorrectAdminPass#123');
+
+  prisma.user.findUnique = async () => ({ passwordHash: validHash });
+  AdminOtpService.requestOtp = async () => {
+    otpCalled += 1;
+    return { expiresInSeconds: 600, deliveryChannel: 'email' };
+  };
+  prisma.adminAuditLog.create = async (args) => {
+    if (args?.data?.action) auditActions.push(args.data.action);
+    return { id: 'audit-1' };
+  };
+
+  function makeRes() {
+    const out = { statusCode: 200, body: null };
+    return {
+      status(code) {
+        out.statusCode = code;
+        return this;
+      },
+      json(payload) {
+        out.body = payload;
+        return out;
+      },
+      out,
+    };
+  }
+
+  try {
+    // 1. Missing currentPassword -> 400, no OTP generated
+    const resMissing = makeRes();
+    await AdminControlController.requestOtp(
+      {
+        body: { purpose: 'create_secondary_admin' },
+        adminContext: { userId: 'admin-1', email: 'admin@example.com', role: 'MAIN_SUPER_ADMIN', sessionId: 's1' },
+        ip: '127.0.0.1',
+        headers: {},
+      },
+      resMissing
+    );
+    assert.equal(resMissing.out.statusCode, 400);
+    assert.equal(otpCalled, 0);
+
+    // 2. Wrong currentPassword -> 401, audit logged, no OTP generated
+    const resWrong = makeRes();
+    await AdminControlController.requestOtp(
+      {
+        body: { purpose: 'create_secondary_admin', currentPassword: 'WrongPassword#999' },
+        adminContext: { userId: 'admin-1', email: 'admin@example.com', role: 'MAIN_SUPER_ADMIN', sessionId: 's1' },
+        ip: '127.0.0.1',
+        headers: {},
+      },
+      resWrong
+    );
+    assert.equal(resWrong.out.statusCode, 401);
+    assert.equal(otpCalled, 0);
+    assert.equal(auditActions.includes('ADMIN_OTP_PASSWORD_FAILED'), true);
+
+    // 3. Correct currentPassword -> 200, OTP generated once
+    const resOk = makeRes();
+    await AdminControlController.requestOtp(
+      {
+        body: { purpose: 'create_secondary_admin', currentPassword: 'CorrectAdminPass#123' },
+        adminContext: { userId: 'admin-1', email: 'admin@example.com', role: 'MAIN_SUPER_ADMIN', sessionId: 's1' },
+        ip: '127.0.0.1',
+        headers: {},
+      },
+      resOk
+    );
+    assert.equal(resOk.out.statusCode, 200);
+    assert.equal(otpCalled, 1);
+  } finally {
+    prisma.user.findUnique = origFindUnique;
+    AdminOtpService.requestOtp = origRequestOtp;
+    prisma.adminAuditLog.create = origAuditCreate;
+  }
+});
+
+test('Support notifications: reply-only, status-only, combined reply+status, owner isolation, and failure tracking', async () => {
+  const prisma = require(path.resolve(__dirname, '../dist/config/prisma.js')).default;
+  const { SupportService } = require(path.resolve(__dirname, '../dist/modules/support/support.service.js'));
+  const { NotificationService } = require(path.resolve(__dirname, '../dist/modules/notifications/services/notification.service.js'));
+
+  const origTicketFindUnique = prisma.supportTicket.findUnique;
+  const origTicketUpdate = prisma.supportTicket.update;
+  const origTransaction = prisma.$transaction;
+  const origGetAdminDetail = SupportService.getAdminTicketDetail;
+  const origNotify = NotificationService.notify;
+
+  const notifyCalls = [];
+  const ticketUpdates = [];
+  let auditSeq = 0;
+  let msgSeq = 0;
+
+  let currentTicket = {
+    id: 'ticket-user-a',
+    ticketCode: 'CC-SUP-101',
+    subject: 'Login issue on workspace',
+    category: 'technical_error',
+    customReason: null,
+    status: 'open',
+    priority: 'high',
+    timezone: 'UTC',
+    assignedAdminId: null,
+    resolvedAt: null,
+    expectedResolutionAt: null,
+    userId: 'user-a',
+    user: { id: 'user-a', name: 'User A', email: 'user-a@example.com' },
+  };
+
+  prisma.supportTicket.findUnique = async () => currentTicket;
+  prisma.supportTicket.update = async (args) => {
+    ticketUpdates.push(args.data);
+    return currentTicket;
+  };
+  prisma.$transaction = async (fn) => {
+    const tx = {
+      supportTicket: {
+        updateMany: async () => ({ count: 1 }),
+      },
+      supportTicketMessage: {
+        create: async (args) => {
+          msgSeq += 1;
+          return { id: `msg-${msgSeq}`, ...args.data };
+        },
+      },
+      supportTicketStatusHistory: {
+        create: async () => ({ id: `hist-${msgSeq}` }),
+      },
+      adminAuditLog: {
+        create: async () => {
+          auditSeq += 1;
+          return { id: `audit-${auditSeq}` };
+        },
+      },
+    };
+    return fn(tx);
+  };
+  SupportService.getAdminTicketDetail = async () => ({ id: currentTicket.id, status: currentTicket.status });
+
+  let nextEmailResult = { success: true, provider: 'resend_api', providerMessageId: 're_123' };
+  NotificationService.notify = async (input) => {
+    notifyCalls.push(input);
+    return {
+      notification: { id: `notif-${notifyCalls.length}` },
+      deduplicated: false,
+      emailDeliveryPromise: Promise.resolve(nextEmailResult),
+    };
+  };
+
+  const adminCtx = { userId: 'admin-1', email: 'admin@example.com', level: 'MAIN_SUPER_ADMIN', sessionId: 's-1' };
+
+  try {
+    // 1. Combined admin reply + status change (open -> in_progress) sends ONE email containing both
+    await SupportService.addAdminReply(adminCtx, currentTicket.id, 'We are investigating your workspace login.', [], 'in_progress');
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(notifyCalls.length, 1);
+    assert.equal(notifyCalls[0].userId, 'user-a');
+    assert.equal(notifyCalls[0].email.subject.includes('CC-SUP-101'), true);
+    assert.equal(notifyCalls[0].email.subject.includes('IN PROGRESS'), true);
+    assert.equal(notifyCalls[0].email.text.includes('We are investigating your workspace login.'), true);
+    assert.equal(notifyCalls[0].email.text.includes('OPEN → IN PROGRESS'), true);
+    assert.equal(ticketUpdates.some((u) => u.emailDeliveryStatus === 'sent'), true);
+
+    // 2. Status-only update (in_progress -> pending) sends distinct email with unique auditLog eventId
+    currentTicket = { ...currentTicket, status: 'in_progress' };
+    await SupportService.updateAdminTicket(adminCtx, currentTicket.id, { status: 'pending', note: 'Waiting on DNS' });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(notifyCalls.length, 2);
+    assert.equal(notifyCalls[1].userId, 'user-a');
+    assert.equal(notifyCalls[1].eventId, 'support_user_update_audit-2');
+    assert.equal(notifyCalls[1].email.subject.includes('PENDING'), true);
+    assert.equal(notifyCalls[1].email.text.includes('Waiting on DNS'), true);
+
+    // 3. Rapid second status update (pending -> resolved) in same second does NOT collide and tracks email failure accurately
+    currentTicket = { ...currentTicket, status: 'pending' };
+    nextEmailResult = { success: false, provider: 'smtp', error: 'SMTP connection refused' };
+    await SupportService.updateAdminTicket(adminCtx, currentTicket.id, { status: 'resolved', note: 'Issue fixed' });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(notifyCalls.length, 3);
+    assert.equal(notifyCalls[2].eventId, 'support_user_update_audit-3');
+    assert.equal(notifyCalls[2].email.subject.includes('Ticket Resolved'), true);
+    assert.equal(
+      ticketUpdates.some((u) => u.emailDeliveryStatus === 'failed' && String(u.lastEmailError).includes('SMTP connection refused')),
+      true
+    );
+  } finally {
+    prisma.supportTicket.findUnique = origTicketFindUnique;
+    prisma.supportTicket.update = origTicketUpdate;
+    prisma.$transaction = origTransaction;
+    SupportService.getAdminTicketDetail = origGetAdminDetail;
+    NotificationService.notify = origNotify;
+  }
+});
+
+test.after(async () => {
+  try {
+    const { closeRedisConnection } = require(path.resolve(__dirname, '../dist/config/redis.js'));
+    await closeRedisConnection();
+  } catch {
+    // Ignore if dist/config/redis.js is not loaded
+  }
 });
 
 test('OTP validation performance & safety: non-blocking audit/metadata updates, parallel session revocation, and UI dedup', () => {
