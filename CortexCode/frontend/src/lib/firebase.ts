@@ -91,6 +91,40 @@ async function resolveGitHubEmail(
   return "";
 }
 
+async function resolveGoogleEmail(
+  result: import("firebase/auth").UserCredential
+): Promise<string> {
+  const direct =
+    result.user.email ||
+    result.user.providerData?.find((p) => Boolean(p?.email))?.email;
+  if (direct) return direct;
+
+  try {
+    const { getAdditionalUserInfo, GoogleAuthProvider } = await import("firebase/auth");
+    const info = getAdditionalUserInfo(result);
+    const profileEmail = typeof info?.profile?.email === "string" ? info.profile.email : "";
+    if (profileEmail) return profileEmail;
+
+    const idTokenRes = await result.user.getIdTokenResult();
+    const claimEmail = typeof idTokenRes?.claims?.email === "string" ? idTokenRes.claims.email : "";
+    if (claimEmail) return claimEmail;
+
+    const cred = GoogleAuthProvider.credentialFromResult(result);
+    if (cred?.accessToken) {
+      const res = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
+        headers: { Authorization: `Bearer ${cred.accessToken}` },
+      });
+      if (res.ok) {
+        const profile = (await res.json()) as { email?: string };
+        if (profile?.email) return profile.email;
+      }
+    }
+  } catch {
+    // Do not fabricate synthetic emails
+  }
+  return "";
+}
+
 async function formatOAuthResult(
   result: import("firebase/auth").UserCredential,
   isGitHub: boolean
@@ -98,7 +132,7 @@ async function formatOAuthResult(
   const idToken = await result.user.getIdToken();
   const userEmail = isGitHub
     ? await resolveGitHubEmail(result)
-    : result.user.email || result.user.providerData[0]?.email;
+    : await resolveGoogleEmail(result);
 
   if (!userEmail) {
     throw new Error("Selected account did not return a valid email address.");
@@ -199,6 +233,8 @@ export async function signInWithGoogleFirebase(): Promise<FirebaseOAuthResult | 
     await signOut(auth).catch(() => {});
 
     const provider = new GoogleAuthProvider();
+    provider.addScope("email");
+    provider.addScope("profile");
     provider.setCustomParameters({ prompt: "select_account" });
 
     try {
