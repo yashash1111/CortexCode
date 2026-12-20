@@ -447,6 +447,19 @@ export function SupportAdminSection({
                 <div ref={messagesEndRef} />
               </div>
 
+              {detail.status === 'resolved' ? (
+                <div className="p-4 border-t border-[var(--border-default)] bg-emerald-500/5 space-y-1">
+                  <div className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">
+                    This ticket has been resolved and is now closed.
+                  </div>
+                  <div className="text-[11px] text-[var(--text-muted)]">
+                    {detail.resolvedAt
+                      ? `Resolved on ${new Date(detail.resolvedAt).toLocaleString()}. `
+                      : ''}
+                    Replies, attachments, and ticket edits are permanently locked.
+                  </div>
+                </div>
+              ) : (
               <form
                 onSubmit={handleAdminReply}
                 className="p-4 border-t border-[var(--border-default)] bg-[var(--bg-secondary)]/30 space-y-2.5"
@@ -496,6 +509,7 @@ export function SupportAdminSection({
                   </div>
                 </div>
               </form>
+              )}
             </div>
 
             {/* Right Metadata & Audit Sidebar */}
@@ -541,10 +555,10 @@ export function SupportAdminSection({
                 <div className="space-y-1">
                   <label className="text-[11px] text-[var(--text-muted)] font-medium">Status</label>
                   <select
-                    disabled={updatingMeta}
+                    disabled={updatingMeta || detail.status === 'resolved'}
                     value={detail.status}
                     onChange={(e) => void handleMetaUpdate({ status: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] text-xs text-[var(--text-primary)]"
+                    className="w-full px-3 py-2 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] text-xs text-[var(--text-primary)] disabled:opacity-60"
                   >
                     <option value="open">Open</option>
                     <option value="in_progress">In Progress</option>
@@ -557,10 +571,10 @@ export function SupportAdminSection({
                 <div className="space-y-1">
                   <label className="text-[11px] text-[var(--text-muted)] font-medium">Priority</label>
                   <select
-                    disabled={updatingMeta}
+                    disabled={updatingMeta || detail.status === 'resolved'}
                     value={detail.priority}
                     onChange={(e) => void handleMetaUpdate({ priority: e.target.value })}
-                    className="w-full px-3 py-2 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] text-xs text-[var(--text-primary)]"
+                    className="w-full px-3 py-2 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] text-xs text-[var(--text-primary)] disabled:opacity-60"
                   >
                     <option value="low">Low</option>
                     <option value="medium">Medium</option>
@@ -572,10 +586,10 @@ export function SupportAdminSection({
                 <div className="space-y-1">
                   <label className="text-[11px] text-[var(--text-muted)] font-medium">Assigned Admin</label>
                   <select
-                    disabled={updatingMeta}
+                    disabled={updatingMeta || detail.status === 'resolved'}
                     value={detail.assignedAdminId || ''}
                     onChange={(e) => void handleMetaUpdate({ assignedAdminId: e.target.value || null })}
-                    className="w-full px-3 py-2 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] text-xs text-[var(--text-primary)]"
+                    className="w-full px-3 py-2 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] text-xs text-[var(--text-primary)] disabled:opacity-60"
                   >
                     <option value="">Unassigned</option>
                     {(data.assignableAdmins || []).map((a) => (
@@ -592,14 +606,14 @@ export function SupportAdminSection({
                   </label>
                   <input
                     type="datetime-local"
-                    disabled={updatingMeta}
+                    disabled={updatingMeta || detail.status === 'resolved'}
                     value={etaInput}
                     onChange={(e) => setEtaInput(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] text-xs text-[var(--text-primary)]"
+                    className="w-full px-3 py-2 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] text-xs text-[var(--text-primary)] disabled:opacity-60"
                   />
                   <button
                     type="button"
-                    disabled={updatingMeta || !etaInput}
+                    disabled={updatingMeta || detail.status === 'resolved' || !etaInput}
                     onClick={() => {
                       const iso = new Date(etaInput).toISOString();
                       void handleMetaUpdate({ expectedResolutionAt: iso });
@@ -616,15 +630,15 @@ export function SupportAdminSection({
                   </label>
                   <textarea
                     rows={3}
-                    disabled={updatingMeta}
+                    disabled={updatingMeta || detail.status === 'resolved'}
                     value={internalNotesInput}
                     onChange={(e) => setInternalNotesInput(e.target.value)}
                     placeholder="Add internal investigation notes..."
-                    className="w-full px-3 py-2 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] text-xs text-[var(--text-primary)] resize-y"
+                    className="w-full px-3 py-2 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] text-xs text-[var(--text-primary)] resize-y disabled:opacity-60"
                   />
                   <button
                     type="button"
-                    disabled={updatingMeta}
+                    disabled={updatingMeta || detail.status === 'resolved'}
                     onClick={() => void handleMetaUpdate({ internalNotes: internalNotesInput })}
                     className="w-full py-1.5 rounded-xl bg-[var(--bg-secondary)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-xs font-semibold disabled:opacity-50 cursor-pointer"
                   >

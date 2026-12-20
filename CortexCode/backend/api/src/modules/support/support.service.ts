@@ -539,9 +539,28 @@ export class SupportService {
       (err as any).status = 404;
       throw err;
     }
+    if (ticket.status === 'resolved') {
+      const err = new Error('This ticket has been resolved and is now closed. Please create a new support ticket if you need further assistance.');
+      (err as any).status = 409;
+      throw err;
+    }
 
     const nextStatus = ticket.status === 'waiting_for_user' ? 'open' : ticket.status;
     const msg = await prisma.$transaction(async (tx) => {
+      const lockedCheck = await tx.supportTicket.updateMany({
+        where: { id: ticket.id, status: { not: 'resolved' } },
+        data: {
+          status: nextStatus,
+          adminUnreadCount: { increment: 1 },
+          lastMessageAt: new Date(),
+        },
+      });
+      if (lockedCheck.count !== 1) {
+        const err = new Error('This ticket has been resolved and is now closed.');
+        (err as any).status = 409;
+        throw err;
+      }
+
       const createdMsg = await tx.supportTicketMessage.create({
         data: {
           ticketId: ticket.id,
@@ -550,15 +569,6 @@ export class SupportService {
           body: body || '(Attachment uploaded)',
           isReadByUser: true,
           isReadByAdmin: false,
-        },
-      });
-
-      await tx.supportTicket.update({
-        where: { id: ticket.id },
-        data: {
-          status: nextStatus,
-          adminUnreadCount: { increment: 1 },
-          lastMessageAt: new Date(),
         },
       });
 
@@ -655,22 +665,32 @@ export class SupportService {
       (err as any).status = 404;
       throw err;
     }
+    if (ticket.status === 'resolved') {
+      const err = new Error('This ticket has been resolved and is now closed. Resolved tickets cannot be reopened or modified.');
+      (err as any).status = 409;
+      throw err;
+    }
     if (ticket.status === nextStatus) {
       return this.getUserTicketDetail(userId, ticket.id);
     }
 
     const cleanNote = note ? sanitizeText(note, 300) : undefined;
-    await prisma.$transaction([
-      prisma.supportTicket.update({
-        where: { id: ticket.id },
+    await prisma.$transaction(async (tx) => {
+      const updated = await tx.supportTicket.updateMany({
+        where: { id: ticket.id, status: { not: 'resolved' } },
         data: {
           status: nextStatus,
           resolvedAt: nextStatus === 'resolved' ? new Date() : null,
           adminUnreadCount: { increment: 1 },
           lastMessageAt: new Date(),
         },
-      }),
-      prisma.supportTicketStatusHistory.create({
+      });
+      if (updated.count !== 1) {
+        const err = new Error('This ticket has been resolved and is now closed.');
+        (err as any).status = 409;
+        throw err;
+      }
+      await tx.supportTicketStatusHistory.create({
         data: {
           ticketId: ticket.id,
           changedById: userId,
@@ -679,8 +699,8 @@ export class SupportService {
           toStatus: nextStatus,
           note: cleanNote || (nextStatus === 'resolved' ? 'Marked resolved by user' : 'Reopened by user'),
         },
-      }),
-    ]);
+      });
+    });
 
     emitRealtimeEvent({
       eventId: `support_status_${ticket.id}_${nextStatus}_${Date.now()}`,
@@ -917,6 +937,12 @@ export class SupportService {
       throw err;
     }
 
+    if (ticket.status === 'resolved') {
+      const err = new Error('This ticket has been resolved and is now closed. Resolved tickets cannot be modified.');
+      (err as any).status = 409;
+      throw err;
+    }
+
     const nextStatus: SupportStatus =
       nextStatusRaw && SUPPORT_STATUSES.includes(nextStatusRaw as SupportStatus)
         ? (nextStatusRaw as SupportStatus)
@@ -925,6 +951,23 @@ export class SupportService {
           : (ticket.status as SupportStatus);
 
     const msg = await prisma.$transaction(async (tx) => {
+      const lockedCheck = await tx.supportTicket.updateMany({
+        where: { id: ticket.id, status: { not: 'resolved' } },
+        data: {
+          status: nextStatus,
+          assignedAdminId: ticket.assignedAdminId || adminCtx.userId,
+          resolvedAt: nextStatus === 'resolved' ? new Date() : ticket.resolvedAt,
+          userUnreadCount: { increment: 1 },
+          adminUnreadCount: 0,
+          lastMessageAt: new Date(),
+        },
+      });
+      if (lockedCheck.count !== 1) {
+        const err = new Error('This ticket has been resolved and is now closed.');
+        (err as any).status = 409;
+        throw err;
+      }
+
       const createdMsg = await tx.supportTicketMessage.create({
         data: {
           ticketId: ticket.id,
@@ -933,18 +976,6 @@ export class SupportService {
           body: body || '(Attachment uploaded)',
           isReadByUser: false,
           isReadByAdmin: true,
-        },
-      });
-
-      await tx.supportTicket.update({
-        where: { id: ticket.id },
-        data: {
-          status: nextStatus,
-          assignedAdminId: ticket.assignedAdminId || adminCtx.userId,
-          resolvedAt: nextStatus === 'resolved' ? new Date() : ticket.resolvedAt,
-          userUnreadCount: { increment: 1 },
-          adminUnreadCount: 0,
-          lastMessageAt: new Date(),
         },
       });
 
@@ -1110,6 +1141,12 @@ export class SupportService {
       throw err;
     }
 
+    if (ticket.status === 'resolved') {
+      const err = new Error('This ticket has been resolved and is now closed. Resolved tickets cannot be modified or reopened.');
+      (err as any).status = 409;
+      throw err;
+    }
+
     const data: Record<string, any> = {};
     let statusChanged = false;
     let etaChanged = false;
@@ -1186,10 +1223,15 @@ export class SupportService {
     const nextEtaText = nextEta ? formatDateTimeInTimezone(nextEta, tz) : 'To be confirmed';
 
     await prisma.$transaction(async (tx) => {
-      await tx.supportTicket.update({
-        where: { id: ticket.id },
+      const updated = await tx.supportTicket.updateMany({
+        where: { id: ticket.id, status: { not: 'resolved' } },
         data,
       });
+      if (updated.count !== 1) {
+        const err = new Error('This ticket has been resolved and is now closed.');
+        (err as any).status = 409;
+        throw err;
+      }
 
       if (statusChanged || etaChanged) {
         const historyNote = statusChanged

@@ -280,6 +280,66 @@ test('Math & Markdown rendering: formats inline/block LaTeX without corrupting c
   assert.equal(modePromptsSrc.includes('n! = n × (n − 1)!'), true);
 });
 
+test('Help & Support: resolved tickets are permanently locked across user and admin APIs and read-only in UI', async () => {
+  const prisma = require(path.resolve(__dirname, '../dist/config/prisma.js')).default;
+  const { SupportService } = require(path.resolve(__dirname, '../dist/modules/support/support.service.js'));
+  const userSupportUi = readRepo('frontend/src/app/support/page.tsx');
+  const adminSupportUi = readRepo('frontend/src/features/admin/SupportAdminSection.tsx');
+
+  const origFindFirst = prisma.supportTicket.findFirst;
+  const origFindUnique = prisma.supportTicket.findUnique;
+  const resolvedTicket = {
+    id: 'tkt-resolved-1',
+    ticketCode: 'SUP-9999',
+    userId: 'user-1',
+    status: 'resolved',
+    priority: 'medium',
+    subject: 'Resolved Issue',
+    user: { id: 'user-1', name: 'Test User', email: 'user@example.com' },
+  };
+  const adminCtx = {
+    userId: 'admin-1',
+    email: 'yashashyashash1@gmail.com',
+    level: 'MAIN_SUPER_ADMIN',
+    isMainSuperAdmin: true,
+    isLocked: false,
+    permissions: ['users.read', 'users.manage'],
+  };
+
+  try {
+    prisma.supportTicket.findFirst = async () => resolvedTicket;
+    prisma.supportTicket.findUnique = async () => resolvedTicket;
+
+    await assert.rejects(
+      () => SupportService.addUserMessage('user-1', 'tkt-resolved-1', 'Follow up', []),
+      (err) => err?.status === 409 && /resolved and is now closed/i.test(err.message)
+    );
+
+    await assert.rejects(
+      () => SupportService.updateUserTicketStatus('user-1', 'tkt-resolved-1', 'reopened'),
+      (err) => err?.status === 409 && /cannot be reopened/i.test(err.message)
+    );
+
+    await assert.rejects(
+      () => SupportService.addAdminReply(adminCtx, 'tkt-resolved-1', 'Admin follow up', []),
+      (err) => err?.status === 409 && /resolved and is now closed/i.test(err.message)
+    );
+
+    await assert.rejects(
+      () => SupportService.updateAdminTicket(adminCtx, 'tkt-resolved-1', { status: 'open', priority: 'high' }),
+      (err) => err?.status === 409 && /cannot be modified or reopened/i.test(err.message)
+    );
+  } finally {
+    prisma.supportTicket.findFirst = origFindFirst;
+    prisma.supportTicket.findUnique = origFindUnique;
+  }
+
+  assert.equal(userSupportUi.includes('This ticket has been resolved and is now closed.'), true);
+  assert.equal(userSupportUi.includes('Reopen Issue'), false);
+  assert.equal(adminSupportUi.includes('This ticket has been resolved and is now closed.'), true);
+  assert.equal(adminSupportUi.includes("disabled={updatingMeta || detail.status === 'resolved'}"), true);
+});
+
 test('OTP validation performance & safety: non-blocking audit/metadata updates, parallel session revocation, and UI dedup', () => {
   const authSvc = readRepo('backend/api/src/modules/auth/services/auth.service.ts');
   const authCtrl = readRepo('backend/api/src/modules/auth/controllers/auth.controller.ts');
