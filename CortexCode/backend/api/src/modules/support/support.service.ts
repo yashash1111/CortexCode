@@ -1174,7 +1174,7 @@ export class SupportService {
     if (ticket.user) {
       const appBaseUrl = (process.env.CLIENT_URL || process.env.FRONTEND_URL || 'https://cortexcode-frontend.vercel.app').replace(/\/+$/, '');
       const attachmentLinks = savedAttachments.map((att) => {
-        const signed = buildSignedAttachmentUrl(att.id, ticket.user!.id, 86400);
+        const signed = buildSignedAttachmentUrl(att.id, ticket.user!.id);
         return {
           fileName: att.fileName,
           url: `${appBaseUrl}${signed.downloadUrl}`,

@@ -106,6 +106,8 @@ async function ensureCriticalSchemaColumns() {
     await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "SupportFeedback_ticketId_idx" ON "SupportFeedback"("ticketId");`);
     await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "SupportFeedback_status_createdAt_idx" ON "SupportFeedback"("status", "createdAt");`);
     await prisma.$executeRawUnsafe(`CREATE INDEX IF NOT EXISTS "SupportFeedback_category_createdAt_idx" ON "SupportFeedback"("category", "createdAt");`);
+    await prisma.$executeRawUnsafe(`ALTER TABLE "SupportTicketAttachment" ADD COLUMN IF NOT EXISTS "originalFileName" TEXT;`);
+    await prisma.$executeRawUnsafe(`ALTER TABLE "SupportTicketAttachment" ADD COLUMN IF NOT EXISTS "fileData" BYTEA;`);
   } catch (err: any) {
     console.warn('[SchemaGuard] Non-fatal startup schema check failed:', err?.message || err);
   }

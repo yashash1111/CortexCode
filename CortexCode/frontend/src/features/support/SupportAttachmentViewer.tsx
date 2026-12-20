@@ -32,28 +32,39 @@ function toDirectAttachmentPath(assetUrl: string, download = false): string {
 }
 
 async function fetchAttachmentWithFallback<T extends 'blob' | 'text'>(
+  attachmentId: string,
   signedUrl: string,
   responseType: T,
   signal?: AbortSignal,
   download = false
-): Promise<T extends 'blob' ? Blob : string> {
-  try {
-    const res = await apiClient.get(signedUrl, {
+): Promise<T extends 'blob' | 'text' ? (T extends 'blob' ? Blob : string) : never> {
+  // Prefer the permanent authenticated endpoint (never expires as long as the user/admin is authorized).
+  const directUrl = attachmentId
+    ? `/api/support/attachments/${encodeURIComponent(attachmentId)}${download ? '?download=1' : ''}`
+    : toDirectAttachmentPath(signedUrl, download);
+
+  const tryFetch = async (url: string) => {
+    const res = await apiClient.get(url, {
       responseType,
       signal,
-      timeout: 30000,
+      timeout: 45000,
     });
+    if (responseType === 'blob') {
+      const b = res.data as Blob;
+      if (!b || b.size === 0 || b.type === 'application/json') {
+        throw new Error('Invalid or empty attachment response');
+      }
+    }
     return res.data;
+  };
+
+  try {
+    return await tryFetch(directUrl);
   } catch (err: unknown) {
-    const status = (err as { response?: { status?: number } })?.response?.status;
-    if (status === 403 || status === 401) {
-      const directUrl = toDirectAttachmentPath(signedUrl, download);
-      const retryRes = await apiClient.get(directUrl, {
-        responseType,
-        signal,
-        timeout: 30000,
-      });
-      return retryRes.data;
+    if (signal?.aborted) throw err;
+    // Fall back to HMAC-signed URL (e.g. if auth cookie is absent but signature is valid)
+    if (signedUrl && signedUrl !== directUrl) {
+      return await tryFetch(signedUrl);
     }
     throw err;
   }
@@ -110,7 +121,7 @@ export function SupportAttachmentViewer({
 
   useEffect(() => {
     const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 25000);
+    const timeoutId = window.setTimeout(() => controller.abort(), 45000);
     let createdBlobUrl: string | null = null;
     queueMicrotask(() => {
       if (controller.signal.aborted) return;
@@ -119,11 +130,11 @@ export function SupportAttachmentViewer({
       setBlobUrl(null);
       setImageError(false);
       setPdfError(false);
-      if (!current || !previewUrl) return;
+      if (!current || (!previewUrl && !current.id)) return;
 
       if (isText) {
         setTextLoading(true);
-        fetchAttachmentWithFallback(previewUrl, 'text', controller.signal)
+        fetchAttachmentWithFallback(current.id, previewUrl, 'text', controller.signal)
           .then((txt) => {
             if (!controller.signal.aborted) {
               setTextContent(String(txt ?? '').slice(0, 60000));
@@ -141,7 +152,7 @@ export function SupportAttachmentViewer({
           });
       } else if (isImage || isPdf || isAudio || isVideo) {
         setMediaLoading(true);
-        fetchAttachmentWithFallback(previewUrl, 'blob', controller.signal)
+        fetchAttachmentWithFallback(current.id, previewUrl, 'blob', controller.signal)
           .then((blob) => {
             if (controller.signal.aborted) return;
             const typedBlob = isPdf && blob.type !== 'application/pdf'
@@ -193,10 +204,10 @@ export function SupportAttachmentViewer({
   if (!current) return null;
 
   const handleAuthenticatedDownload = async () => {
-    if (!downloadUrl || downloading) return;
+    if ((!downloadUrl && !current.id) || downloading) return;
     setDownloading(true);
     try {
-      const blob = await fetchAttachmentWithFallback(downloadUrl, 'blob', undefined, true);
+      const blob = await fetchAttachmentWithFallback(current.id, downloadUrl, 'blob', undefined, true);
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -218,7 +229,7 @@ export function SupportAttachmentViewer({
       return;
     }
     try {
-      const blob = await fetchAttachmentWithFallback(previewUrl, 'blob');
+      const blob = await fetchAttachmentWithFallback(current.id, previewUrl, 'blob');
       const typed = isPdf && blob.type !== 'application/pdf' ? new Blob([blob], { type: 'application/pdf' }) : blob;
       const url = URL.createObjectURL(typed);
       window.open(url, '_blank', 'noopener,noreferrer');

@@ -204,10 +204,13 @@ export async function savePrivateSupportFile(
   return { storagePath, sha256, safeFileName, originalFileName, fileData: file.buffer };
 }
 
+// Default 10-year TTL so original support attachments never expire for authorized users/admins
+export const PERMANENT_ATTACHMENT_TTL_SEC = 60 * 60 * 24 * 365 * 10;
+
 export function buildSignedAttachmentUrl(
   attachmentId: string,
   viewerUserId: string,
-  expiresInSec = 3600
+  expiresInSec = PERMANENT_ATTACHMENT_TTL_SEC
 ): { previewUrl: string; downloadUrl: string; expiresAt: number } {
   const exp = Math.floor(Date.now() / 1000) + expiresInSec;
   const payload = `${attachmentId}:${viewerUserId}:${exp}`;
