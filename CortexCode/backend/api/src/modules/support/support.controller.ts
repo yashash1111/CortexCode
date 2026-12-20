@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import fs from 'fs';
+import path from 'path';
 import { Request, Response } from 'express';
 import prisma from '../../config/prisma';
 import { verifyAccessToken } from '../../shared/utils/jwt';
@@ -253,14 +254,20 @@ export class SupportController {
         return res.send(buf);
       }
 
-      if (!attachment.storagePath || !fs.existsSync(attachment.storagePath)) {
+      let resolvedDiskPath = attachment.storagePath || '';
+      if (resolvedDiskPath.startsWith('db://support/')) {
+        const rel = resolvedDiskPath.slice('db://support/'.length);
+        resolvedDiskPath = path.resolve(process.cwd(), 'uploads', 'support', rel);
+      }
+
+      if (!resolvedDiskPath || !fs.existsSync(resolvedDiskPath)) {
         return res.status(404).json({
           success: false,
           error: { code: 'FILE_MISSING', message: 'Attachment file is no longer available on storage.' },
         });
       }
 
-      const diskBuffer = await fs.promises.readFile(attachment.storagePath);
+      const diskBuffer = await fs.promises.readFile(resolvedDiskPath);
       if (/^[a-f0-9]{64}$/i.test(attachment.sha256)) {
         const actualHash = crypto.createHash('sha256').update(diskBuffer).digest('hex');
         if (actualHash !== attachment.sha256) {

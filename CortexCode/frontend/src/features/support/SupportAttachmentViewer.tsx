@@ -88,13 +88,20 @@ export function SupportAttachmentViewer({
       if (isText) {
         setTextLoading(true);
         fetch(previewUrl, { credentials: 'include', headers, signal: controller.signal })
-          .then((r) => (r.ok ? r.text() : Promise.reject(new Error('Failed to load preview'))))
+          .then(async (r) => {
+            if (!r.ok) {
+              const errJson = await r.json().catch(() => null);
+              throw new Error(errJson?.error?.message || `HTTP ${r.status}: Failed to load preview`);
+            }
+            return r.text();
+          })
           .then((txt) => {
             if (!controller.signal.aborted) setTextContent(txt.slice(0, 60000));
           })
-          .catch(() => {
+          .catch((err: unknown) => {
             if (!controller.signal.aborted) {
-              setTextContent('Preview unavailable. Use Download to open this file locally.');
+              const msg = err instanceof Error ? err.message : 'Preview unavailable.';
+              setTextContent(`${msg} Use Download to open this file locally.`);
             }
           })
           .finally(() => {

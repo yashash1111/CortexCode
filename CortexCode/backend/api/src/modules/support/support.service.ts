@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import path from 'path';
 import prisma from '../../config/prisma';
 import { emitRealtimeEvent } from '../realtime/socket.service';
 import { NotificationService } from '../notifications/services/notification.service';
@@ -176,8 +177,13 @@ async function createSupportAttachmentWithFallback(params: {
     });
   } catch (err: any) {
     if (err?.code !== 'P2022') throw err;
+    const diskRel = saved.storagePath.replace(/^db:\/\/support\//, '');
+    const diskPath = path.resolve(process.cwd(), 'uploads', 'support', diskRel);
     return await prisma.supportTicketAttachment.create({
-      data: baseData,
+      data: {
+        ...baseData,
+        storagePath: diskPath,
+      },
       select: selectFields,
     });
   }
