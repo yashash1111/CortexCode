@@ -4,10 +4,18 @@ import { disconnectRealtimeSocket, refreshRealtimeSocketAuth } from './socketCli
 
 const MAIN_ADMIN_EMAIL = 'yashashyashash1@gmail.com';
 
+export const API_TIMEOUTS = {
+  DEFAULT: 20_000,
+  AUTH: 45_000,
+  ADMIN_MUTATION: 35_000,
+  UPLOAD: 60_000,
+  AI: 90_000,
+} as const;
+
 export const apiClient = axios.create({
   baseURL: getApiUrl(),
   withCredentials: true,
-  timeout: 20000,
+  timeout: API_TIMEOUTS.DEFAULT,
   headers: {
     'Content-Type': 'application/json',
   },
@@ -161,9 +169,11 @@ apiClient.interceptors.response.use(
     const status = error.response?.status;
     const isTransientGateway = status === 502 || status === 503 || status === 504;
     const isNetworkDrop = !error.response && error.code !== 'ECONNABORTED';
+    const isSignalAborted = Boolean(originalRequest?.signal?.aborted);
     if (
       originalRequest &&
       method === 'get' &&
+      !isSignalAborted &&
       (isTransientGateway || isNetworkDrop) &&
       !originalRequest._transientRetried
     ) {

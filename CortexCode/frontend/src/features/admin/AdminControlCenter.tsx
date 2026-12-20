@@ -685,7 +685,9 @@ function AdminControlCenterInner({ initialTab = 'overview' }: { initialTab?: Adm
     socket?.on('admin:sync_result', handleSyncResult);
 
     const timer = setInterval(() => {
-      void loadTabDataRef.current();
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        void loadTabDataRef.current();
+      }
     }, 60_000);
 
     return () => {

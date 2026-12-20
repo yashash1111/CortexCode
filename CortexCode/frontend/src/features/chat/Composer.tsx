@@ -118,7 +118,11 @@ export default function Composer({
     queueMicrotask(() => {
       void fetchModelStatuses(false);
     });
-    const interval = setInterval(() => void fetchModelStatuses(false), 60_000);
+    const interval = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        void fetchModelStatuses(false);
+      }
+    }, 60_000);
     return () => clearInterval(interval);
   }, [fetchModelStatuses]);
 

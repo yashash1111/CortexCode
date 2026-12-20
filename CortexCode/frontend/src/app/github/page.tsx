@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   GitBranch,
@@ -118,6 +118,17 @@ export default function GitHubPage() {
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [busyRepoId, setBusyRepoId] = useState<string | null>(null);
+  const workspaceIdRef = useRef(workspaceId);
+  const selectedRepoIdRef = useRef(selectedRepoId);
+
+  useEffect(() => {
+    workspaceIdRef.current = workspaceId;
+  }, [workspaceId]);
+
+  useEffect(() => {
+    selectedRepoIdRef.current = selectedRepoId;
+  }, [selectedRepoId]);
 
   const loadAvailableRepos = useCallback(async () => {
     setAvailableReposLoading(true);
@@ -134,26 +145,27 @@ export default function GitHubPage() {
     }
   }, []);
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
+  const loadAll = useCallback(async (opts?: { silent?: boolean }) => {
+    if (!opts?.silent) setLoading(true);
     setError(null);
     try {
-      const [wsRes, accRes] = await Promise.all([
+      const [wsRes, accRes, repoRes] = await Promise.all([
         apiClient.get('/api/workspaces'),
         apiClient.get('/api/github/account').catch(() => ({ data: { data: null } })),
+        apiClient.get('/api/github-intel/repos'),
       ]);
       const wsList: WorkspaceOption[] = Array.isArray(wsRes.data?.data) ? wsRes.data.data : [];
       setWorkspaces(wsList);
-      const activeWs = workspaceId || wsList[0]?.id || '';
-      if (activeWs && !workspaceId) setWorkspaceId(activeWs);
+      const currentWs = workspaceIdRef.current;
+      const activeWs = currentWs || wsList[0]?.id || '';
+      if (activeWs && !currentWs) setWorkspaceId(activeWs);
       const ghAcc = accRes.data?.data || null;
       setAccount(ghAcc);
 
       // Load all connected repositories for this user so none are hidden by workspace mismatch
-      const repoRes = await apiClient.get('/api/github-intel/repos');
       const repoList: RepoItem[] = Array.isArray(repoRes.data?.data) ? repoRes.data.data : [];
       setRepos(repoList);
-      if (repoList.length > 0 && !selectedRepoId) {
+      if (repoList.length > 0 && !selectedRepoIdRef.current) {
         setSelectedRepoId(repoList[0].id);
       }
 
@@ -166,9 +178,9 @@ export default function GitHubPage() {
     } catch (err: unknown) {
       setError(getErrorMessage(err, 'Failed to load GitHub intelligence'));
     } finally {
-      setLoading(false);
+      if (!opts?.silent) setLoading(false);
     }
-  }, [workspaceId, selectedRepoId, loadAvailableRepos]);
+  }, [loadAvailableRepos]);
 
   useEffect(() => {
     queueMicrotask(() => {
@@ -180,39 +192,69 @@ export default function GitHubPage() {
     });
   }, [authLoading, user, loadAll]);
 
-  useEffect(() => {
-    const activeRepo = repos.find(
-      (r) => r.latestJob?.status === 'queued' || r.latestJob?.status === 'processing'
-    );
-    if (!activeRepo?.latestJob?.id) return;
+  const activeJobRepo = repos.find(
+    (r) => r.latestJob?.status === 'queued' || r.latestJob?.status === 'processing'
+  );
+  const activeJobId = activeJobRepo?.latestJob?.id || '';
+  const activeJobRepoId = activeJobRepo?.id || '';
 
-    const timer = setInterval(async () => {
+  useEffect(() => {
+    if (!activeJobId || !activeJobRepoId) return;
+
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const controller = new AbortController();
+
+    const poll = async () => {
+      if (cancelled) return;
       try {
-        const res = await apiClient.get(`/api/jobs/${activeRepo.latestJob!.id}`);
+        const res = await apiClient.get(`/api/jobs/${activeJobId}`, {
+          signal: controller.signal,
+          timeout: 15_000,
+        });
+        if (cancelled) return;
         const job = res.data?.data;
         if (job) {
           setRepos((prev) =>
-            prev.map((r) => (r.id === activeRepo.id ? { ...r, latestJob: job } : r))
+            prev.map((r) => (r.id === activeJobRepoId ? { ...r, latestJob: job } : r))
           );
           if (job.status === 'completed' || job.status === 'failed') {
-            loadAll();
+            void loadAll({ silent: true });
+            return;
           }
         }
       } catch {
-        // ignore poll glitch
+        // ignore transient poll glitch; retry on next tick unless cancelled
       }
+      if (!cancelled) {
+        timer = setTimeout(() => {
+          void poll();
+        }, 2000);
+      }
+    };
+
+    timer = setTimeout(() => {
+      void poll();
     }, 1500);
 
-    return () => clearInterval(timer);
-  }, [repos, loadAll]);
+    return () => {
+      cancelled = true;
+      controller.abort();
+      if (timer) clearTimeout(timer);
+    };
+  }, [activeJobId, activeJobRepoId, loadAll]);
 
   useEffect(() => {
-    if (activeTab === 'graph' && selectedRepoId) {
-      apiClient
-        .get(`/api/github-intel/repos/${selectedRepoId}/graph`)
-        .then((res) => setGraphData(res.data?.data || { files: [], edges: [] }))
-        .catch(() => setGraphData({ files: [], edges: [] }));
-    }
+    if (activeTab !== 'graph' || !selectedRepoId) return;
+    const controller = new AbortController();
+    apiClient
+      .get(`/api/github-intel/repos/${selectedRepoId}/graph`, { signal: controller.signal })
+      .then((res) => setGraphData(res.data?.data || { files: [], edges: [] }))
+      .catch((err) => {
+        if (err?.code === 'ERR_CANCELED') return;
+        setGraphData({ files: [], edges: [] });
+      });
+    return () => controller.abort();
   }, [activeTab, selectedRepoId]);
 
   const handleConnectAndIndexFromList = async (ghRepo: AvailableGitHubRepo) => {
@@ -284,25 +326,33 @@ export default function GitHubPage() {
   };
 
   const handleStartIndex = async (repo: RepoItem) => {
+    if (busyRepoId === repo.id) return;
     setError(null);
+    setBusyRepoId(repo.id);
     try {
       await apiClient.post(`/api/github-intel/repos/${repo.id}/index`, {
         branch: repo.defaultBranch,
         syncGitHub: true,
       });
-      await loadAll();
+      await loadAll({ silent: true });
     } catch (err: unknown) {
       setError(getErrorMessage(err, 'Failed to start repository indexing'));
+    } finally {
+      setBusyRepoId(null);
     }
   };
 
   const handleRemoveRepo = async (repoId: string) => {
+    if (busyRepoId === repoId) return;
+    setBusyRepoId(repoId);
     try {
       await apiClient.delete(`/api/github-intel/repos/${repoId}`);
       if (selectedRepoId === repoId) setSelectedRepoId('');
-      await loadAll();
+      await loadAll({ silent: true });
     } catch (err: unknown) {
       setError(getErrorMessage(err, 'Failed to remove repository'));
+    } finally {
+      setBusyRepoId(null);
     }
   };
 
@@ -355,7 +405,7 @@ export default function GitHubPage() {
           </Link>
           {user && (
             <button
-              onClick={loadAll}
+              onClick={() => void loadAll()}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-medium text-zinc-200"
             >
               <RefreshCw className="w-3.5 h-3.5" />

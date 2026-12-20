@@ -173,8 +173,8 @@ export class ProfileController {
 
       // Store durably in PostgreSQL (and best-effort local cache) so avatars survive Render restarts
       try {
-        fs.mkdirSync(AVATAR_UPLOAD_DIR, { recursive: true });
-        fs.writeFileSync(path.join(AVATAR_UPLOAD_DIR, filename), file.buffer);
+        await fs.promises.mkdir(AVATAR_UPLOAD_DIR, { recursive: true });
+        await fs.promises.writeFile(path.join(AVATAR_UPLOAD_DIR, filename), file.buffer);
       } catch {
         // Non-fatal: PostgreSQL UserAvatar is the durable source of truth
       }
@@ -242,7 +242,9 @@ export class ProfileController {
       }
 
       const filePath = path.join(AVATAR_UPLOAD_DIR, filename);
-      if (!fs.existsSync(filePath)) {
+      try {
+        await fs.promises.access(filePath, fs.constants.R_OK);
+      } catch {
         return res.status(404).json({
           success: false,
           error: { message: 'Avatar not found.' },

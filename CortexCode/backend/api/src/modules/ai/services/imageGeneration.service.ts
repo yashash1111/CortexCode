@@ -171,17 +171,20 @@ function extFromMime(mimeType: string): string {
   return 'png';
 }
 
-function persistImageBuffer(buffer: Buffer, mimeType: string): { filename: string; url: string; mimeType: string } {
+async function persistImageBuffer(
+  buffer: Buffer,
+  mimeType: string
+): Promise<{ filename: string; url: string; mimeType: string }> {
   const detectedMime = detectValidImageMimeType(buffer);
   if (!detectedMime) {
     throw new ImageProviderError('Provider returned invalid or non-image data', { statusCode: 502 });
   }
   const finalMime = detectedMime || mimeType;
-  fs.mkdirSync(GENERATED_IMAGES_DIR, { recursive: true });
+  await fs.promises.mkdir(GENERATED_IMAGES_DIR, { recursive: true });
   const ext = extFromMime(finalMime);
   const filename = `img-${Date.now()}-${crypto.randomBytes(5).toString('hex')}.${ext}`;
   const targetPath = path.join(GENERATED_IMAGES_DIR, filename);
-  fs.writeFileSync(targetPath, buffer);
+  await fs.promises.writeFile(targetPath, buffer);
   return { filename, url: `/api/images/files/${filename}`, mimeType: finalMime };
 }
 
@@ -520,7 +523,7 @@ export class ImageGenerationService {
 
     if (testOverride) {
       const out = await testOverride(params.prompt);
-      const saved = persistImageBuffer(out.buffer, out.mimeType);
+      const saved = await persistImageBuffer(out.buffer, out.mimeType);
       return {
         url: saved.url,
         dataUrl: `data:${saved.mimeType};base64,${out.buffer.toString('base64')}`,
@@ -678,7 +681,7 @@ export class ImageGenerationService {
       }
     }
 
-    const saved = persistImageBuffer(genRes.buffer, genRes.mimeType);
+    const saved = await persistImageBuffer(genRes.buffer, genRes.mimeType);
     const verification: ImageVerificationResult = {
       status: qa.score === null ? 'unverified' : qa.passed ? 'verified' : 'partial',
       score: qa.score,

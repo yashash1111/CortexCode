@@ -269,14 +269,22 @@ export class SupportController {
         resolvedDiskPath = path.resolve(process.cwd(), 'uploads', 'support', rel);
       }
 
-      if (!resolvedDiskPath || !fs.existsSync(resolvedDiskPath)) {
+      if (!resolvedDiskPath) {
         return res.status(404).json({
           success: false,
           error: { code: 'FILE_MISSING', message: 'Attachment file is no longer available on storage.' },
         });
       }
 
-      const diskBuffer = await fs.promises.readFile(resolvedDiskPath);
+      let diskBuffer: Buffer;
+      try {
+        diskBuffer = await fs.promises.readFile(resolvedDiskPath);
+      } catch {
+        return res.status(404).json({
+          success: false,
+          error: { code: 'FILE_MISSING', message: 'Attachment file is no longer available on storage.' },
+        });
+      }
       if (/^[a-f0-9]{64}$/i.test(attachment.sha256)) {
         const actualHash = crypto.createHash('sha256').update(diskBuffer).digest('hex');
         if (actualHash !== attachment.sha256) {

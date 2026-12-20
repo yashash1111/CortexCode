@@ -41,40 +41,70 @@ export function DocsDocumentsTab({
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
   const [activeJob, setActiveJob] = useState<DocJobInfo | null>(null);
+  const [busyDocId, setBusyDocId] = useState<string | null>(null);
   const [historyModal, setHistoryModal] = useState<{ doc: DocItem; jobs: DocJobInfo[] } | null>(null);
+  const onRefreshRef = useRef(onRefresh);
 
-  // Poll active job or any processing document
   useEffect(() => {
-    const processingDoc = documents.find(
-      (d) =>
-        d.status === 'PENDING' ||
-        d.status === 'PROCESSING' ||
-        d.latestJob?.status === 'queued' ||
-        d.latestJob?.status === 'processing'
-    );
-    const jobIdToPoll = activeJob && (activeJob.status === 'queued' || activeJob.status === 'processing')
-      ? activeJob.id
-      : processingDoc?.latestJob?.id;
+    onRefreshRef.current = onRefresh;
+  }, [onRefresh]);
 
+  const processingDoc = documents.find(
+    (d) =>
+      d.status === 'PENDING' ||
+      d.status === 'PROCESSING' ||
+      d.latestJob?.status === 'queued' ||
+      d.latestJob?.status === 'processing'
+  );
+  const jobIdToPoll =
+    activeJob && (activeJob.status === 'queued' || activeJob.status === 'processing')
+      ? activeJob.id
+      : processingDoc?.latestJob?.id || '';
+
+  // Non-overlapping job polling keyed strictly to the active jobId
+  useEffect(() => {
     if (!jobIdToPoll) return;
 
-    const timer = setInterval(async () => {
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const controller = new AbortController();
+
+    const poll = async () => {
+      if (cancelled) return;
       try {
-        const res = await apiClient.get(`/api/jobs/${jobIdToPoll}`);
-        const job: DocJobInfo = res.data?.data;
+        const res = await apiClient.get(`/api/jobs/${jobIdToPoll}`, {
+          signal: controller.signal,
+          timeout: 15_000,
+        });
+        if (cancelled) return;
+        const job: DocJobInfo | undefined = res.data?.data;
         if (job) {
           setActiveJob(job);
           if (job.status === 'completed' || job.status === 'failed') {
-            await onRefresh();
+            await onRefreshRef.current();
+            return;
           }
         }
       } catch {
-        // ignore transient poll error
+        // ignore transient poll error; retry on next tick unless cancelled
       }
-    }, 1000);
+      if (!cancelled) {
+        timer = setTimeout(() => {
+          void poll();
+        }, 2000);
+      }
+    };
 
-    return () => clearInterval(timer);
-  }, [activeJob, documents, onRefresh]);
+    timer = setTimeout(() => {
+      void poll();
+    }, 1200);
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+      if (timer) clearTimeout(timer);
+    };
+  }, [jobIdToPoll]);
 
   const handleFileUpload = async (file: File) => {
     setUploadError(null);
@@ -114,36 +144,48 @@ export function DocsDocumentsTab({
   };
 
   const handleReindex = async (doc: DocItem) => {
+    if (busyDocId === doc.id) return;
     setUploadError(null);
+    setBusyDocId(doc.id);
     try {
       const res = await apiClient.post(`/api/docs/${doc.id}/reindex`);
       if (res.data?.data?.job) {
         setActiveJob(res.data.data.job);
       }
-      await onRefresh();
+      await onRefreshRef.current();
     } catch (err: unknown) {
       const msg = (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message || 'Failed to trigger re-indexing.';
       setUploadError(msg);
+    } finally {
+      setBusyDocId(null);
     }
   };
 
   const handleDelete = async (doc: DocItem) => {
+    if (busyDocId === doc.id) return;
     setUploadError(null);
+    setBusyDocId(doc.id);
     try {
       await apiClient.delete(`/api/docs/${doc.id}`);
-      await onRefresh();
+      await onRefreshRef.current();
     } catch (err: unknown) {
       const msg = (err as { response?: { data?: { error?: { message?: string } } } })?.response?.data?.error?.message || 'Failed to delete document.';
       setUploadError(msg);
+    } finally {
+      setBusyDocId(null);
     }
   };
 
   const handleViewHistory = async (doc: DocItem) => {
+    if (busyDocId === doc.id) return;
+    setBusyDocId(doc.id);
     try {
       const res = await apiClient.get(`/api/docs/${doc.id}`);
       setHistoryModal({ doc, jobs: res.data?.data?.jobs || [] });
     } catch {
       setUploadError('Failed to load ingestion history.');
+    } finally {
+      setBusyDocId(null);
     }
   };
 

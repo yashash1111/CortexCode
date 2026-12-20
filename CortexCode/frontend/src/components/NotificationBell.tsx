@@ -137,10 +137,8 @@ export default function NotificationBell({
       if (!disposed) void fetchNotifications(1, false);
     });
     const interval = setInterval(() => {
-      if (!disposed) {
-        queueMicrotask(() => {
-      if (!disposed) void fetchNotifications(1, false);
-    });
+      if (!disposed && (typeof document === 'undefined' || document.visibilityState === 'visible')) {
+        void fetchNotifications(1, false);
       }
     }, 30_000);
 

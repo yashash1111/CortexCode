@@ -270,13 +270,11 @@ export function deleteLocalAvatarFile(avatarUrl?: string | null): void {
   const filename = path.basename(avatarUrl.slice(LOCAL_AVATAR_PREFIX.length));
   if (!/^[a-zA-Z0-9_-]+\.(png|jpg|jpeg|webp|gif)$/i.test(filename)) return;
   const filePath = path.join(AVATAR_UPLOAD_DIR, filename);
-  try {
-    if (fs.existsSync(filePath)) {
-      fs.unlinkSync(filePath);
+  void fs.promises.unlink(filePath).catch((err: NodeJS.ErrnoException) => {
+    if (err?.code !== 'ENOENT') {
+      console.warn('[ProfileService] Failed to delete old avatar file:', err instanceof Error ? err.message : err);
     }
-  } catch (err) {
-    console.warn('[ProfileService] Failed to delete old avatar file:', err instanceof Error ? err.message : err);
-  }
+  });
 }
 
 function formatSafeUser(user: {

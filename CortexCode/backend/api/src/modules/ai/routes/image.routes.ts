@@ -11,13 +11,15 @@ import { redactSecrets } from '../services/secretRedactor';
 const router = Router();
 
 // Serve generated images safely
-router.get('/files/:filename', (req: Request, res: Response) => {
+router.get('/files/:filename', async (req: Request, res: Response) => {
   const filename = path.basename(String(req.params.filename || ''));
   if (!/^[a-zA-Z0-9_-]+\.(png|jpg|jpeg|webp)$/i.test(filename)) {
     return res.status(400).json({ success: false, error: { message: 'Invalid image filename' } });
   }
   const filePath = path.join(GENERATED_IMAGES_DIR, filename);
-  if (!fs.existsSync(filePath)) {
+  try {
+    await fs.promises.access(filePath, fs.constants.R_OK);
+  } catch {
     return res.status(404).json({ success: false, error: { message: 'Generated image not found' } });
   }
   res.setHeader('X-Content-Type-Options', 'nosniff');
