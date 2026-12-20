@@ -43,6 +43,7 @@ import { IndiaLocationSelector } from '@/components/IndiaLocationSelector';
 import { useToast } from '@/providers/ToastProvider';
 import { useAuth } from '@/providers/AuthProvider';
 import { UserAvatar, resolveAvatarUrl } from '@/components/UserAvatar';
+import { GitHubLogo } from '@/components/GitHubLogo';
 import { ActivityHeatmap } from './ActivityHeatmap';
 import {
   fetchComprehensiveActivity,
@@ -1376,12 +1377,13 @@ export function ProfilePageContent() {
               </form>
             ) : (
               <div className="space-y-2.5 text-xs">
-                <SocialRow icon={GitBranch} label="GitHub" url={githubUrl} />
+                <SocialRow icon={GitHubLogo} label="GitHub" url={githubUrl} />
                 <SocialRow icon={Globe} label="Website" url={websiteUrl} />
                 <SocialRow icon={Link2} label="LinkedIn" url={linkedinUrl} />
                 {connected?.github?.connected && (
-                  <div className="mt-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-emerald-700 dark:text-emerald-400">
-                    GitHub OAuth Connected ({connected.github.username || 'Linked'})
+                  <div className="mt-2 inline-flex w-full items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-emerald-700 dark:text-emerald-400">
+                    <GitHubLogo className="w-3.5 h-3.5" />
+                    <span>GitHub OAuth Connected ({connected.github.username || 'Linked'})</span>
                   </div>
                 )}
               </div>

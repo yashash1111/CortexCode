@@ -3,6 +3,7 @@
 import React from 'react';
 import { Sparkles, Code2, Terminal, Shield, Cpu, HelpCircle, ArrowRight, Bug, BookOpen, FileText, Search, MessageSquare, Image as ImageIcon } from 'lucide-react';
 import type { ChatMode } from './ModeSelector';
+import { GitHubLogo } from '@/components/GitHubLogo';
 
 interface EmptyStateProps {
   onSelectPrompt: (prompt: string) => void;
@@ -95,7 +96,7 @@ const MODE_CONFIG: Record<ChatMode, {
       { icon: <ImageIcon size={18} className="text-cyan-400" />, title: 'Alliance University Bangalore campus', category: 'University' },
       { icon: <Sparkles size={18} className="text-blue-400" />, title: 'Eiffel Tower Paris sunset', category: 'Landmark' },
       { icon: <Cpu size={18} className="text-emerald-400" />, title: 'Modern server room data center', category: 'Technology' },
-      { icon: <Code2 size={18} className="text-amber-400" />, title: 'GitHub Octocat logo', category: 'Logo' },
+      { icon: <GitHubLogo className="w-[18px] h-[18px] text-amber-400" />, title: 'GitHub Octocat logo', category: 'Logo' },
       { icon: <Shield size={18} className="text-indigo-400" />, title: 'Golden Gate Bridge San Francisco', category: 'Cityscape' },
       { icon: <BookOpen size={18} className="text-sky-400" />, title: 'Taj Mahal Agra architecture', category: 'Heritage' },
     ]

@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { apiClient } from '@/lib/apiClient';
 import { EmptyState, StatusBadge } from '@/components/layout/StateCards';
+import { GitHubLogo } from '@/components/GitHubLogo';
 
 interface FindingItem {
   id: string;
@@ -403,7 +404,10 @@ export function PRReviewerTab({ workspaceId }: { workspaceId: string }) {
       {confirmPublish && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs">
           <div className="w-full max-w-md rounded-xl border border-zinc-800 bg-zinc-950 p-5 space-y-4">
-            <h3 className="text-sm font-semibold text-zinc-100">Confirm GitHub PR Comment</h3>
+            <h3 className="inline-flex items-center gap-2 text-sm font-semibold text-zinc-100">
+              <GitHubLogo className="w-4 h-4" />
+              Confirm GitHub PR Comment
+            </h3>
             <p className="text-xs text-zinc-400">
               You are about to post {approvedCount} approved review finding(s) to{' '}
               <span className="font-mono text-zinc-200">

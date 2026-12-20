@@ -18,6 +18,7 @@ import {
   Plus,
 } from 'lucide-react';
 import { DashboardShell } from '@/components/layout/DashboardShell';
+import { GitHubLogo } from '@/components/GitHubLogo';
 import { getErrorMessage } from '@/lib/errorUtils';
 import { EmptyState, ErrorState, LoadingState, StatusBadge } from '@/components/layout/StateCards';
 import { apiClient } from '@/lib/apiClient';
@@ -255,7 +256,7 @@ export default function GitHubPage() {
             href="/settings/github"
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-medium text-zinc-200"
           >
-            <Settings className="w-3.5 h-3.5" />
+            <GitHubLogo className="w-3.5 h-3.5" />
             OAuth
           </Link>
           {user && (
@@ -289,7 +290,7 @@ export default function GitHubPage() {
         <div className="space-y-6">
           <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/40 px-4 py-3 flex items-center justify-between gap-4">
             <div className="flex items-center gap-2.5 text-xs">
-              <GitBranch className="w-4 h-4 text-zinc-400" />
+              <GitHubLogo className="w-4 h-4 text-zinc-200" />
               <span className="text-zinc-200 font-medium">
                 {account ? `GitHub OAuth: @${account.username}` : 'Public Repos Enabled (Connect GitHub OAuth for Private Repos)'}
               </span>

@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
+import { GitHubLogo } from '@/components/GitHubLogo';
 import {
   ArrowLeft,
   BadgeCheck,
@@ -530,7 +531,10 @@ function UserProfileInner() {
                 </div>
 
                 <div className="space-y-2">
-                  <h4 className="text-xs font-semibold text-[var(--text-primary)]">GitHub Integration</h4>
+                  <h4 className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                    <GitHubLogo className="w-3.5 h-3.5" />
+                    GitHub Integration
+                  </h4>
                   {!user.githubAccount ? (
                     <p className="text-xs text-[var(--text-muted)] py-2">GitHub account not connected.</p>
                   ) : (

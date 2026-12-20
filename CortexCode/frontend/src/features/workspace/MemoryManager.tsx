@@ -1,7 +1,8 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
-import { Cpu, Plus, Trash2, Edit2, ShieldAlert, Folder, Code, UserCheck, Target, Search, X, GitBranch, RefreshCw } from 'lucide-react';
+import { Cpu, Plus, Trash2, Edit2, ShieldAlert, Folder, Code, UserCheck, Target, Search, X, RefreshCw } from 'lucide-react';
+import { GitHubLogo } from '@/components/GitHubLogo';
 import { apiClient } from '@/lib/apiClient';
 import { useAuth } from '@/providers/AuthProvider';
 
@@ -270,7 +271,7 @@ export default function MemoryManager() {
         <div className="px-6 py-3 bg-[#101010] border-b border-[#262626] flex flex-wrap items-center justify-between gap-3 shrink-0 text-xs">
           <div className="flex flex-wrap items-center gap-3">
             <span className="inline-flex items-center gap-1.5 text-neutral-300">
-              <GitBranch size={13} className={intel.githubAccount ? 'text-emerald-400' : 'text-neutral-500'} />
+              <GitHubLogo className={`w-3.5 h-3.5 ${intel.githubAccount ? 'text-emerald-400' : 'text-neutral-500'}`} />
               {intel.githubAccount ? `GitHub: @${intel.githubAccount.username}` : 'GitHub: Not connected'}
             </span>
             <span className="text-neutral-500">•</span>

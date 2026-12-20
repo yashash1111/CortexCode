@@ -3,8 +3,9 @@
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { Eye, EyeOff, ArrowLeft, Code2, User, Mail, Lock, GitBranch, Sparkles, ShieldCheck, Check, CheckCircle2, AlertCircle } from 'lucide-react';
+import { Eye, EyeOff, ArrowLeft, Code2, User, Mail, Lock, Sparkles, ShieldCheck, Check, CheckCircle2, AlertCircle } from 'lucide-react';
 import BackgroundVideo from '@/components/BackgroundVideo';
+import { GitHubLogo } from '@/components/GitHubLogo';
 import { signInWithGoogleFirebase, signInWithGitHubFirebase, checkFirebaseRedirectResult } from '@/lib/firebase';
 
 import { useAuth } from '@/providers/AuthProvider';
@@ -277,7 +278,7 @@ export default function RegisterPage() {
           </button>
           <button type="button" onClick={handleGitHubOAuth} disabled={loading}
             className="flex items-center justify-center gap-2.5 py-2.5 px-4 bg-zinc-900/90 hover:bg-zinc-800 border border-white/15 hover:border-white/30 rounded-xl text-xs font-bold text-zinc-200 hover:text-white transition-all backdrop-blur-md disabled:opacity-50 shadow-sm">
-            <GitBranch size={16} className="text-zinc-300 shrink-0" /> GitHub
+            <GitHubLogo className="w-4 h-4 text-white" /> GitHub
           </button>
         </div>
 
