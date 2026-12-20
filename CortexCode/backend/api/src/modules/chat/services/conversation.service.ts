@@ -608,22 +608,42 @@ export class ConversationService {
         })
       : null;
 
-    const updated = await prisma.message.update({
-      where: { id: message.id },
-      data: {
-        feedback,
-        feedbackContentType: contentType,
-        feedbackUpdatedAt: feedback ? new Date() : null,
-      },
-      select: {
-        id: true,
-        conversationId: true,
-        feedback: true,
-        feedbackContentType: true,
-        feedbackUpdatedAt: true,
-      },
-    });
+    try {
+      const updated = await prisma.message.update({
+        where: { id: message.id },
+        data: {
+          feedback,
+          feedbackContentType: contentType,
+          feedbackUpdatedAt: feedback ? new Date() : null,
+        },
+        select: {
+          id: true,
+          conversationId: true,
+          feedback: true,
+          feedbackContentType: true,
+          feedbackUpdatedAt: true,
+        },
+      });
 
-    return updated;
+      return updated;
+    } catch (err: any) {
+      if (err?.code === 'P2022') {
+        const updated = await prisma.message.update({
+          where: { id: message.id },
+          data: { feedback },
+          select: {
+            id: true,
+            conversationId: true,
+            feedback: true,
+          },
+        });
+        return {
+          ...updated,
+          feedbackContentType: contentType,
+          feedbackUpdatedAt: feedback ? new Date() : null,
+        };
+      }
+      throw err;
+    }
   }
 }

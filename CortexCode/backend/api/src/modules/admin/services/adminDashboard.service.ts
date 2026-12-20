@@ -1917,55 +1917,148 @@ export class AdminDashboardService {
       ];
     }
 
-    const [total, rows, allRated] = await Promise.all([
-      prisma.message.count({ where }),
-      prisma.message.findMany({
-        where,
-        orderBy: [{ feedbackUpdatedAt: 'desc' }, { createdAt: 'desc' }],
-        skip,
-        take: limit,
-        select: {
-          id: true,
-          conversationId: true,
-          content: true,
-          mode: true,
-          provider: true,
-          model: true,
-          attachments: true,
-          sources: true,
-          feedback: true,
-          feedbackContentType: true,
-          feedbackUpdatedAt: true,
-          createdAt: true,
-          conversation: {
-            select: {
-              id: true,
-              title: true,
-              moduleType: true,
-              user: {
-                select: {
-                  id: true,
-                  name: true,
-                  email: true,
+    let total = 0;
+    let rows: Array<{
+      id: string;
+      conversationId: string;
+      content: string;
+      mode: string;
+      provider: string | null;
+      model: string | null;
+      attachments: unknown;
+      sources: unknown;
+      feedback: string | null;
+      feedbackContentType?: string | null;
+      feedbackUpdatedAt?: Date | null;
+      createdAt: Date;
+      conversation: {
+        id: string;
+        title: string;
+        moduleType: string;
+        user: { id: string; name: string; email: string };
+      };
+    }> = [];
+    let allRated: Array<{
+      feedback: string | null;
+      feedbackContentType?: string | null;
+      mode: string;
+      content: string;
+      attachments: unknown;
+      sources: unknown;
+      conversation: { moduleType: string };
+    }> = [];
+
+    try {
+      [total, rows, allRated] = await Promise.all([
+        prisma.message.count({ where }),
+        prisma.message.findMany({
+          where,
+          orderBy: [{ feedbackUpdatedAt: 'desc' }, { createdAt: 'desc' }],
+          skip,
+          take: limit,
+          select: {
+            id: true,
+            conversationId: true,
+            content: true,
+            mode: true,
+            provider: true,
+            model: true,
+            attachments: true,
+            sources: true,
+            feedback: true,
+            feedbackContentType: true,
+            feedbackUpdatedAt: true,
+            createdAt: true,
+            conversation: {
+              select: {
+                id: true,
+                title: true,
+                moduleType: true,
+                user: {
+                  select: {
+                    id: true,
+                    name: true,
+                    email: true,
+                  },
                 },
               },
             },
           },
-        },
-      }),
-      prisma.message.findMany({
-        where: { role: 'assistant', feedback: { in: ['like', 'dislike'] } },
-        select: {
-          feedback: true,
-          feedbackContentType: true,
-          mode: true,
-          content: true,
-          attachments: true,
-          sources: true,
-          conversation: { select: { moduleType: true } },
-        },
-      }),
-    ]);
+        }),
+        prisma.message.findMany({
+          where: { role: 'assistant', feedback: { in: ['like', 'dislike'] } },
+          select: {
+            feedback: true,
+            feedbackContentType: true,
+            mode: true,
+            content: true,
+            attachments: true,
+            sources: true,
+            conversation: { select: { moduleType: true } },
+          },
+        }),
+      ]);
+    } catch (err: any) {
+      if (err?.code !== 'P2022') throw err;
+      const legacyWhere: any = {
+        role: 'assistant',
+        feedback: feedbackFilter,
+      };
+      if (q) {
+        legacyWhere.OR = [
+          { content: { contains: q, mode: 'insensitive' } },
+          { conversation: { title: { contains: q, mode: 'insensitive' } } },
+          { conversation: { user: { email: { contains: q, mode: 'insensitive' } } } },
+          { conversation: { user: { name: { contains: q, mode: 'insensitive' } } } },
+        ];
+      }
+      [total, rows, allRated] = await Promise.all([
+        prisma.message.count({ where: legacyWhere }),
+        prisma.message.findMany({
+          where: legacyWhere,
+          orderBy: [{ createdAt: 'desc' }],
+          skip,
+          take: limit,
+          select: {
+            id: true,
+            conversationId: true,
+            content: true,
+            mode: true,
+            provider: true,
+            model: true,
+            attachments: true,
+            sources: true,
+            feedback: true,
+            createdAt: true,
+            conversation: {
+              select: {
+                id: true,
+                title: true,
+                moduleType: true,
+                user: {
+                  select: {
+                    id: true,
+                    name: true,
+                    email: true,
+                  },
+                },
+              },
+            },
+          },
+        }),
+        prisma.message.findMany({
+          where: { role: 'assistant', feedback: { in: ['like', 'dislike'] } },
+          select: {
+            feedback: true,
+            mode: true,
+            content: true,
+            attachments: true,
+            sources: true,
+            conversation: { select: { moduleType: true } },
+          },
+        }),
+      ]);
+    }
 
     let likes = 0;
     let dislikes = 0;
