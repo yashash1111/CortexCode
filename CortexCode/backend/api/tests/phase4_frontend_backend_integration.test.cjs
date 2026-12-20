@@ -19,7 +19,9 @@ test('Next.js rewrites cover /api/ai, /api/memories, /api/assessments and suppor
   assert.equal(nextCfg.includes("source: '/api/memories/:path*'"), true);
   assert.equal(nextCfg.includes("source: '/api/assessments'"), true);
   assert.equal(nextCfg.includes("source: '/api/assessments/:path*'"), true);
-  assert.equal(nextCfg.includes('process.env.INTERNAL_API_URL'), true);
+  assert.equal(nextCfg.includes('resolveBackendRewriteUrl'), true);
+  const rewriteTarget = readRepo('frontend/src/lib/rewriteTarget.mjs');
+  assert.equal(rewriteTarget.includes('INTERNAL_API_URL'), true);
 });
 
 test('apiConfig isTrustedApiTarget uses strict URL origin comparison (no prefix bypass)', () => {

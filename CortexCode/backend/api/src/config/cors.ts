@@ -15,7 +15,7 @@ function parseOriginList(raw?: string): string[] {
   return raw
     .split(',')
     .map((item) => item.trim().replace(/\/+$/, ''))
-    .filter(Boolean);
+    .filter((item) => Boolean(item) && !item.includes('*'));
 }
 
 export function getAllowedOrigins(): string[] {

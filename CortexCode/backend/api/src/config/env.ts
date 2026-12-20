@@ -29,7 +29,12 @@ const envSchema = z.object({
   OTP_HMAC_SECRET: z.string().optional(),
   SUPPORT_ATTACHMENT_SECRET: z.string().optional(),
   AI_SERVICE_TOKEN: z.string().optional(),
-  AI_SERVICE_URL: z.string().url().optional().or(z.literal('')),
+  AI_SERVICE_URL: z
+    .string()
+    .refine((v) => !v || /^https?:\/\//i.test(v), 'AI_SERVICE_URL must include http:// or https:// scheme')
+    .pipe(z.string().url())
+    .optional()
+    .or(z.literal('')),
   CLIENT_URL: z.string().url().optional().or(z.literal('')),
   FRONTEND_URL: z.string().url().optional().or(z.literal('')),
 });
@@ -63,5 +68,31 @@ export function validateBackendEnvAtStartup(): void {
     throw new Error(
       `[EnvValidation] Production startup blocked: missing, weak, or placeholder config for: ${missingOrWeak.join(', ')}`
     );
+  }
+
+  const isStaging =
+    process.env.IS_STAGING === 'true' ||
+    (process.env.APP_ENV || '').trim().toLowerCase() === 'staging' ||
+    (process.env.ENVIRONMENT || '').trim().toLowerCase() === 'staging';
+
+  if (isStaging) {
+    const dbUrl = process.env.DATABASE_URL || '';
+    if (/ep-royal-mud-bfjittfa|tiny-flower-97425620|old-sunset-82467672/i.test(dbUrl)) {
+      throw new Error('[EnvValidation] Staging startup blocked: DATABASE_URL points to production/rollback database.');
+    }
+    if (!/^rediss:\/\//i.test((process.env.REDIS_URL || '').trim())) {
+      throw new Error('[EnvValidation] Staging startup blocked: REDIS_URL must use rediss:// TLS.');
+    }
+    if (/^rzp_live_/i.test((process.env.RAZORPAY_KEY_ID || '').trim())) {
+      throw new Error('[EnvValidation] Staging startup blocked: RAZORPAY_KEY_ID must use test mode (rzp_test_*).');
+    }
+    const clientOrigins = `${process.env.CLIENT_URL || ''} ${process.env.FRONTEND_URL || ''}`;
+    if (/cortexcode-api-8t3c\.onrender\.com|cortexcode-frontend\.vercel\.app/i.test(clientOrigins)) {
+      throw new Error('[EnvValidation] Staging startup blocked: CLIENT_URL/FRONTEND_URL must not target production origins.');
+    }
+    const fbProject = `${process.env.FIREBASE_PROJECT_ID || ''} ${process.env.FIREBASE_SERVICE_ACCOUNT_JSON || ''}`;
+    if (/cortexcode-e0352/i.test(fbProject)) {
+      throw new Error('[EnvValidation] Staging startup blocked: Firebase config must not target production project.');
+    }
   }
 }

@@ -1,21 +1,11 @@
 import type { NextConfig } from "next";
+import { resolveBackendRewriteUrl } from "./src/lib/rewriteTarget.mjs";
 
 const nextConfig: NextConfig = {
   devIndicators: false,
   serverExternalPackages: ['pdf-parse'],
   async rewrites() {
-    const defaultBackendUrl =
-      process.env.VERCEL === '1'
-        ? 'https://cortexcode-api-8t3c.onrender.com'
-        : 'http://localhost:3001';
-    const rawBackendUrl = (process.env.INTERNAL_API_URL || process.env.NEXT_PUBLIC_API_URL || defaultBackendUrl)
-      .trim()
-      .replace(/^["']|["']$/g, '')
-      .replace(/\/+$/, '');
-    const backendUrl =
-      rawBackendUrl.startsWith('http://') || rawBackendUrl.startsWith('https://')
-        ? rawBackendUrl
-        : `https://${rawBackendUrl}`;
+    const backendUrl = resolveBackendRewriteUrl(process.env);
     return [
       {
         source: '/api/auth/:path*',

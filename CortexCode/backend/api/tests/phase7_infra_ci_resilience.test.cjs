@@ -81,3 +81,66 @@ test('Disaster recovery runbook documents RPO, RTO, and isolated restore test', 
   assert.equal(dr.includes('pg_restore'), true);
   assert.equal(dr.includes('RESTORE_TEST_DATABASE_URL'), true);
 });
+
+test('Startup env validation rejects schemeless AI_SERVICE_URL and staging production leaks', () => {
+  const { validateBackendEnvAtStartup } = require('../dist/config/env');
+  const prev = { ...process.env };
+  const setSafeProd = () => {
+    process.env.NODE_ENV = 'production';
+    process.env.IS_STAGING = 'true';
+    process.env.DATABASE_URL = 'postgresql://user:pass@staging.neon.tech/stagingdb?sslmode=require';
+    process.env.REDIS_URL = 'rediss://default:pass@staging.upstash.io:6379';
+    process.env.JWT_SECRET = 'a'.repeat(32);
+    process.env.JWT_REFRESH_SECRET = 'b'.repeat(32);
+    process.env.OTP_HMAC_SECRET = 'c'.repeat(32);
+    process.env.SUPPORT_ATTACHMENT_SECRET = 'd'.repeat(32);
+    process.env.AI_SERVICE_TOKEN = 'e'.repeat(24);
+    process.env.AI_SERVICE_URL = 'https://cortexcode-ai-staging.onrender.com';
+    process.env.RAZORPAY_KEY_ID = 'rzp_test_12345';
+    process.env.CLIENT_URL = 'https://cortexcode-staging.vercel.app';
+    process.env.FIREBASE_PROJECT_ID = 'cortexcode-staging';
+  };
+
+  try {
+    setSafeProd();
+    assert.doesNotThrow(() => validateBackendEnvAtStartup());
+
+    setSafeProd();
+    process.env.AI_SERVICE_URL = 'cortexcode-ai:8000';
+    assert.throws(() => validateBackendEnvAtStartup(), /AI_SERVICE_URL/);
+
+    setSafeProd();
+    process.env.DATABASE_URL = 'postgresql://u:p@tiny-flower-97425620.us-west-2.aws.neon.tech/db';
+    assert.throws(() => validateBackendEnvAtStartup(), /DATABASE_URL points to production/);
+
+    setSafeProd();
+    process.env.REDIS_URL = 'redis://staging.redis.internal:6379';
+    assert.throws(() => validateBackendEnvAtStartup(), /REDIS_URL must use rediss:\/\//);
+
+    setSafeProd();
+    process.env.RAZORPAY_KEY_ID = 'rzp_live_12345';
+    assert.throws(() => validateBackendEnvAtStartup(), /rzp_test_/);
+
+    setSafeProd();
+    process.env.FIREBASE_PROJECT_ID = 'cortexcode-e0352';
+    assert.throws(() => validateBackendEnvAtStartup(), /Firebase config must not target production/);
+  } finally {
+    process.env = prev;
+  }
+});
+
+test('CORS allowlist strips wildcard origins and requires explicit origins', () => {
+  const { getAllowedOrigins, isOriginAllowed } = require('../dist/config/cors');
+  const prevAllowed = process.env.ALLOWED_ORIGINS;
+  try {
+    process.env.ALLOWED_ORIGINS = '*,https://*.vercel.app,https://cortexcode-staging.vercel.app';
+    const origins = getAllowedOrigins();
+    assert.equal(origins.includes('*'), false);
+    assert.equal(origins.includes('https://*.vercel.app'), false);
+    assert.equal(isOriginAllowed('https://cortexcode-staging.vercel.app'), true);
+    assert.equal(isOriginAllowed('https://evil-preview.vercel.app'), false);
+  } finally {
+    if (prevAllowed === undefined) delete process.env.ALLOWED_ORIGINS;
+    else process.env.ALLOWED_ORIGINS = prevAllowed;
+  }
+});

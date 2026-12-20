@@ -33,10 +33,7 @@ services:
       - key: CLIENT_URL
         sync: false
       - key: AI_SERVICE_URL
-        fromService:
-          type: web
-          name: cortexcode-ai
-          property: hostport
+        sync: false # Explicit URL with scheme, e.g. https://cortexcode-ai.onrender.com
       - key: AI_SERVICE_TOKEN
         sync: false
       - key: GEMINI_API_KEY

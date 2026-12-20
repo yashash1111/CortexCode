@@ -135,7 +135,7 @@ jobs:
       - run: npm ci
       - run: npm run lint --workspace=frontend -- --quiet
       - run: npm run build:web
-      - run: node --test frontend/src/features/admin/trackpadGuard.test.mjs
+      - run: node --test frontend/src/features/admin/trackpadGuard.test.mjs frontend/src/lib/rewriteTarget.test.mjs
 
   playwright-linux-ci:
     name: Playwright E2E (Linux Chromium, Firefox, WebKit)
