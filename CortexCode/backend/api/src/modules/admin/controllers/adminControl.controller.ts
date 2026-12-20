@@ -6,6 +6,7 @@ import { AdminOtpService } from '../services/adminOtp.service';
 import { verifyPassword } from '../../../shared/utils/password';
 import { GRANULAR_ADMIN_PERMISSIONS } from '../services/adminHierarchy';
 import { NotificationService } from '../../notifications/services/notification.service';
+import { EmailDispatcherService } from '../../notifications/services/emailDispatcher.service';
 import prisma from '../../../config/prisma';
 import { checkRedisHealth, checkRedisHealthDetailed } from '../../../config/redis';
 import { getRedisQueueMetrics } from '../../../jobs/workers/workerManager';
@@ -530,6 +531,18 @@ export class AdminControlController {
       return res.status(err?.status || 500).json({
         success: false,
         error: { message: err?.message || 'Failed to load chat feedback.' },
+      });
+    }
+  }
+
+  static async getEmailDiagnostics(_req: Request, res: Response) {
+    try {
+      const diagnostics = await EmailDispatcherService.diagnoseConnectivity();
+      return res.json({ success: true, data: diagnostics });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        error: { message: err?.message || 'Failed to run email connectivity diagnostics.' },
       });
     }
   }

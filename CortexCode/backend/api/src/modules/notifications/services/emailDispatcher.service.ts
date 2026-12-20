@@ -662,4 +662,110 @@ export class EmailDispatcherService {
 
     return { duplicate: false, eventType, mappedStatus };
   }
+
+  /**
+   * Non-secret live connectivity & configuration diagnostics for Render/production troubleshooting.
+   * Tests IPv4 DNS resolution, SMTP port 465/587 handshake & auth, and Resend API reachability.
+   */
+  static async diagnoseConnectivity(): Promise<{
+    config: {
+      resendApiConfigured: boolean;
+      resendSandboxSender: boolean;
+      gmailSmtpConfigured: boolean;
+      customSmtpConfigured: boolean;
+      preferredTransport: string;
+      webhookConfigured: boolean;
+    };
+    checks: Array<{
+      name: string;
+      ok: boolean;
+      detail: string;
+      latencyMs: number;
+    }>;
+  }> {
+    const cfg = getEmailProviderConfig();
+    const isResendSandbox = cfg.from.toLowerCase().includes('onboarding@resend.dev');
+    const checks: Array<{ name: string; ok: boolean; detail: string; latencyMs: number }> = [];
+
+    if (cfg.resendApiConfigured) {
+      const start = Date.now();
+      try {
+        const res = await fetch('https://api.resend.com/domains', {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${cfg.resendApiKey}` },
+          signal: AbortSignal.timeout(5000),
+        });
+        const data = (await res.json().catch(() => ({}))) as { data?: Array<{ name?: string; status?: string }>; message?: string };
+        if (res.ok) {
+          const verifiedDomains = (data.data || []).filter((d) => d.status === 'verified').map((d) => d.name);
+          checks.push({
+            name: 'resend_api',
+            ok: !isResendSandbox || verifiedDomains.length > 0,
+            detail: isResendSandbox
+              ? `Resend API reachable, but sender is onboarding@resend.dev (sandbox). Verified domains: ${verifiedDomains.join(', ') || 'none'}`
+              : `Resend API reachable; verified domains: ${verifiedDomains.join(', ') || 'none'}`,
+            latencyMs: Date.now() - start,
+          });
+        } else {
+          checks.push({
+            name: 'resend_api',
+            ok: false,
+            detail: data.message || `HTTP ${res.status}`,
+            latencyMs: Date.now() - start,
+          });
+        }
+      } catch (err: any) {
+        checks.push({
+          name: 'resend_api',
+          ok: false,
+          detail: err?.message || 'Resend API unreachable',
+          latencyMs: Date.now() - start,
+        });
+      }
+    }
+
+    if (cfg.customSmtpConfigured || cfg.gmailSmtpConfigured) {
+      const hostname = cfg.customSmtpConfigured ? cfg.smtpHost : 'smtp.gmail.com';
+      const user = cfg.customSmtpConfigured ? cfg.smtpUser : cfg.gmailUser;
+      const pass = cfg.customSmtpConfigured ? cfg.smtpPass : cfg.gmailPass;
+      for (const port of [465, 587]) {
+        const start = Date.now();
+        try {
+          const transport = await createIpv4SmtpTransport({
+            hostname,
+            port,
+            secure: port === 465,
+            user,
+            pass,
+          });
+          await transport.verify();
+          checks.push({
+            name: `smtp_${port}`,
+            ok: true,
+            detail: `${hostname}:${port} IPv4 TLS/auth verified`,
+            latencyMs: Date.now() - start,
+          });
+        } catch (err: any) {
+          checks.push({
+            name: `smtp_${port}`,
+            ok: false,
+            detail: `${hostname}:${port} failed: ${err?.message || 'unknown error'}`,
+            latencyMs: Date.now() - start,
+          });
+        }
+      }
+    }
+
+    return {
+      config: {
+        resendApiConfigured: cfg.resendApiConfigured,
+        resendSandboxSender: isResendSandbox,
+        gmailSmtpConfigured: cfg.gmailSmtpConfigured,
+        customSmtpConfigured: cfg.customSmtpConfigured,
+        preferredTransport: cfg.preferredTransport,
+        webhookConfigured: cfg.webhookConfigured,
+      },
+      checks,
+    };
+  }
 }

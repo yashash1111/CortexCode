@@ -16,6 +16,7 @@ import { checkRedisHealth } from './config/redis';
 import { isOriginAllowed } from './config/cors';
 import { AIClient } from './modules/ai/services/ai.client';
 import { AIGateway } from './modules/ai/services/aiGateway';
+import { getEmailProviderConfig } from './modules/notifications/services/emailDispatcher.service';
 import { apiRateLimiter } from './middleware/rateLimit.middleware';
 
 import authRoutes from './modules/auth/routes/auth.routes';
@@ -201,10 +202,20 @@ app.get('/health', async (req: Request, res: Response) => {
   ]);
 
   const allHealthy = dbOk && redisOk;
+  const emailCfg = getEmailProviderConfig();
 
   res.status(allHealthy ? 200 : 503).json({
     status: allHealthy ? 'ok' : 'degraded',
+    commit: process.env.RENDER_GIT_COMMIT || process.env.GIT_COMMIT || null,
     providers: AIGateway.getConfiguredProviders(),
+    email: {
+      configured: emailCfg.resendApiConfigured || emailCfg.gmailSmtpConfigured || emailCfg.customSmtpConfigured,
+      resendApiConfigured: emailCfg.resendApiConfigured,
+      resendSandboxSender: emailCfg.from.toLowerCase().includes('onboarding@resend.dev'),
+      gmailSmtpConfigured: emailCfg.gmailSmtpConfigured,
+      customSmtpConfigured: emailCfg.customSmtpConfigured,
+      preferredTransport: emailCfg.preferredTransport,
+    },
     services: {
       api: 'healthy',
       database: dbOk ? 'healthy' : 'unhealthy',
