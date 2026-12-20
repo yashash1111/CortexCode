@@ -1,15 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { resolveBackendRewriteUrl } from '@/lib/rewriteTarget.mjs';
 
 function resolveBackendUrl(): string {
-  const defaultUrl =
-    process.env.VERCEL === '1'
-      ? 'https://cortexcode-api-8t3c.onrender.com'
-      : 'http://localhost:3001';
-  const raw = (process.env.NEXT_PUBLIC_API_URL || defaultUrl)
-    .trim()
-    .replace(/^["']|["']$/g, '')
-    .replace(/\/+$/, '');
-  return raw.startsWith('http://') || raw.startsWith('https://') ? raw : `https://${raw}`;
+  return resolveBackendRewriteUrl(process.env);
 }
 
 export async function POST(req: NextRequest) {

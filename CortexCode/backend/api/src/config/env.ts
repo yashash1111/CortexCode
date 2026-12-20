@@ -86,11 +86,23 @@ export function validateBackendEnvAtStartup(): void {
     if (/^rzp_live_/i.test((process.env.RAZORPAY_KEY_ID || '').trim())) {
       throw new Error('[EnvValidation] Staging startup blocked: RAZORPAY_KEY_ID must use test mode (rzp_test_*).');
     }
-    const clientOrigins = `${process.env.CLIENT_URL || ''} ${process.env.FRONTEND_URL || ''}`;
-    if (/cortexcode-api-8t3c\.onrender\.com|cortexcode-frontend\.vercel\.app/i.test(clientOrigins)) {
+    const clientOrigins = `${process.env.CLIENT_URL || ''} ${process.env.FRONTEND_URL || ''}`.trim();
+    if (!clientOrigins) {
+      throw new Error('[EnvValidation] Staging startup blocked: CLIENT_URL or FRONTEND_URL must be explicitly configured.');
+    }
+    if (/cortexcode-api-8t3c\.onrender\.com|cortexcode-frontend\.vercel\.app|cortexcode-web\.onrender\.com/i.test(clientOrigins)) {
       throw new Error('[EnvValidation] Staging startup blocked: CLIENT_URL/FRONTEND_URL must not target production origins.');
     }
-    const fbProject = `${process.env.FIREBASE_PROJECT_ID || ''} ${process.env.FIREBASE_SERVICE_ACCOUNT_JSON || ''}`;
+    let jsonProjectId = '';
+    if (process.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
+      try {
+        const parsedSa = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT_JSON) as { project_id?: string };
+        jsonProjectId = parsedSa?.project_id || '';
+      } catch {
+        throw new Error('[EnvValidation] Staging startup blocked: FIREBASE_SERVICE_ACCOUNT_JSON is not valid JSON.');
+      }
+    }
+    const fbProject = `${process.env.FIREBASE_PROJECT_ID || ''} ${jsonProjectId}`;
     if (/cortexcode-e0352/i.test(fbProject)) {
       throw new Error('[EnvValidation] Staging startup blocked: Firebase config must not target production project.');
     }

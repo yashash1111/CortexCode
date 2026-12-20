@@ -4,12 +4,12 @@
 
 const firebaseConfig = {
   apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY || "",
-  authDomain: process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN || "cortexcode-e0352.firebaseapp.com",
-  projectId: process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || "cortexcode-e0352",
-  storageBucket: process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET || "cortexcode-e0352.firebasestorage.app",
-  messagingSenderId: process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID || "702567274826",
-  appId: process.env.NEXT_PUBLIC_FIREBASE_APP_ID || "1:702567274826:web:d46fe5a57421b2355889b3",
-  measurementId: process.env.NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID || "G-Q5QK62EWXC"
+  authDomain: process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN || "",
+  projectId: process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || "",
+  storageBucket: process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET || "",
+  messagingSenderId: process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID || "",
+  appId: process.env.NEXT_PUBLIC_FIREBASE_APP_ID || "",
+  measurementId: process.env.NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID || ""
 };
 
 export interface FirebaseOAuthResult {
@@ -22,8 +22,8 @@ export interface FirebaseOAuthResult {
 }
 
 async function getFirebaseAuthInstance() {
-  if (!firebaseConfig.apiKey) {
-    throw new Error("Firebase OAuth is not configured (missing NEXT_PUBLIC_FIREBASE_API_KEY).");
+  if (!firebaseConfig.apiKey || !firebaseConfig.authDomain || !firebaseConfig.projectId) {
+    throw new Error("Firebase OAuth is not configured (missing NEXT_PUBLIC_FIREBASE_API_KEY, AUTH_DOMAIN, or PROJECT_ID).");
   }
   const { initializeApp, getApps, getApp } = await import("firebase/app");
   const {

@@ -124,23 +124,42 @@ test('Startup env validation rejects schemeless AI_SERVICE_URL and staging produ
     setSafeProd();
     process.env.FIREBASE_PROJECT_ID = 'cortexcode-e0352';
     assert.throws(() => validateBackendEnvAtStartup(), /Firebase config must not target production/);
+
+    setSafeProd();
+    process.env.FIREBASE_PROJECT_ID = 'cortexcode-staging';
+    process.env.FIREBASE_SERVICE_ACCOUNT_JSON = JSON.stringify({ project_id: 'cortexcode-e0352' });
+    assert.throws(() => validateBackendEnvAtStartup(), /Firebase config must not target production/);
+
+    setSafeProd();
+    delete process.env.CLIENT_URL;
+    delete process.env.FRONTEND_URL;
+    assert.throws(() => validateBackendEnvAtStartup(), /CLIENT_URL or FRONTEND_URL must be explicitly configured/);
+
+    setSafeProd();
+    process.env.CLIENT_URL = 'https://cortexcode-frontend.vercel.app';
+    assert.throws(() => validateBackendEnvAtStartup(), /must not target production origins/);
   } finally {
     process.env = prev;
   }
 });
 
-test('CORS allowlist strips wildcard origins and requires explicit origins', () => {
+test('CORS allowlist strips wildcard origins and excludes production defaults in staging', () => {
   const { getAllowedOrigins, isOriginAllowed } = require('../dist/config/cors');
   const prevAllowed = process.env.ALLOWED_ORIGINS;
+  const prevStaging = process.env.IS_STAGING;
   try {
+    process.env.IS_STAGING = 'true';
     process.env.ALLOWED_ORIGINS = '*,https://*.vercel.app,https://cortexcode-staging.vercel.app';
     const origins = getAllowedOrigins();
     assert.equal(origins.includes('*'), false);
     assert.equal(origins.includes('https://*.vercel.app'), false);
+    assert.equal(origins.includes('https://cortexcode-frontend.vercel.app'), false);
     assert.equal(isOriginAllowed('https://cortexcode-staging.vercel.app'), true);
     assert.equal(isOriginAllowed('https://evil-preview.vercel.app'), false);
   } finally {
     if (prevAllowed === undefined) delete process.env.ALLOWED_ORIGINS;
     else process.env.ALLOWED_ORIGINS = prevAllowed;
+    if (prevStaging === undefined) delete process.env.IS_STAGING;
+    else process.env.IS_STAGING = prevStaging;
   }
 });

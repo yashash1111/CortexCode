@@ -19,12 +19,17 @@ function parseOriginList(raw?: string): string[] {
 }
 
 export function getAllowedOrigins(): string[] {
+  const isStaging =
+    process.env.IS_STAGING === 'true' ||
+    (process.env.APP_ENV || '').trim().toLowerCase() === 'staging' ||
+    (process.env.ENVIRONMENT || '').trim().toLowerCase() === 'staging';
+
   const configured = [
     ...parseOriginList(process.env.CLIENT_URL),
     ...parseOriginList(process.env.FRONTEND_URL),
     ...parseOriginList(process.env.ALLOWED_ORIGINS),
     ...parseOriginList(process.env.CORS_ORIGINS),
-    ...DEFAULT_PRODUCTION_ORIGINS,
+    ...(isStaging ? [] : DEFAULT_PRODUCTION_ORIGINS),
   ];
 
   if (process.env.NODE_ENV !== 'production') {
