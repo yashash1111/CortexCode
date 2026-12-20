@@ -656,6 +656,54 @@ test('Forgot Password: slow email provider (>2.5s) returns 202 queued immediatel
   }
 });
 
+test('EmailDispatcher: never defaults to onboarding@resend.dev and does not treat RESEND_API_KEY as Resend SMTP', async () => {
+  const prisma = require(path.resolve(__dirname, '../dist/config/prisma.js')).default;
+  const { EmailDispatcherService, getEmailProviderConfig } = require(
+    path.resolve(__dirname, '../dist/modules/notifications/services/emailDispatcher.service.js')
+  );
+
+  const savedEnv = { ...process.env };
+  const origFindLog = prisma.notificationDeliveryLog.findUnique;
+  const origUpsertLog = prisma.notificationDeliveryLog.upsert;
+  prisma.notificationDeliveryLog.findUnique = async () => null;
+  prisma.notificationDeliveryLog.upsert = async () => ({ id: 'log-1' });
+
+  try {
+    process.env.RESEND_API_KEY = 're_test_key_only';
+    delete process.env.RESEND_SMTP_PASS;
+    delete process.env.SMTP_HOST;
+    delete process.env.SMTP_USER;
+    delete process.env.SMTP_PASS;
+    delete process.env.GMAIL_USER;
+    delete process.env.GMAIL_APP_PASSWORD;
+    delete process.env.RESEND_FROM_EMAIL;
+    delete process.env.EMAIL_FROM;
+    delete process.env.SMTP_FROM;
+    process.env.EMAIL_TRANSPORT = 'auto';
+
+    const cfg = getEmailProviderConfig();
+    assert.equal(cfg.resendApiConfigured, true);
+    assert.equal(cfg.resendSmtpConfigured, false);
+    assert.equal(cfg.from, '');
+
+    process.env.RESEND_FROM_EMAIL = 'CortexCode <onboarding@resend.dev>';
+    process.env.EMAIL_TRANSPORT = 'resend';
+    const res = await EmailDispatcherService.sendEmail({
+      eventId: 'test-sandbox-block-1',
+      to: 'real-user@gmail.com',
+      subject: 'Test',
+      html: '<p>Test</p>',
+      text: 'Test',
+    });
+    assert.equal(res.success, false);
+    assert.equal(String(res.error).includes('onboarding@resend.dev'), true);
+  } finally {
+    process.env = savedEnv;
+    prisma.notificationDeliveryLog.findUnique = origFindLog;
+    prisma.notificationDeliveryLog.upsert = origUpsertLog;
+  }
+});
+
 test.after(async () => {
   try {
     const { closeRedisConnection } = require(path.resolve(__dirname, '../dist/config/redis.js'));

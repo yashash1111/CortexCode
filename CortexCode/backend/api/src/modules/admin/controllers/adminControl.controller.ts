@@ -546,4 +546,28 @@ export class AdminControlController {
       });
     }
   }
+
+  static async sendDiagnosticEmail(req: Request, res: Response) {
+    try {
+      const rawTo = typeof req.body?.to === 'string' ? req.body.to.trim().toLowerCase() : '';
+      const targetEmail = rawTo || req.adminContext!.email;
+      const adminUser = await prisma.user.findUnique({
+        where: { email: targetEmail },
+        select: { id: true, email: true, role: true },
+      });
+      if (!adminUser && targetEmail !== req.adminContext!.email) {
+        return res.status(403).json({
+          success: false,
+          error: { message: 'Diagnostic test emails may only be sent to registered user/admin accounts.' },
+        });
+      }
+      const result = await EmailDispatcherService.sendDiagnosticEmail(targetEmail, req.adminContext!.userId);
+      return res.status(result.success ? 200 : 502).json({ success: result.success, data: result });
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        error: { message: err?.message || 'Failed to send diagnostic email.' },
+      });
+    }
+  }
 }

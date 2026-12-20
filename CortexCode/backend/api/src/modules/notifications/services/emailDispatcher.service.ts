@@ -83,19 +83,28 @@ export interface EmailDispatchResult {
 
 export function getEmailProviderConfig() {
   const resendApiKey = (process.env.RESEND_API_KEY || process.env.EMAIL_PROVIDER_API_KEY || '').trim();
-  const resendSmtpPass = (process.env.RESEND_SMTP_PASS || resendApiKey).trim();
   const smtpHost = (process.env.SMTP_HOST || '').trim();
   const smtpUser = (process.env.SMTP_USER || '').trim();
   const smtpPass = (process.env.SMTP_PASS || process.env.SMTP_PASSWORD || '').trim();
   const gmailUser = (process.env.GMAIL_USER || '').trim();
   const gmailPass = (process.env.GMAIL_APP_PASSWORD || '').trim();
   const preferredTransport = (process.env.EMAIL_TRANSPORT || 'auto').trim().toLowerCase();
-  const from = (
-    process.env.RESEND_FROM_EMAIL ||
+  const resendSmtpPass = (
+    process.env.RESEND_SMTP_PASS ||
+    (smtpHost === 'smtp.resend.com' ? smtpPass : '')
+  ).trim();
+  const resendFrom = (process.env.RESEND_FROM_EMAIL || process.env.EMAIL_FROM || '').trim();
+  const smtpFrom = (
+    process.env.SMTP_FROM ||
+    process.env.EMAIL_FROM ||
+    (smtpUser.includes('@') ? `CortexCode <${smtpUser}>` : '')
+  ).trim();
+  const gmailFrom = (
     process.env.EMAIL_FROM ||
     process.env.SMTP_FROM ||
-    'CortexCode <onboarding@resend.dev>'
+    (gmailUser ? `CortexCode <${gmailUser}>` : '')
   ).trim();
+  const from = (resendFrom || smtpFrom || gmailFrom).trim();
   const webhookSecret = (process.env.RESEND_WEBHOOK_SECRET || '').trim();
 
   return {
@@ -107,11 +116,14 @@ export function getEmailProviderConfig() {
     gmailUser,
     gmailPass,
     preferredTransport,
+    resendFrom,
+    smtpFrom,
+    gmailFrom,
     from,
     webhookSecret,
     resendApiConfigured: Boolean(resendApiKey),
-    resendSmtpConfigured: Boolean(resendSmtpPass && (smtpHost === 'smtp.resend.com' || preferredTransport === 'smtp' || !smtpHost)),
-    customSmtpConfigured: Boolean(smtpHost && smtpUser && smtpPass),
+    resendSmtpConfigured: Boolean(resendSmtpPass && (smtpHost === 'smtp.resend.com' || preferredTransport === 'resend_smtp')),
+    customSmtpConfigured: Boolean(smtpHost && smtpUser && smtpPass && smtpHost !== 'smtp.resend.com'),
     gmailSmtpConfigured: Boolean(gmailUser && gmailPass),
     webhookConfigured: Boolean(webhookSecret),
   };
@@ -162,8 +174,8 @@ async function getSmtpTransporter(
 } | null> {
   const cfg = getEmailProviderConfig();
 
-  // Resend SMTP takes priority ONLY when not excluded (e.g. fallback from Resend API) and SMTP_HOST is unset or smtp.resend.com
-  if (!excludeResendSmtp && cfg.resendSmtpPass && (!cfg.smtpHost || cfg.smtpHost === 'smtp.resend.com')) {
+  // Resend SMTP is used ONLY when explicitly configured via RESEND_SMTP_PASS or SMTP_HOST=smtp.resend.com
+  if (!excludeResendSmtp && cfg.resendSmtpConfigured) {
     const port = overridePort ?? Number(process.env.RESEND_SMTP_PORT || process.env.SMTP_PORT || 465);
     const key = `resend:${port}:${cfg.resendSmtpPass.slice(0, 8)}`;
     if (!smtpTransporter || smtpTransporterKey !== key) {
@@ -267,14 +279,25 @@ export class EmailDispatcherService {
 
   private static resolveSmtpFrom(
     cfg: ReturnType<typeof getEmailProviderConfig>,
-    hostname: string
+    hostname: string,
+    user?: string
   ): string {
-    if (
-      hostname === 'smtp.gmail.com' &&
-      cfg.gmailUser &&
-      cfg.from.toLowerCase().includes('onboarding@resend.dev')
-    ) {
-      return `CortexCode <${cfg.gmailUser}>`;
+    if (hostname === 'smtp.resend.com') {
+      return cfg.resendFrom || cfg.smtpFrom || cfg.from;
+    }
+    if (hostname === 'smtp.gmail.com') {
+      if (cfg.gmailFrom && !cfg.gmailFrom.toLowerCase().includes('onboarding@resend.dev')) {
+        return cfg.gmailFrom;
+      }
+      if (user && user.includes('@')) {
+        return `CortexCode <${user}>`;
+      }
+    }
+    if (cfg.smtpFrom && !cfg.smtpFrom.toLowerCase().includes('onboarding@resend.dev')) {
+      return cfg.smtpFrom;
+    }
+    if (user && user.includes('@')) {
+      return `CortexCode <${user}>`;
     }
     return cfg.from;
   }
@@ -284,7 +307,12 @@ export class EmailDispatcherService {
     cfg: ReturnType<typeof getEmailProviderConfig>,
     smtp: NonNullable<Awaited<ReturnType<typeof getSmtpTransporter>>>
   ): Promise<EmailDispatchResult> {
-    const fromAddr = this.resolveSmtpFrom(cfg, smtp.hostname);
+    const fromAddr = this.resolveSmtpFrom(cfg, smtp.hostname, smtp.user);
+    if (!fromAddr || fromAddr.toLowerCase().includes('onboarding@resend.dev')) {
+      const errMsg = `Invalid SMTP sender address "${fromAddr || '(empty)'}" for ${smtp.hostname}. Set SMTP_FROM or GMAIL_USER.`;
+      await this.recordAttempt(input, smtp.provider, 'failed', undefined, errMsg);
+      return { success: false, provider: smtp.provider, error: errMsg };
+    }
     let lastSmtpResult: EmailDispatchResult = {
       success: false,
       provider: smtp.provider,
@@ -343,13 +371,26 @@ export class EmailDispatcherService {
     }
 
     const hasNonResendSmtp = cfg.customSmtpConfigured || cfg.gmailSmtpConfigured;
-    const isResendSandboxFrom = cfg.from.toLowerCase().includes('onboarding@resend.dev');
-    // If Resend is still using its onboarding@resend.dev sandbox sender and Gmail/custom SMTP is configured,
-    // route directly to Gmail/custom SMTP so real-user recipients are not rejected by Resend's sandbox.
-    const useResendApi =
-      cfg.resendApiConfigured &&
-      cfg.preferredTransport !== 'smtp' &&
-      !(isResendSandboxFrom && hasNonResendSmtp && cfg.preferredTransport !== 'resend');
+    const resendSender = cfg.resendFrom || cfg.from;
+    const isResendSandboxFrom = !resendSender || resendSender.toLowerCase().includes('onboarding@resend.dev');
+    const resendReady = cfg.resendApiConfigured && !isResendSandboxFrom;
+
+    // Respect explicit EMAIL_TRANSPORT selection first
+    const wantsResendOnly = cfg.preferredTransport === 'resend' || cfg.preferredTransport === 'resend_api';
+    const wantsSmtpOnly =
+      cfg.preferredTransport === 'smtp' ||
+      cfg.preferredTransport === 'gmail' ||
+      cfg.preferredTransport === 'resend_smtp';
+
+    if (wantsResendOnly && !resendReady) {
+      const errMsg = !cfg.resendApiConfigured
+        ? 'EMAIL_TRANSPORT=resend requires RESEND_API_KEY.'
+        : 'Resend cannot deliver to real users from onboarding@resend.dev. Set a verified domain in RESEND_FROM_EMAIL.';
+      await this.recordAttempt(input, 'resend_api', 'failed', undefined, errMsg);
+      return { success: false, provider: 'resend_api', error: errMsg };
+    }
+
+    const useResendApi = !wantsSmtpOnly && resendReady;
     const maxAttempts = input.interactiveFast ? 1 : this.MAX_RETRIES;
 
     if (useResendApi) {
@@ -360,7 +401,7 @@ export class EmailDispatcherService {
       };
 
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-        const res = await this.sendViaResendApi(input, cfg.from, cfg.resendApiKey, attempt);
+        const res = await this.sendViaResendApi(input, resendSender, cfg.resendApiKey, attempt);
         lastResult = res;
         if (res.success) return res;
 
@@ -369,7 +410,7 @@ export class EmailDispatcherService {
           res.error?.includes('domain is not verified');
         if (isDomainSandboxBlock) {
           console.warn(
-            `[EmailDispatcher] Resend sandbox sender (${cfg.from}) rejected recipient ${input.to}: ${res.error}`
+            `[EmailDispatcher] Resend sender (${resendSender}) rejected recipient ${input.to}: ${res.error}`
           );
           break;
         }
@@ -383,8 +424,8 @@ export class EmailDispatcherService {
         }
       }
 
-      // If Resend API rejects (e.g. unverified sender or network outage), fall back to custom/Gmail SMTP if configured
-      if (hasNonResendSmtp) {
+      // If Resend API rejects and EMAIL_TRANSPORT is auto, fall back to custom/Gmail SMTP if configured
+      if (!wantsResendOnly && hasNonResendSmtp) {
         const fallbackSmtp = await getSmtpTransporter(undefined, true).catch((err) => {
           console.error('[EmailDispatcher] Failed to initialize fallback SMTP transport:', err?.message || err);
           return null;
@@ -397,7 +438,7 @@ export class EmailDispatcherService {
       return lastResult;
     }
 
-    const smtp = await getSmtpTransporter(undefined, isResendSandboxFrom && hasNonResendSmtp).catch((err) => {
+    const smtp = await getSmtpTransporter(undefined, cfg.preferredTransport !== 'resend_smtp').catch((err) => {
       console.error('[EmailDispatcher] Failed to initialize SMTP transport:', err?.message || err);
       return null;
     });
@@ -405,12 +446,17 @@ export class EmailDispatcherService {
       return this.sendViaSmtpWithFallback(input, cfg, smtp);
     }
 
+    const unconfiguredMsg =
+      cfg.resendApiConfigured && isResendSandboxFrom
+        ? 'Resend sender is unverified (onboarding@resend.dev sandbox). Set a verified domain in RESEND_FROM_EMAIL or configure GMAIL_USER/GMAIL_APP_PASSWORD or SMTP_HOST/SMTP_USER/SMTP_PASS.'
+        : 'No verified email provider configured (set RESEND_API_KEY + verified RESEND_FROM_EMAIL, or GMAIL_USER/GMAIL_APP_PASSWORD, or SMTP_* credentials).';
+
     await prisma.notificationDeliveryLog.upsert({
       where: { eventId_channel: { eventId: input.eventId, channel: 'email' } },
       update: {
         status: 'failed',
         attempts: { increment: 1 },
-        errorMessage: 'No email provider configured (set RESEND_API_KEY or SMTP_* credentials).',
+        errorMessage: unconfiguredMsg,
       },
       create: {
         eventId: input.eventId,
@@ -420,14 +466,14 @@ export class EmailDispatcherService {
         provider: 'unconfigured',
         recipient: input.to,
         status: 'failed',
-        errorMessage: 'No email provider configured (set RESEND_API_KEY or SMTP_* credentials).',
+        errorMessage: unconfiguredMsg,
       },
     });
 
     return {
       success: false,
       provider: 'unconfigured',
-      error: 'Email provider credentials are not configured.',
+      error: unconfiguredMsg,
     };
   }
 
@@ -766,6 +812,33 @@ export class EmailDispatcherService {
         webhookConfigured: cfg.webhookConfigured,
       },
       checks,
+    };
+  }
+
+  /**
+   * Sends a uniquely identified real diagnostic email to an explicitly authorized recipient
+   * and returns provider acceptance + message ID + NotificationDeliveryLog tracking ID.
+   */
+  static async sendDiagnosticEmail(to: string, requestedByUserId: string) {
+    const eventId = `diag_test_${crypto.randomUUID()}`;
+    const timestamp = new Date().toISOString();
+    const res = await this.sendEmail({
+      eventId,
+      userId: requestedByUserId,
+      to,
+      subject: `CortexCode Email Delivery Diagnostic (${eventId.slice(0, 18)})`,
+      html: `<div style="font-family:sans-serif;padding:20px;"><h2>CortexCode Production Email Diagnostic</h2><p>Event ID: <code>${eventId}</code></p><p>Timestamp: ${timestamp}</p><p>If you received this message, outbound email delivery is working end-to-end.</p></div>`,
+      text: `CortexCode Production Email Diagnostic\nEvent ID: ${eventId}\nTimestamp: ${timestamp}\n`,
+      tags: [{ name: 'category', value: 'diagnostic_test' }],
+    });
+    return {
+      eventId,
+      recipient: to,
+      success: res.success,
+      provider: res.provider,
+      providerMessageId: res.providerMessageId || null,
+      deliveryStatus: res.success ? 'provider_accepted' : 'failed',
+      error: res.error || null,
     };
   }
 }

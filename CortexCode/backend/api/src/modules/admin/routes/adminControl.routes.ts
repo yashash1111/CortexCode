@@ -43,6 +43,7 @@ router.get('/chat-feedback', requireAdminPermission('monitoring.read'), AdminCon
 router.get('/notifications', requireAdminPermission('monitoring.read'), AdminControlController.getNotificationMetrics);
 router.get('/diagnostics', requireAdminPermission('monitoring.read'), AdminControlController.getDiagnostics);
 router.get('/email-diagnostics', requireMainSuperAdmin, AdminControlController.getEmailDiagnostics);
+router.post('/email-diagnostics/send-test', adminOtpRateLimiter, requireMainSuperAdmin, AdminControlController.sendDiagnosticEmail);
 router.get('/audit-logs', requireAdminPermission('audit.read'), AdminControlController.listAuditLogs);
 
 // Exclusive Main Super Admin Controls (Secondary Admins strictly managed by Main Admin)
