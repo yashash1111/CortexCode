@@ -115,3 +115,43 @@ test('Phase 2 GitHub Intelligence: indexable file filtering, cross-file CodeGrap
   assert.equal(ghSvcSrc.includes('GitHubClient.listBranches'), true);
   assert.equal(ghSvcSrc.includes('GitHubClient.getRecentCommits'), true);
 });
+
+test('Phase 4 Autonomous Agents & Tool Execution: specialized agents, approval gate, and secret blocking', async () => {
+  const {
+    ToolRegistryService,
+  } = require(path.resolve(__dirname, '../dist/modules/ai/services/toolRegistry.service.js'));
+  const {
+    AgentOrchestratorService,
+  } = require(path.resolve(__dirname, '../dist/modules/ai/services/agentOrchestrator.service.js'));
+
+  const agents = AgentOrchestratorService.getSpecializedAgents();
+  for (const role of ['coding', 'repo_analysis', 'debugging', 'research', 'testing', 'documentation']) {
+    assert.ok(agents[role], `Missing specialized agent: ${role}`);
+  }
+
+  // Write tool must require approval
+  const unapproved = await ToolRegistryService.executeTool({
+    userId: 'user-1',
+    tool: 'github_create_comment',
+    args: { owner: 'yashash1111', repo: 'CortexCode', prNumber: 1, body: 'test' },
+    approved: false,
+  });
+  assert.equal(unapproved.ok, false);
+  assert.equal(unapproved.requiresApproval, true);
+
+  // Secret file inspection must be blocked
+  const blockedSecret = await ToolRegistryService.executeTool({
+    userId: 'user-1',
+    tool: 'inspect_repo_file',
+    args: { owner: 'yashash1111', repo: 'CortexCode', path: '.env.production' },
+  });
+  assert.equal(blockedSecret.ok, false);
+  assert.match(blockedSecret.error, /security policy/i);
+
+  const aiRoutesSrc = fs.readFileSync(
+    path.resolve(__dirname, '../src/modules/ai/routes/ai.routes.ts'),
+    'utf8'
+  );
+  assert.equal(aiRoutesSrc.includes("router.post('/agents/run'"), true);
+  assert.equal(aiRoutesSrc.includes("router.post('/agents/runs/:runId/approve'"), true);
+});

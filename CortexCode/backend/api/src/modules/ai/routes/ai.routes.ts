@@ -6,6 +6,8 @@ import {
   SpeechTranscriptionService,
   isSupportedAudioMime,
 } from '../services/speechTranscription.service';
+import { AgentOrchestratorService } from '../services/agentOrchestrator.service';
+import { ToolRegistryService } from '../services/toolRegistry.service';
 
 const router = Router({ mergeParams: true }); // Allows accessing :id from parent router
 
@@ -54,6 +56,64 @@ router.post('/transcribe', audioUpload.single('audio'), async (req: Request, res
     return res.status(status).json({
       success: false,
       error: { message: err?.message || 'Speech transcription failed.' },
+    });
+  }
+});
+
+router.get('/agents/catalog', (_req: Request, res: Response) => {
+  return res.json({
+    success: true,
+    data: {
+      agents: AgentOrchestratorService.getSpecializedAgents(),
+      tools: ToolRegistryService.getCatalog(),
+    },
+  });
+});
+
+router.get('/agents/runs', (req: Request, res: Response) => {
+  const runs = AgentOrchestratorService.listRunsForUser(req.user!.userId);
+  return res.json({ success: true, data: { runs } });
+});
+
+router.post('/agents/run', async (req: Request, res: Response) => {
+  try {
+    const goal = typeof req.body?.goal === 'string' ? req.body.goal.trim() : '';
+    if (!goal || goal.length < 3) {
+      return res.status(400).json({ success: false, error: { message: 'A task goal is required.' } });
+    }
+    const requestedModel = typeof req.body?.model === 'string' ? req.body.model.trim() : undefined;
+    const run = await AgentOrchestratorService.startRun({
+      userId: req.user!.userId,
+      userEmail: req.user?.email,
+      goal,
+      requestedModel,
+    });
+    return res.status(201).json({ success: true, data: { run } });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: { message: err?.message || 'Failed to execute multi-agent run.' },
+    });
+  }
+});
+
+router.post('/agents/runs/:runId/approve', async (req: Request, res: Response) => {
+  try {
+    const stepId = typeof req.body?.stepId === 'string' ? req.body.stepId : undefined;
+    const run = await AgentOrchestratorService.approveStep({
+      userId: req.user!.userId,
+      userEmail: req.user?.email,
+      runId: req.params.runId,
+      stepId,
+    });
+    if (!run) {
+      return res.status(404).json({ success: false, error: { message: 'Agent run not found.' } });
+    }
+    return res.json({ success: true, data: { run } });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: { message: err?.message || 'Failed to approve agent step.' },
     });
   }
 });
