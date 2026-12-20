@@ -208,15 +208,61 @@ test('Auth, OAuth, One-Click Login & Email Delivery: envelope, race guard, welco
   assert.equal(authSvc.includes('let isNewUser = false;'), true);
   assert.equal(authCtrl.includes('if (result.isNewUser)'), true);
   assert.equal(authCtrl.includes("eventId: `auth_welcome_${user.id}`"), true);
-  assert.equal(authCtrl.includes("user.accountStatus !== 'suspended'"), true);
+  assert.equal(authCtrl.includes("user.accountStatus === 'suspended'"), true);
 
   // 5. EmailDispatcher resolves Gmail From on Resend sandbox fallback, retries SMTP with 465 fallback, and bounds Resend HTTP fetch
   assert.equal(emailDispatcher.includes('resolveSmtpFrom'), true);
   assert.equal(emailDispatcher.includes('sendViaSmtpWithFallback'), true);
   assert.equal(emailDispatcher.includes('AbortSignal.timeout(10000)'), true);
 
-  // 6. Forgot password UI preserves privacy-preserving response text
-  assert.equal(forgotPwdPage.includes('If an account with that email exists'), true);
+  // 6. Forgot password rejects unregistered emails without issuing OTPs or sending emails
+  assert.equal(authCtrl.includes('No account found with this email address. Please check your email or create an account.'), true);
+  assert.equal(forgotPwdPage.includes('Create an account'), true);
+});
+
+test('Forgot Password: unregistered email returns 404 and never generates OTP or sends email', async () => {
+  const prisma = require(path.resolve(__dirname, '../dist/config/prisma.js')).default;
+  const { AuthController } = require(path.resolve(__dirname, '../dist/modules/auth/controllers/auth.controller.js'));
+  const { AuthChallengeService } = require(path.resolve(__dirname, '../dist/modules/auth/services/authChallenge.service.js'));
+  const { EmailDispatcherService } = require(path.resolve(__dirname, '../dist/modules/notifications/services/emailDispatcher.service.js'));
+
+  const origFindUser = prisma.user.findUnique;
+  const origIssue = AuthChallengeService.issueChallenge;
+  const origSend = EmailDispatcherService.sendEmail;
+  let issuedCalled = false;
+  let sendCalled = false;
+
+  try {
+    prisma.user.findUnique = async () => null;
+    AuthChallengeService.issueChallenge = async () => {
+      issuedCalled = true;
+      throw new Error('Should not issue OTP for unregistered email');
+    };
+    EmailDispatcherService.sendEmail = async () => {
+      sendCalled = true;
+      throw new Error('Should not send email for unregistered email');
+    };
+
+    const out = { statusCode: 200, body: null };
+    const res = {
+      status(code) { out.statusCode = code; return this; },
+      json(payload) { out.body = payload; return this; },
+    };
+
+    await AuthController.forgotPassword({ body: { email: 'unregistered-user@example.com' }, ip: '127.0.0.1' }, res);
+    assert.equal(out.statusCode, 404);
+    assert.equal(out.body?.success, false);
+    assert.equal(
+      out.body?.error?.message,
+      'No account found with this email address. Please check your email or create an account.'
+    );
+    assert.equal(issuedCalled, false);
+    assert.equal(sendCalled, false);
+  } finally {
+    prisma.user.findUnique = origFindUser;
+    AuthChallengeService.issueChallenge = origIssue;
+    EmailDispatcherService.sendEmail = origSend;
+  }
 });
 
 test('OTP validation performance & safety: non-blocking audit/metadata updates, parallel session revocation, and UI dedup', () => {

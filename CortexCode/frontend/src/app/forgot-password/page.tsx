@@ -41,8 +41,8 @@ export default function ForgotPasswordPage() {
       if (expiresAt) setOtpExpiresAt(expiresAt);
       const serverMsg =
         res.data?.message ||
-        'If an account with that email exists, a 6-digit reset OTP and link have been sent.';
-      toast.showSuccess('Password Reset Requested', serverMsg);
+        `A 6-digit reset OTP and link have been sent to ${email}.`;
+      toast.showSuccess('Reset Code Sent', serverMsg);
       return { ok: true, expiresAt, cooldownSeconds: 30 };
     } catch (err: unknown) {
       const msg = getApiErrMsg(err, 'Failed to send reset code.');
@@ -64,10 +64,10 @@ export default function ForgotPasswordPage() {
       if (expiresAt) setOtpExpiresAt(expiresAt);
       const serverMsg =
         res.data?.message ||
-        'If an account with that email exists, a 6-digit reset OTP and link have been sent.';
+        `A 6-digit reset OTP and link have been sent to ${email}.`;
       setSubmittedMessage(serverMsg);
       setSubmitted(true);
-      toast.showSuccess('Password Reset Requested', serverMsg);
+      toast.showSuccess('Reset Instructions Sent', serverMsg);
     } catch (err: unknown) {
       const msg = getApiErrMsg(err, 'Unable to send reset instructions right now. Please try again.');
       setError(msg);
@@ -151,14 +151,21 @@ export default function ForgotPasswordPage() {
           <h1 className="text-2xl font-black mb-1 text-[var(--text-primary)]">Password Recovery</h1>
           <p className="text-[var(--text-muted)] text-xs font-medium">
             {submitted
-              ? submittedMessage || 'If an account with that email exists, check your inbox for your 6-digit code and reset link.'
+              ? submittedMessage || `Enter the 6-digit code sent to ${email}`
               : 'Enter your email address to receive a 6-digit verification code'}
           </p>
         </div>
 
         {error && (
-          <div className="mb-4 p-3.5 bg-rose-500/10 border border-rose-500/30 text-rose-400 rounded-xl text-xs">
-            {error}
+          <div className="mb-4 p-3.5 bg-rose-500/10 border border-rose-500/30 text-rose-400 rounded-xl text-xs space-y-1.5">
+            <div>{error}</div>
+            {error.includes('create an account') && (
+              <div>
+                <Link href="/register" className="font-semibold text-sky-400 hover:text-sky-300 underline">
+                  Create an account
+                </Link>
+              </div>
+            )}
           </div>
         )}
 

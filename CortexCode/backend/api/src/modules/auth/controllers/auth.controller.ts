@@ -653,61 +653,74 @@ export class AuthController {
         select: { id: true, name: true, email: true, accountStatus: true },
       });
 
-      let expiresAtIso: string | undefined;
-      if (user && user.accountStatus !== 'suspended') {
-        const challenge = await AuthChallengeService.issueChallenge({
-          userId: user.id,
-          email: user.email,
-          purpose: 'PASSWORD_RESET',
-          ipAddress: req.ip,
-          includeResetToken: true,
+      if (!user) {
+        return res.status(404).json({
+          success: false,
+          error: {
+            code: 'ACCOUNT_NOT_FOUND',
+            message: 'No account found with this email address. Please check your email or create an account.',
+          },
         });
-        expiresAtIso = challenge.expiresAt.toISOString();
-
-        const clientUrl = getPublicAppUrl();
-        const resetUrl = `${clientUrl}/reset-password?token=${encodeURIComponent(challenge.resetToken || '')}`;
-
-        const emailRes = await EmailDispatcherService.sendEmail({
-          eventId: `pwd_reset_${challenge.challengeId}`,
-          userId: user.id,
-          to: user.email,
-          subject: `CortexCode Password Reset Code: ${challenge.otpCode}`,
-          html: `
-            <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#09090b;color:#fafafa;padding:32px;border-radius:16px;max-width:520px;margin:0 auto;">
-              <h2 style="margin:0 0 12px;color:#fff;">Password Reset Request</h2>
-              <p style="color:#a1a1aa;font-size:14px;line-height:1.6;">Hi ${user.name || 'Developer'}, enter the 6-digit verification code below on the Password Recovery page (OTP valid for <strong>${OTP_VALIDITY_SECONDS} seconds</strong>), or click the single-use reset link below (valid for <strong>15 minutes</strong>):</p>
-              <div style="margin:24px 0;padding:18px;background:#18181b;border:1px solid #27272a;border-radius:12px;text-align:center;font-size:32px;font-weight:800;letter-spacing:8px;color:#38bdf8;">${challenge.otpCode}</div>
-              <div style="text-align:center;margin-top:20px;">
-                <a href="${resetUrl}" style="display:inline-block;padding:12px 24px;background-color:#2563eb;color:#ffffff;text-decoration:none;border-radius:9999px;font-weight:600;font-size:13px;">Reset Password via Link</a>
-              </div>
-              <p style="margin-top:16px;font-size:11px;color:#71717a;word-break:break-all;">If the button doesn&rsquo;t open, copy and paste this link: <a href="${resetUrl}" style="color:#38bdf8;">${resetUrl}</a></p>
-            </div>
-          `,
-          text: `Your CortexCode password reset OTP is ${challenge.otpCode} (valid for ${OTP_VALIDITY_SECONDS} seconds). Or reset via link: ${resetUrl}`,
-          tags: [{ name: 'category', value: 'password_reset' }],
-        });
-
-        if (!emailRes.success) {
-          await prisma.authChallenge
-            .updateMany({
-              where: { id: challenge.challengeId, consumedAt: null, invalidatedAt: null },
-              data: { invalidatedAt: new Date() },
-            })
-            .catch(() => {});
-          return res.status(503).json({
-            success: false,
-            error: { message: 'Email delivery service is temporarily unavailable. Please try again shortly.' },
-          });
-        }
-      } else {
-        // Return a synthetic 30s expiry to keep response shape uniform without revealing whether account exists
-        expiresAtIso = new Date(Date.now() + OTP_VALIDITY_SECONDS * 1000).toISOString();
       }
 
-      // Generic response to prevent user enumeration
+      if (user.accountStatus === 'suspended') {
+        return res.status(403).json({
+          success: false,
+          error: {
+            code: 'ACCOUNT_SUSPENDED',
+            message: 'Your account has been suspended. Contact support for assistance.',
+          },
+        });
+      }
+
+      const challenge = await AuthChallengeService.issueChallenge({
+        userId: user.id,
+        email: user.email,
+        purpose: 'PASSWORD_RESET',
+        ipAddress: req.ip,
+        includeResetToken: true,
+      });
+      const expiresAtIso = challenge.expiresAt.toISOString();
+
+      const clientUrl = getPublicAppUrl();
+      const resetUrl = `${clientUrl}/reset-password?token=${encodeURIComponent(challenge.resetToken || '')}`;
+
+      const emailRes = await EmailDispatcherService.sendEmail({
+        eventId: `pwd_reset_${challenge.challengeId}`,
+        userId: user.id,
+        to: user.email,
+        subject: `CortexCode Password Reset Code: ${challenge.otpCode}`,
+        html: `
+          <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#09090b;color:#fafafa;padding:32px;border-radius:16px;max-width:520px;margin:0 auto;">
+            <h2 style="margin:0 0 12px;color:#fff;">Password Reset Request</h2>
+            <p style="color:#a1a1aa;font-size:14px;line-height:1.6;">Hi ${user.name || 'Developer'}, enter the 6-digit verification code below on the Password Recovery page (OTP valid for <strong>${OTP_VALIDITY_SECONDS} seconds</strong>), or click the single-use reset link below (valid for <strong>15 minutes</strong>):</p>
+            <div style="margin:24px 0;padding:18px;background:#18181b;border:1px solid #27272a;border-radius:12px;text-align:center;font-size:32px;font-weight:800;letter-spacing:8px;color:#38bdf8;">${challenge.otpCode}</div>
+            <div style="text-align:center;margin-top:20px;">
+              <a href="${resetUrl}" style="display:inline-block;padding:12px 24px;background-color:#2563eb;color:#ffffff;text-decoration:none;border-radius:9999px;font-weight:600;font-size:13px;">Reset Password via Link</a>
+            </div>
+            <p style="margin-top:16px;font-size:11px;color:#71717a;word-break:break-all;">If the button doesn&rsquo;t open, copy and paste this link: <a href="${resetUrl}" style="color:#38bdf8;">${resetUrl}</a></p>
+          </div>
+        `,
+        text: `Your CortexCode password reset OTP is ${challenge.otpCode} (valid for ${OTP_VALIDITY_SECONDS} seconds). Or reset via link: ${resetUrl}`,
+        tags: [{ name: 'category', value: 'password_reset' }],
+      });
+
+      if (!emailRes.success) {
+        await prisma.authChallenge
+          .updateMany({
+            where: { id: challenge.challengeId, consumedAt: null, invalidatedAt: null },
+            data: { invalidatedAt: new Date() },
+          })
+          .catch(() => {});
+        return res.status(503).json({
+          success: false,
+          error: { message: 'Email delivery service is temporarily unavailable. Please try again shortly.' },
+        });
+      }
+
       return res.status(200).json({
         success: true,
-        message: 'If an account with that email exists, a 6-digit reset OTP and link have been sent.',
+        message: `A 6-digit reset OTP and link have been sent to ${user.email}.`,
         data: {
           expiresAt: expiresAtIso,
           expiresInSeconds: OTP_VALIDITY_SECONDS,
