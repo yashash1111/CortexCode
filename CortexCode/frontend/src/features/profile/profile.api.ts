@@ -39,7 +39,7 @@ function readLocalJson<T>(key: string, fallback: T): T {
   }
 }
 
-function getLocalBaseUser(): ProfileUser {
+export function getLocalBaseUser(): ProfileUser {
   const authUser = readLocalJson<Partial<ProfileUser> | null>('cortexcode_user', null);
   const savedProfile = readLocalJson<Partial<ProfileUser> | null>(LOCAL_PROFILE_KEY, null);
   const mergedPrefs = {
@@ -218,7 +218,7 @@ function buildLocalStatsAndActivity(): {
 
 export async function fetchProfile(): Promise<{ user: ProfileUser; stats: ProfileStats }> {
   try {
-    const res = await apiClient.get('/api/profile', { timeout: 15000 });
+    const res = await apiClient.get('/api/profile', { timeout: 8000 });
     const user = res.data.data.user ?? res.data.data.profile;
     saveLocalUser(user);
     return {

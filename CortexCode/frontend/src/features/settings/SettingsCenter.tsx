@@ -40,6 +40,7 @@ import {
   fetchProfileSessions,
   fetchSecurityEvents,
   fetchStorageSummary,
+  getLocalBaseUser,
   revokeAllOtherSessions,
   revokeSingleSession,
   saveProfilePreferences,
@@ -187,7 +188,21 @@ function getSettingsErr(err: unknown, fallback: string): string {
   }, []);
 
   const loadAll = useCallback(async () => {
-    setLoading(true);
+    const cached = getLocalBaseUser();
+    if (cached?.email && cached.id !== 'local-user') {
+      setUser(cached);
+      setPrefs({
+        ...cached.preferences,
+        theme: activeThemeRef.current || cached.preferences.theme,
+      });
+      setName(cached.name || '');
+      setUsername(cached.username || '');
+      setPhone(cached.phone || '');
+      setLocation(cached.location || '');
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     try {
       const profileRes = await fetchProfile();
       const loadedUser = profileRes.user;
@@ -984,7 +999,7 @@ function getSettingsErr(err: unknown, fallback: string): string {
             <div className="space-y-3 text-xs">
               <div className="p-4 rounded-xl bg-[var(--bg-secondary)] border border-[var(--border-default)] flex items-center justify-between gap-3">
                 <div className="flex items-center gap-3">
-                  <div className="w-9 h-9 rounded-xl bg-zinc-900 text-white dark:bg-white/10 border border-[var(--border-default)] flex items-center justify-center shrink-0">
+                  <div className="w-9 h-9 rounded-xl bg-[#24292F] text-white border border-[var(--border-default)] flex items-center justify-center shrink-0">
                     <GitHubLogo className="w-4 h-4" />
                   </div>
                   <div>

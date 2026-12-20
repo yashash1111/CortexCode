@@ -204,7 +204,7 @@ function GitHubIntegrationInner({
       <div className="w-full max-w-xl rounded-2xl bg-[var(--bg-card)] border border-[var(--border-default)] p-6 sm:p-8 space-y-6 shadow-xl">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-zinc-900 text-white dark:bg-white/10 border border-[var(--border-default)] flex items-center justify-center shrink-0">
+            <div className="w-10 h-10 rounded-xl bg-[#24292F] text-white border border-[var(--border-default)] flex items-center justify-center shrink-0">
               <GitHubLogo className="w-5 h-5" />
             </div>
             <div>
@@ -251,7 +251,7 @@ function GitHubIntegrationInner({
                     className="w-10 h-10 rounded-full object-cover border border-[var(--border-default)]"
                   />
                 ) : (
-                  <div className="w-10 h-10 rounded-full bg-zinc-900 text-white dark:bg-white/10 flex items-center justify-center">
+                  <div className="w-10 h-10 rounded-full bg-[#24292F] text-white border border-[var(--border-default)] flex items-center justify-center shrink-0">
                     <GitHubLogo className="w-5 h-5" />
                   </div>
                 )}

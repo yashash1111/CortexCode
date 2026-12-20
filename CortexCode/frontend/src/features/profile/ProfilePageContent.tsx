@@ -50,6 +50,7 @@ import {
   fetchConnectedAccounts,
   fetchProfile,
   fetchProfileActivity,
+  getLocalBaseUser,
   removeProfileAvatar,
   saveProfilePreferences,
   saveProfileSkills,
@@ -286,27 +287,37 @@ export function ProfilePageContent() {
   }, []);
 
   const loadAll = useCallback(async () => {
-    setLoading(true);
     setError(null);
+    // Hydrate immediately from cached user so the page renders without blocking on slow network
+    const cached = getLocalBaseUser();
+    if (cached?.email && cached.id !== 'local-user') {
+      hydrateFromUser(cached);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
+
+    // Load core profile first, and secondary widgets progressively in background
+    const secondaryPromise = Promise.allSettled([
+      fetchProfileActivity(180).then((res) => setActivity(res)).catch(() => {}),
+      fetchComprehensiveActivity().then((res) => setComprehensive(res)).catch(() => {}),
+      fetchConnectedAccounts().then((res) => setConnected(res)).catch(() => {}),
+      apiClient.get('/api/billing/status', { timeout: 8000 }).then((r) => setBilling(r.data?.data ?? null)).catch(() => {}),
+    ]);
+
     try {
-      const [userRes, actRes, compRes, connRes, billRes] = await Promise.all([
-        fetchProfile(),
-        fetchProfileActivity(180).catch(() => null),
-        fetchComprehensiveActivity().catch(() => null),
-        fetchConnectedAccounts().catch(() => null),
-        apiClient.get('/api/billing/status').then((r) => r.data?.data).catch(() => null),
-      ]);
+      const userRes = await fetchProfile();
       hydrateFromUser(userRes.user);
       setStats(userRes.stats);
-      setActivity(actRes);
-      setComprehensive(compRes);
-      setConnected(connRes);
-      setBilling(billRes);
     } catch (err: unknown) {
-      setError(getApiErrMsg(err, 'Failed to load profile.'));
+      if (!profile) {
+        setError(getApiErrMsg(err, 'Failed to load profile.'));
+      }
     } finally {
       setLoading(false);
     }
+
+    void secondaryPromise;
   }, [hydrateFromUser]);
 
   useEffect(() => {
