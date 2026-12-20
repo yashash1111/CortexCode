@@ -98,7 +98,7 @@ export class AIOrchestratorService {
     const needsGitHub =
       intent === 'repository_analysis' ||
       secondaryIntents.includes('repository_analysis') ||
-      /\b(github|repo|repository|commit|branch|file|codebase|yesterday|last time|project)\b/i.test(text);
+      /\b(github|repo|repos|repository|repositories|commit|commits|branch|branches|pull request|\bpr\b|prs|issue|issues|action|actions|workflow|workflows|ci|pipeline|release|tag|contributor|dependencies|vulnerabilit|file|codebase|my code|my project|yesterday|last time|project|endpoint|authentication|login|backend|frontend|architecture)\b/i.test(text);
     const needsMemory = complexity !== 'simple' || /\b(my|our|remember|previous|yesterday|last time|prefer)\b/i.test(text);
     const needsRag =
       needsGitHub ||

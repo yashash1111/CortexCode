@@ -173,6 +173,87 @@ export class GitHubClient {
     return Array.isArray(data) ? data : [];
   }
 
+  static async listIssues(
+    owner: string,
+    repo: string,
+    token?: string,
+    state: 'open' | 'closed' | 'all' = 'open',
+    perPage = 20
+  ): Promise<
+    Array<{
+      id: number;
+      number: number;
+      title: string;
+      state: string;
+      html_url: string;
+      user?: { login?: string };
+      labels?: Array<{ name?: string }>;
+      pull_request?: unknown;
+      updated_at?: string;
+    }>
+  > {
+    const response = await fetch(
+      `${this.API_BASE_URL}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues?state=${state}&per_page=${perPage}&sort=updated&direction=desc`,
+      {
+        headers: this.buildHeaders(token),
+        signal: AbortSignal.timeout(8_000),
+      }
+    );
+    await this.handleResponse(response, `listIssues(${owner}/${repo})`);
+    const data = await response.json();
+    // GitHub /issues endpoint returns pull requests too — exclude them so only real issues appear
+    return Array.isArray(data) ? data.filter((item) => !item.pull_request) : [];
+  }
+
+  static async listWorkflowRuns(
+    owner: string,
+    repo: string,
+    token?: string,
+    perPage = 10
+  ): Promise<
+    Array<{
+      id: number;
+      name?: string;
+      status?: string;
+      conclusion?: string | null;
+      head_branch?: string;
+      head_sha?: string;
+      html_url?: string;
+      created_at?: string;
+      event?: string;
+    }>
+  > {
+    const response = await fetch(
+      `${this.API_BASE_URL}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/actions/runs?per_page=${perPage}`,
+      {
+        headers: this.buildHeaders(token),
+        signal: AbortSignal.timeout(8_000),
+      }
+    );
+    if (response.status === 403 || response.status === 404) return [];
+    await this.handleResponse(response, `listWorkflowRuns(${owner}/${repo})`);
+    const data = (await response.json()) as { workflow_runs?: Array<any> };
+    return Array.isArray(data?.workflow_runs) ? data.workflow_runs : [];
+  }
+
+  static async searchCode(
+    owner: string,
+    repo: string,
+    keyword: string,
+    token: string,
+    perPage = 8
+  ): Promise<Array<{ name: string; path: string; html_url: string }>> {
+    const q = encodeURIComponent(`${keyword} repo:${owner}/${repo}`);
+    const response = await fetch(`${this.API_BASE_URL}/search/code?q=${q}&per_page=${perPage}`, {
+      headers: this.buildHeaders(token),
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (response.status === 403 || response.status === 422 || response.status === 404) return [];
+    await this.handleResponse(response, `searchCode(${owner}/${repo})`);
+    const data = (await response.json()) as { items?: Array<{ name: string; path: string; html_url: string }> };
+    return Array.isArray(data?.items) ? data.items : [];
+  }
+
   static async getRecentCommits(
     owner: string,
     repo: string,
