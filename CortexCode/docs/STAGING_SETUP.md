@@ -39,6 +39,8 @@ This guide describes how to provision a **completely isolated staging environmen
    - `cortexcode-ai-staging` (root: `CortexCode/backend/ai-service`)
 2. Set required high-entropy secrets on Render (never reuse production secrets):
    - `NODE_ENV=production`
+   - `IS_STAGING=true` (enables strict staging isolation guards in `env.ts`, `cors.ts`, `redis.ts`, and `emailDispatcher.service.ts`)
+   - `STAGING_EMAIL_ALLOWLIST` (optional comma-separated allowlist for QA emails; `@cortexcode.test`, `@example.com`, and `*+staging@*` are always allowed)
    - `DATABASE_URL` (staging Neon URL)
    - `REDIS_URL` (`rediss://...` staging Redis URL)
    - `JWT_SECRET`, `JWT_REFRESH_SECRET`, `OTP_HMAC_SECRET`, `SUPPORT_ATTACHMENT_SECRET` (32+ random bytes each)

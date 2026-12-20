@@ -77,6 +77,12 @@ jobs:
               exit 1
               ;;
           esac
+          case "$PLAYWRIGHT_BASE_URL $STAGING_API_URL" in
+            *cortexcode-api-8t3c.onrender.com*|*cortexcode-frontend.vercel.app*|*cortexcode-web.onrender.com*)
+              echo "BLOCKED: Staging URLs must not target production frontend or API hosts."
+              exit 1
+              ;;
+          esac
 
       - name: Check staging frontend & API liveness and readiness
         run: |

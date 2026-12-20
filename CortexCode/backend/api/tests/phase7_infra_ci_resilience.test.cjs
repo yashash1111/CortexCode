@@ -221,6 +221,29 @@ test('Staging email dispatcher blocks non-allowlisted production recipients', ()
   }
 });
 
+test('STAGING_SETUP.md and staging-verify.yml agree on all 9 secrets and production guards', () => {
+  const doc = readRepo('docs/STAGING_SETUP.md');
+  const wf = readRepo('../.github/workflows/staging-verify.yml');
+  const requiredSecrets = [
+    'PLAYWRIGHT_BASE_URL',
+    'STAGING_API_URL',
+    'STAGING_DATABASE_URL',
+    'STAGING_REDIS_URL',
+    'STAGING_RAZORPAY_KEY_ID',
+    'E2E_USER_EMAIL',
+    'E2E_USER_PASSWORD',
+    'E2E_ADMIN_EMAIL',
+    'E2E_ADMIN_PASSWORD',
+  ];
+  for (const name of requiredSecrets) {
+    assert.equal(doc.includes(name), true, `docs/STAGING_SETUP.md missing ${name}`);
+    assert.equal(wf.includes(`secrets.${name}`), true, `staging-verify.yml missing secrets.${name}`);
+  }
+  for (const guard of ['ep-royal-mud-bfjittfa', 'tiny-flower-97425620', 'old-sunset-82467672', 'rzp_test_', 'rediss://']) {
+    assert.equal(wf.includes(guard), true, `staging-verify.yml missing guard ${guard}`);
+  }
+});
+
 test.after(async () => {
   try {
     const { closeRedisConnection } = require('../dist/config/redis');
