@@ -55,7 +55,8 @@ interface AuthContextType {
   isAuthenticated: boolean;
   login: (email: string, password: string) => Promise<AdminOtpChallenge | void>;
   verifyAdminLoginOtp: (challengeToken: string, otp: string) => Promise<void>;
-  loginWithFirebase: (idToken: string, githubAccessToken?: string) => Promise<void>;
+  verifyOAuthOtp: (challengeToken: string, otp: string) => Promise<void>;
+  loginWithFirebase: (idToken: string, githubAccessToken?: string) => Promise<AdminOtpChallenge | void>;
   loginDemo: () => Promise<void>;
   register: (name: string, email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
@@ -288,13 +289,37 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const loginWithFirebase = async (idToken: string, githubAccessToken?: string) => {
+  const verifyOAuthOtp = async (challengeToken: string, otp: string) => {
+    setAuthStatus('initializing');
+    try {
+      const response = await apiClient.post('/api/auth/oauth/verify-otp', {
+        challengeToken,
+        otp,
+      });
+      applyAuthResponse(response, undefined, '2FA verification failed.');
+    } catch (err) {
+      setAuthStatus('unauthenticated');
+      throw err;
+    }
+  };
+
+  const loginWithFirebase = async (idToken: string, githubAccessToken?: string): Promise<AdminOtpChallenge | void> => {
     setAuthStatus('initializing');
     try {
       const response = await apiClient.post('/api/auth/firebase', {
         idToken,
         ...(githubAccessToken ? { githubAccessToken } : {}),
       });
+      if (response.data?.success && response.data?.data?.requiresOtp) {
+        setAuthStatus('unauthenticated');
+        return {
+          requiresOtp: true,
+          challengeToken: response.data.data.challengeToken,
+          expiresAt: response.data.data.expiresAt,
+          expiresInSeconds: response.data.data.expiresInSeconds || 30,
+          emailMasked: response.data.data.emailMasked || '',
+        };
+      }
       applyAuthResponse(response, undefined, 'OAuth login failed.');
     } catch (err) {
       setAuthStatus('unauthenticated');
@@ -364,6 +389,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isAuthenticated: authStatus === 'authenticated',
         login,
         verifyAdminLoginOtp,
+        verifyOAuthOtp,
         loginWithFirebase,
         loginDemo,
         register,

@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import prisma from '../../../config/prisma';
 
-export type AuthChallengePurpose = 'ADMIN_LOGIN_OTP' | 'PASSWORD_RESET';
+export type AuthChallengePurpose = 'ADMIN_LOGIN_OTP' | 'PASSWORD_RESET' | 'OAUTH_2FA_OTP';
 
 export const OTP_VALIDITY_SECONDS = 30;
 export const OTP_VALIDITY_MS = OTP_VALIDITY_SECONDS * 1000;
@@ -154,6 +154,14 @@ export class AuthChallengeService {
   static async verifyAdminLoginOtp(params: {
     challengeToken: string;
     otp: string;
+  }) {
+    return this.verifyLoginOtp({ ...params, purpose: 'ADMIN_LOGIN_OTP' });
+  }
+
+  static async verifyLoginOtp(params: {
+    challengeToken: string;
+    otp: string;
+    purpose: 'ADMIN_LOGIN_OTP' | 'OAUTH_2FA_OTP';
   }): Promise<
     | { ok: true; userId: string; email: string; challengeId: string }
     | { ok: false; status: number; code: string; message: string; email?: string; userId?: string | null }
@@ -173,12 +181,12 @@ export class AuthChallengeService {
       where: { challengeTokenHash: hmacSha256Hex('challenge', trimmedToken) },
     });
 
-    if (!challenge || challenge.purpose !== 'ADMIN_LOGIN_OTP') {
+    if (!challenge || challenge.purpose !== params.purpose) {
       return {
         ok: false,
         status: 401,
         code: 'CHALLENGE_NOT_FOUND',
-        message: 'Admin login challenge is invalid. Please sign in again.',
+        message: 'Login verification challenge is invalid. Please sign in again.',
       };
     }
 
@@ -220,7 +228,7 @@ export class AuthChallengeService {
       };
     }
 
-    const candidateHash = hmacSha256Hex(`otp:ADMIN_LOGIN_OTP:${challenge.email}`, trimmedOtp);
+    const candidateHash = hmacSha256Hex(`otp:${params.purpose}:${challenge.email}`, trimmedOtp);
     if (!timingSafeEqualHex(candidateHash, challenge.otpHash)) {
       const inc = await prisma.authChallenge.updateMany({
         where: { id: challenge.id, attempts: { lt: challenge.maxAttempts }, invalidatedAt: null },

@@ -11,6 +11,8 @@ router.post('/admin-login/verify-otp', adminOtpRateLimiter, AuthController.verif
 router.post('/admin-login/resend-otp', adminOtpRateLimiter, AuthController.resendAdminLoginOtp);
 router.post('/demo-login', authRateLimiter, AuthController.demoLogin);
 router.post('/firebase', authRateLimiter, AuthController.firebaseLogin);
+router.post('/oauth/verify-otp', adminOtpRateLimiter, AuthController.verifyOAuthOtp);
+router.post('/oauth/resend-otp', adminOtpRateLimiter, AuthController.resendOAuthOtp);
 router.post('/logout', AuthController.logout);
 router.get('/me', authenticate, AuthController.me);
 router.post('/refresh', authRateLimiter, AuthController.refresh);

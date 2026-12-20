@@ -356,10 +356,41 @@ export class AuthService {
       });
     }
 
+    if (signInProvider === 'github.com') {
+      return {
+        requiresOtp: true as const,
+        user: {
+          id: user.id,
+          name: user.name,
+          email: user.email,
+          role: user.role,
+          avatarUrl: user.avatarUrl,
+        },
+        accessToken: null,
+        refreshToken: null,
+        isNewUser: !user.createdAt || Date.now() - new Date(user.createdAt).getTime() < 5000,
+      };
+    }
+
     return {
+      requiresOtp: false as const,
       ...(await this.issueSession(user)),
       isNewUser: !user.createdAt || Date.now() - new Date(user.createdAt).getTime() < 5000,
     };
+  }
+
+  static async completeUserOtpSession(userId: string) {
+    const user = await prisma.user.findUnique({ where: { id: userId } });
+    if (!user || user.accountStatus !== 'active') {
+      const err: any = new Error('User account is not active.');
+      err.status = 403;
+      throw err;
+    }
+    await prisma.user.update({
+      where: { id: user.id },
+      data: { lastLoginAt: new Date() },
+    });
+    return this.issueSession(user);
   }
 
   static async getUserById(id: string) {

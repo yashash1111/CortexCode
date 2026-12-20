@@ -27,10 +27,11 @@ function LoginContent() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [adminChallenge, setAdminChallenge] = useState<AdminOtpChallenge | null>(null);
+  const [otpMode, setOtpMode] = useState<'admin' | 'oauth'>('admin');
   const [adminOtp, setAdminOtp] = useState('');
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { user, loading: authLoading, login, verifyAdminLoginOtp, loginWithFirebase, loginDemo } = useAuth();
+  const { user, loading: authLoading, login, verifyAdminLoginOtp, verifyOAuthOtp, loginWithFirebase, loginDemo } = useAuth();
 
   const redirectTarget = sanitizeRedirectTarget(
     searchParams.get('redirect') || searchParams.get('next')
@@ -56,7 +57,13 @@ function LoginContent() {
         setLoading(true);
         setError('');
         try {
-          await loginWithFirebase(res.token, res.githubAccessToken);
+          const challenge = await loginWithFirebase(res.token, res.githubAccessToken);
+          if (challenge?.requiresOtp) {
+            setOtpMode('oauth');
+            setAdminChallenge(challenge);
+            setAdminOtp('');
+            return;
+          }
           router.replace(redirectTarget);
         } catch (err: unknown) {
           const apiErr = err as { response?: { data?: { error?: { message?: string } } }; message?: string };
@@ -84,6 +91,7 @@ function LoginContent() {
     try {
       const res = await login(email, password);
       if (res && res.requiresOtp) {
+        setOtpMode('admin');
         setAdminChallenge(res);
         setAdminOtp('');
         return;
@@ -138,7 +146,13 @@ function LoginContent() {
       if (!oauthRes.token || !oauthRes.user?.email) {
         throw new Error('GitHub Sign-In popup did not return a valid verified session.');
       }
-      await loginWithFirebase(oauthRes.token, oauthRes.githubAccessToken);
+      const challenge = await loginWithFirebase(oauthRes.token, oauthRes.githubAccessToken);
+      if (challenge?.requiresOtp) {
+        setOtpMode('oauth');
+        setAdminChallenge(challenge);
+        setAdminOtp('');
+        return;
+      }
       router.replace(redirectTarget);
     } catch (err: unknown) {
       const apiErr = err as { response?: { data?: { error?: { message?: string } } }; message?: string };
@@ -166,7 +180,9 @@ function LoginContent() {
   const handleResendAdminOtp = async () => {
     if (!adminChallenge) return { ok: false, error: 'No active login challenge.' };
     try {
-      const res = await apiClient.post('/api/auth/admin-login/resend-otp', {
+      const endpoint =
+        otpMode === 'oauth' ? '/api/auth/oauth/resend-otp' : '/api/auth/admin-login/resend-otp';
+      const res = await apiClient.post(endpoint, {
         challengeToken: adminChallenge.challengeToken,
       });
       const d = res.data?.data;
@@ -191,7 +207,11 @@ function LoginContent() {
   const handleVerifyAdminOtp = async (code: string) => {
     if (!adminChallenge) return { ok: false, message: 'No active login challenge.' };
     try {
-      await verifyAdminLoginOtp(adminChallenge.challengeToken, code);
+      if (otpMode === 'oauth') {
+        await verifyOAuthOtp(adminChallenge.challengeToken, code);
+      } else {
+        await verifyAdminLoginOtp(adminChallenge.challengeToken, code);
+      }
       router.replace(redirectTarget);
       return { ok: true, message: '2FA verified. Signing you in...' };
     } catch (err: unknown) {

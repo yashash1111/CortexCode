@@ -338,8 +338,68 @@ export class AuthController {
       const idToken = typeof req.body?.idToken === 'string' ? req.body.idToken : '';
       const githubAccessToken =
         typeof req.body?.githubAccessToken === 'string' ? req.body.githubAccessToken : undefined;
-      const { user, accessToken, refreshToken } = await AuthService.firebaseLogin(idToken, githubAccessToken);
-      setAuthCookies(res, accessToken, refreshToken);
+      const result = await AuthService.firebaseLogin(idToken, githubAccessToken);
+
+      if (result.requiresOtp) {
+        const oauthUser = result.user;
+        const challenge = await AuthChallengeService.issueChallenge({
+          userId: oauthUser.id,
+          email: oauthUser.email,
+          purpose: 'OAUTH_2FA_OTP',
+          ipAddress: req.ip,
+        });
+
+        const emailRes = await EmailDispatcherService.sendEmail({
+          eventId: `oauth_2fa_otp_${challenge.challengeId}`,
+          userId: oauthUser.id,
+          to: oauthUser.email,
+          subject: `CortexCode GitHub Login 2FA Code: ${challenge.otpCode}`,
+          html: `
+            <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#09090b;color:#fafafa;padding:32px;border-radius:16px;max-width:520px;margin:0 auto;">
+              <h2 style="margin:0 0 12px;color:#fff;">GitHub Login Two-Factor Verification</h2>
+              <p style="color:#a1a1aa;font-size:14px;line-height:1.6;">Hi ${oauthUser.name || 'Developer'}, enter this 6-digit verification code to complete your GitHub sign-in. This code expires in <strong>${challenge.expiresInSeconds} seconds</strong> and can only be used once.</p>
+              <div style="margin:24px 0;padding:18px;background:#18181b;border:1px solid #27272a;border-radius:12px;text-align:center;font-size:32px;font-weight:800;letter-spacing:8px;color:#38bdf8;">${challenge.otpCode}</div>
+              <p style="color:#71717a;font-size:12px;">If you did not initiate this GitHub login, ignore this email and review your account security.</p>
+            </div>
+          `,
+          text: `Your CortexCode GitHub 2FA code is: ${challenge.otpCode} (valid for ${challenge.expiresInSeconds} seconds).`,
+          tags: [{ name: 'category', value: 'oauth_2fa_otp' }],
+        });
+
+        if (!emailRes.success) {
+          return res.status(503).json({
+            success: false,
+            error: {
+              message:
+                emailRes.error ||
+                'Unable to deliver two-factor verification code to your email. Please try again shortly.',
+            },
+          });
+        }
+
+        const [localPart, domainPart] = oauthUser.email.split('@');
+        const masked =
+          localPart && domainPart
+            ? `${localPart.slice(0, 2)}${'*'.repeat(Math.max(2, localPart.length - 2))}@${domainPart}`
+            : oauthUser.email;
+
+        return res.status(200).json({
+          success: true,
+          requiresOtp: true,
+          message: 'A 6-digit 2FA verification code has been sent to your email.',
+          data: {
+            requiresOtp: true,
+            provider: 'github',
+            challengeToken: challenge.challengeToken,
+            expiresAt: challenge.expiresAt,
+            expiresInSeconds: challenge.expiresInSeconds,
+            emailMasked: masked,
+          },
+        });
+      }
+
+      const { user, accessToken, refreshToken } = result;
+      setAuthCookies(res, accessToken!, refreshToken!);
 
       recordLoginSecurityEvent(req, user).catch(console.error);
       emitRealtimeEvent({
@@ -358,6 +418,113 @@ export class AuthController {
       });
     } catch (error: any) {
       const status = typeof error?.statusCode === 'number' ? error.statusCode : 401;
+      const message = AuthController.parseErrorMessage(error);
+      return res.status(status).json({ success: false, error: { message } });
+    }
+  }
+
+  static async verifyOAuthOtp(req: Request, res: Response) {
+    try {
+      const challengeToken = typeof req.body?.challengeToken === 'string' ? req.body.challengeToken : '';
+      const otp = typeof req.body?.otp === 'string' ? req.body.otp : '';
+
+      const verification = await AuthChallengeService.verifyLoginOtp({
+        challengeToken,
+        otp,
+        purpose: 'OAUTH_2FA_OTP',
+      });
+      if (!verification.ok) {
+        return res.status(verification.status).json({
+          success: false,
+          error: { code: verification.code, message: verification.message },
+        });
+      }
+
+      const { user, accessToken, refreshToken } = await AuthService.completeUserOtpSession(verification.userId);
+      setAuthCookies(res, accessToken, refreshToken);
+
+      recordLoginSecurityEvent(req, user).catch(console.error);
+      emitRealtimeEvent({
+        eventId: `user_login_${user.id}_${Date.now()}`,
+        type: 'user_login',
+        userId: user.id,
+        title: 'User Signed In via GitHub (2FA Verified)',
+        summary: `${user.email} completed GitHub 2FA sign-in`,
+        data: { email: user.email, name: user.name },
+      });
+
+      return res.status(200).json({
+        success: true,
+        message: 'GitHub 2FA verification successful.',
+        data: { user, accessToken, refreshToken },
+      });
+    } catch (error: any) {
+      const status = typeof error?.status === 'number' ? error.status : 401;
+      const message = AuthController.parseErrorMessage(error);
+      return res.status(status).json({ success: false, error: { message } });
+    }
+  }
+
+  static async resendOAuthOtp(req: Request, res: Response) {
+    try {
+      const challengeToken = typeof req.body?.challengeToken === 'string' ? req.body.challengeToken : '';
+      const existing = await AuthChallengeService.findActiveAdminChallenge(challengeToken);
+      if (!existing || existing.purpose !== 'OAUTH_2FA_OTP' || existing.consumedAt || existing.invalidatedAt || !existing.userId) {
+        return res.status(401).json({
+          success: false,
+          error: { message: 'GitHub login challenge is invalid or completed. Please sign in again.' },
+        });
+      }
+
+      const oauthUser = await prisma.user.findUnique({
+        where: { id: existing.userId },
+        select: { id: true, name: true, email: true, accountStatus: true },
+      });
+      if (!oauthUser || oauthUser.accountStatus === 'suspended') {
+        return res.status(403).json({ success: false, error: { message: 'Account is unavailable.' } });
+      }
+
+      const challenge = await AuthChallengeService.issueChallenge({
+        userId: oauthUser.id,
+        email: oauthUser.email,
+        purpose: 'OAUTH_2FA_OTP',
+        ipAddress: req.ip,
+      });
+
+      const emailRes = await EmailDispatcherService.sendEmail({
+        eventId: `oauth_2fa_otp_${challenge.challengeId}`,
+        userId: oauthUser.id,
+        to: oauthUser.email,
+        subject: `CortexCode GitHub Login 2FA Code: ${challenge.otpCode}`,
+        html: `
+          <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;background:#09090b;color:#fafafa;padding:32px;border-radius:16px;max-width:520px;margin:0 auto;">
+            <h2 style="margin:0 0 12px;color:#fff;">New GitHub Login 2FA Code</h2>
+            <p style="color:#a1a1aa;font-size:14px;line-height:1.6;">Hi ${oauthUser.name || 'Developer'}, use this new 6-digit verification code (valid for <strong>${challenge.expiresInSeconds} seconds</strong>). Any previous code has been invalidated.</p>
+            <div style="margin:24px 0;padding:18px;background:#18181b;border:1px solid #27272a;border-radius:12px;text-align:center;font-size:32px;font-weight:800;letter-spacing:8px;color:#38bdf8;">${challenge.otpCode}</div>
+          </div>
+        `,
+        text: `Your new CortexCode GitHub 2FA code is: ${challenge.otpCode} (valid for ${challenge.expiresInSeconds} seconds).`,
+        tags: [{ name: 'category', value: 'oauth_2fa_otp' }],
+      });
+
+      if (!emailRes.success) {
+        return res.status(503).json({
+          success: false,
+          error: { message: emailRes.error || 'Failed to resend verification email.' },
+        });
+      }
+
+      return res.status(200).json({
+        success: true,
+        message: 'A new 6-digit 2FA verification code has been sent.',
+        data: {
+          challengeToken: challenge.challengeToken,
+          expiresAt: challenge.expiresAt,
+          expiresInSeconds: challenge.expiresInSeconds,
+        },
+      });
+    } catch (error: any) {
+      const status = typeof error?.status === 'number' ? error.status : 400;
       const message = AuthController.parseErrorMessage(error);
       return res.status(status).json({ success: false, error: { message } });
     }

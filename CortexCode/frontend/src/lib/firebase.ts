@@ -232,7 +232,7 @@ export async function signInWithGitHubFirebase(): Promise<FirebaseOAuthResult | 
     const provider = new GithubAuthProvider();
     provider.addScope("user:email");
     provider.addScope("read:user");
-    provider.setCustomParameters({ allow_signup: "true", prompt: "login" });
+    provider.setCustomParameters({ allow_signup: "true", prompt: "select_account" });
 
     try {
       const result = await signInWithPopup(auth, provider);
