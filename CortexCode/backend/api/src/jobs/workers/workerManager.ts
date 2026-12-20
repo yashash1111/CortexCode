@@ -15,6 +15,7 @@ interface QueueMetricSnapshot {
 
 let workersInitialized = false;
 let initializingPromise: Promise<boolean> | null = null;
+let redisQuotaTripped = false;
 const activeWorkers: Worker[] = [];
 const registeredQueues: Queue[] = [];
 let lastJobCompletedAt: string | null = null;
@@ -68,6 +69,18 @@ export async function initBackgroundWorkers(): Promise<boolean> {
         });
         w.on('failed', (job, err) => {
           console.error(`[Workers:${w.name}] Job failed (${job?.id}): ${err?.message}`);
+        });
+        w.on('error', (err) => {
+          const msg = String(err?.message || '');
+          if (msg.includes('max requests limit exceeded') || msg.includes('ERR max requests')) {
+            if (!redisQuotaTripped) {
+              redisQuotaTripped = true;
+              console.error(
+                '[Workers] Redis monthly request quota exceeded — shutting down BullMQ workers to prevent log/CPU storm until REDIS_URL is upgraded or replaced.'
+              );
+              void shutdownBackgroundWorkers().catch(() => {});
+            }
+          }
         });
         activeWorkers.push(w);
       }
