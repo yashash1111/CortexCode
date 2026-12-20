@@ -1,4 +1,5 @@
 import prisma from '../../../config/prisma';
+import { wrapUntrustedContext } from '../../../shared/utils/promptGuard';
 import { GitHubService } from '../../github/services/github.service';
 import { MemoryService } from './memory.service';
 
@@ -205,11 +206,16 @@ export class HybridRagService {
             .join('\n')}`
         : '';
 
+    const rawRetrievedData = `${indexedCode}${docContext}${githubContext}`.trim();
+    const fencedRetrievedData = rawRetrievedData
+      ? `\n\n${wrapUntrustedContext('RETRIEVED_REPOSITORY_AND_DOCUMENTS', rawRetrievedData)}`
+      : '';
+
     const verificationPolicy =
-      memorySection || continuitySection || indexedCode || docContext || githubContext
+      memorySection || continuitySection || fencedRetrievedData
         ? `\n\n[SOURCE VERIFICATION POLICY]\nCite exact file paths, symbol names, and line ranges when referencing code. Distinguish verified repository/memory/document facts from assumptions. Never invent files, functions, or commits that are not present in the verified context.`
         : '';
 
-    return `${memorySection}${continuitySection}${indexedCode}${docContext}${githubContext}${verificationPolicy}`;
+    return `${memorySection}${continuitySection}${fencedRetrievedData}${verificationPolicy}`;
   }
 }

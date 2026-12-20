@@ -155,3 +155,12 @@ test('Phase 4 Autonomous Agents & Tool Execution: specialized agents, approval g
   assert.equal(aiRoutesSrc.includes("router.post('/agents/run'"), true);
   assert.equal(aiRoutesSrc.includes("router.post('/agents/runs/:runId/approve'"), true);
 });
+
+test('Phase 5 Hardening: untrusted repository/document RAG content is fenced against prompt injection', () => {
+  const hybridRagSrc = fs.readFileSync(
+    path.resolve(__dirname, '../src/modules/ai/services/hybridRag.service.ts'),
+    'utf8'
+  );
+  assert.equal(hybridRagSrc.includes('wrapUntrustedContext'), true);
+  assert.equal(hybridRagSrc.includes('RETRIEVED_REPOSITORY_AND_DOCUMENTS'), true);
+});
