@@ -1,5 +1,5 @@
 import { Worker, Job } from 'bullmq';
-import { connection } from '../../config/redis';
+import { connection, getQueuePrefix } from '../../config/redis';
 import prisma from '../../config/prisma';
 import { PRReviewService } from '../../modules/pr-review/services/prReviewService';
 
@@ -36,7 +36,7 @@ export const prReviewWorker = new Worker(
       throw error;
     }
   },
-  { connection, concurrency: 2 }
+  { connection, prefix: getQueuePrefix(), concurrency: 2 }
 );
 
 prReviewWorker.on('error', (err) => {

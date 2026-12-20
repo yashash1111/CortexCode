@@ -163,3 +163,60 @@ test('CORS allowlist strips wildcard origins and excludes production defaults in
     else process.env.IS_STAGING = prevStaging;
   }
 });
+
+test('BullMQ queues and workers isolate keyspaces per environment and validate startup env', () => {
+  const { getQueuePrefix } = require('../dist/config/redis');
+  const prevStaging = process.env.IS_STAGING;
+  const prevNodeEnv = process.env.NODE_ENV;
+  try {
+    delete process.env.IS_STAGING;
+    process.env.NODE_ENV = 'production';
+    const prodPrefix = getQueuePrefix();
+    process.env.IS_STAGING = 'true';
+    const stagingPrefix = getQueuePrefix();
+
+    assert.equal(prodPrefix, 'cortexcode:production');
+    assert.equal(stagingPrefix, 'cortexcode:staging');
+    assert.notEqual(prodPrefix, stagingPrefix);
+  } finally {
+    if (prevStaging === undefined) delete process.env.IS_STAGING;
+    else process.env.IS_STAGING = prevStaging;
+    if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevNodeEnv;
+  }
+
+  for (const f of [
+    'backend/api/src/jobs/queues/pr_review.queue.ts',
+    'backend/api/src/jobs/queues/indexing.queue.ts',
+    'backend/api/src/jobs/queues/doc_ingestion.queue.ts',
+    'backend/api/src/jobs/queues/resume_analysis.queue.ts',
+    'backend/api/src/jobs/workers/pr_review.worker.ts',
+    'backend/api/src/jobs/workers/indexing.worker.ts',
+    'backend/api/src/jobs/workers/doc_ingestion.worker.ts',
+    'backend/api/src/jobs/workers/resume_analysis.worker.ts',
+  ]) {
+    assert.equal(readRepo(f).includes('getQueuePrefix()'), true, `${f} must use getQueuePrefix()`);
+  }
+
+  const wm = readRepo('backend/api/src/jobs/workers/workerManager.ts');
+  assert.equal(wm.includes('validateBackendEnvAtStartup()'), true);
+});
+
+test('Staging email dispatcher blocks non-allowlisted production recipients', () => {
+  const { isStagingEmailRecipientAllowed } = require('../dist/modules/notifications/services/emailDispatcher.service');
+  const prevStaging = process.env.IS_STAGING;
+  const prevAllow = process.env.STAGING_EMAIL_ALLOWLIST;
+  try {
+    process.env.IS_STAGING = 'true';
+    process.env.STAGING_EMAIL_ALLOWLIST = 'qa-lead@company.io';
+    assert.equal(isStagingEmailRecipientAllowed('real.customer@gmail.com'), false);
+    assert.equal(isStagingEmailRecipientAllowed('e2e-user@cortexcode.test'), true);
+    assert.equal(isStagingEmailRecipientAllowed('qa+staging@company.io'), true);
+    assert.equal(isStagingEmailRecipientAllowed('qa-lead@company.io'), true);
+  } finally {
+    if (prevStaging === undefined) delete process.env.IS_STAGING;
+    else process.env.IS_STAGING = prevStaging;
+    if (prevAllow === undefined) delete process.env.STAGING_EMAIL_ALLOWLIST;
+    else process.env.STAGING_EMAIL_ALLOWLIST = prevAllow;
+  }
+});

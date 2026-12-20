@@ -1,8 +1,8 @@
 import { Queue } from 'bullmq';
-import { connection } from '../../config/redis';
+import { connection, getQueuePrefix } from '../../config/redis';
 import prisma from '../../config/prisma';
 
-export const indexingQueue = new Queue('repository-indexing', { connection });
+export const indexingQueue = new Queue('repository-indexing', { connection, prefix: getQueuePrefix() });
 
 indexingQueue.on('error', (err) => {
   console.error('[IndexingQueue] Redis error:', err.message);

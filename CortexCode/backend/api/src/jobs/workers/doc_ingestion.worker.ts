@@ -1,6 +1,6 @@
 import { Worker, Job } from 'bullmq';
 import fs from 'fs/promises';
-import { connection } from '../../config/redis';
+import { connection, getQueuePrefix } from '../../config/redis';
 import prisma from '../../config/prisma';
 import { emitRealtimeEvent } from '../../modules/realtime/socket.service';
 import { AIClient } from '../../modules/ai/services/ai.client';
@@ -215,7 +215,7 @@ export const docIngestionWorker = new Worker(
       throw error;
     }
   },
-  { connection, concurrency: 2 }
+  { connection, prefix: getQueuePrefix(), concurrency: 2 }
 );
 
 docIngestionWorker.on('error', (err) => {

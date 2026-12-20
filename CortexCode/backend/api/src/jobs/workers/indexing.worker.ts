@@ -1,6 +1,6 @@
 import { Worker, Job } from 'bullmq';
 import crypto from 'crypto';
-import { connection } from '../../config/redis';
+import { connection, getQueuePrefix } from '../../config/redis';
 import prisma from '../../config/prisma';
 import { AIClient } from '../../modules/ai/services/ai.client';
 import { EmbeddingService } from '../../modules/ai/services/embeddingService';
@@ -390,7 +390,7 @@ export const indexingWorker = new Worker(
       throw error;
     }
   },
-  { connection, concurrency: 2 }
+  { connection, prefix: getQueuePrefix(), concurrency: 2 }
 );
 
 indexingWorker.on('error', (err) => {

@@ -1,8 +1,8 @@
 import { Queue } from 'bullmq';
-import { connection } from '../../config/redis';
+import { connection, getQueuePrefix } from '../../config/redis';
 import { processResumeAnalysisPipeline } from '../../modules/resume-analyzer/services/resumePipeline';
 
-export const resumeAnalysisQueue = new Queue('resume-analysis', { connection });
+export const resumeAnalysisQueue = new Queue('resume-analysis', { connection, prefix: getQueuePrefix() });
 
 resumeAnalysisQueue.on('error', (err) => {
   console.error('[ResumeAnalysisQueue] Redis error:', err.message);

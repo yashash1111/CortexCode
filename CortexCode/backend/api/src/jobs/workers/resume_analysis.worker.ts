@@ -1,5 +1,5 @@
 import { Worker, Job } from 'bullmq';
-import { connection } from '../../config/redis';
+import { connection, getQueuePrefix } from '../../config/redis';
 import { processResumeAnalysisPipeline } from '../../modules/resume-analyzer/services/resumePipeline';
 
 interface ResumeAnalysisJobData {
@@ -20,6 +20,7 @@ export const resumeAnalysisWorker = new Worker<ResumeAnalysisJobData>(
   },
   {
     connection,
+    prefix: getQueuePrefix(),
     concurrency: 2,
   }
 );

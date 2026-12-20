@@ -1,7 +1,7 @@
 import { Queue } from 'bullmq';
-import { connection } from '../../config/redis';
+import { connection, getQueuePrefix } from '../../config/redis';
 
-export const prReviewQueue = new Queue('pr-review', { connection });
+export const prReviewQueue = new Queue('pr-review', { connection, prefix: getQueuePrefix() });
 
 prReviewQueue.on('error', (err) => {
   console.error('[PRReviewQueue] Redis error:', err.message);

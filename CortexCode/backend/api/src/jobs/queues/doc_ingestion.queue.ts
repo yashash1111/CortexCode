@@ -1,8 +1,8 @@
 import { Queue } from 'bullmq';
-import { connection } from '../../config/redis';
+import { connection, getQueuePrefix } from '../../config/redis';
 import prisma from '../../config/prisma';
 
-export const docIngestionQueue = new Queue('doc-ingestion', { connection });
+export const docIngestionQueue = new Queue('doc-ingestion', { connection, prefix: getQueuePrefix() });
 
 docIngestionQueue.on('error', (err) => {
   console.error('[DocIngestionQueue] Redis error:', err.message);

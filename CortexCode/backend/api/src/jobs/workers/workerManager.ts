@@ -1,5 +1,6 @@
 import type { Queue, Worker } from 'bullmq';
 import { checkRedisHealth, connection } from '../../config/redis';
+import { validateBackendEnvAtStartup } from '../../config/env';
 import prisma from '../../config/prisma';
 
 interface QueueMetricSnapshot {
@@ -24,6 +25,7 @@ export async function initBackgroundWorkers(): Promise<boolean> {
   if (initializingPromise) return initializingPromise;
 
   initializingPromise = (async () => {
+    validateBackendEnvAtStartup();
     const ready = await checkRedisHealth();
     if (!ready) {
       return false;

@@ -127,6 +127,25 @@ function getSmtpTransporter(): { transporter: nodemailer.Transporter; provider: 
   return null;
 }
 
+export function isStagingEmailRecipientAllowed(recipient: string): boolean {
+  const isStaging =
+    process.env.IS_STAGING === 'true' ||
+    (process.env.APP_ENV || '').trim().toLowerCase() === 'staging' ||
+    (process.env.ENVIRONMENT || '').trim().toLowerCase() === 'staging';
+  if (!isStaging) return true;
+
+  const email = (recipient || '').trim().toLowerCase();
+  if (!email) return false;
+  if (email.endsWith('@cortexcode.test') || email.endsWith('@example.com') || email.includes('+staging@')) {
+    return true;
+  }
+  const allowlist = (process.env.STAGING_EMAIL_ALLOWLIST || '')
+    .split(',')
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+  return allowlist.includes(email);
+}
+
 export class EmailDispatcherService {
   private static readonly MAX_RETRIES = 3;
 
@@ -143,6 +162,13 @@ export class EmailDispatcherService {
    * with automatic retries on transient failures and structured server-side logging.
    */
   static async sendEmail(input: EmailDispatchInput): Promise<EmailDispatchResult> {
+    if (!isStagingEmailRecipientAllowed(input.to)) {
+      return {
+        success: false,
+        provider: 'smtp',
+        error: 'Blocked outbound email in staging: recipient is not in staging allowlist.',
+      };
+    }
     const cfg = getEmailProviderConfig();
 
     // Idempotency guard: never send the same eventId twice through email

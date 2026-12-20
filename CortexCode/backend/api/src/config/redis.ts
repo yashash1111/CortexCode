@@ -16,6 +16,21 @@ const EXPLICIT_REDIS_URL = normalizeRedisUrl(process.env.REDIS_URL);
 const REDIS_URL = EXPLICIT_REDIS_URL || 'redis://localhost:6379';
 const IS_TLS = REDIS_URL.startsWith('rediss://');
 
+/**
+ * Returns an environment-namespaced BullMQ Redis key prefix so staging,
+ * development, test, and production queues/jobs can never collide.
+ */
+export function getQueuePrefix(): string {
+  const isStaging =
+    process.env.IS_STAGING === 'true' ||
+    (process.env.APP_ENV || '').trim().toLowerCase() === 'staging' ||
+    (process.env.ENVIRONMENT || '').trim().toLowerCase() === 'staging';
+  if (isStaging) return 'cortexcode:staging';
+  const nodeEnv = (process.env.NODE_ENV || 'development').trim().toLowerCase();
+  const safeEnv = nodeEnv.replace(/[^a-z0-9_-]/g, '') || 'development';
+  return `cortexcode:${safeEnv}`;
+}
+
 export const connection = new Redis(REDIS_URL, {
   maxRetriesPerRequest: null,
   enableReadyCheck: true,
