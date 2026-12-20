@@ -367,11 +367,21 @@ export class AuthController {
         });
 
         if (!emailRes.success) {
+          console.error('[AuthController.firebaseLogin] OAuth 2FA OTP email delivery failed:', {
+            userId: oauthUser.id,
+            provider: emailRes.provider,
+            error: emailRes.error,
+          });
+          await prisma.authChallenge
+            .updateMany({
+              where: { id: challenge.challengeId, consumedAt: null, invalidatedAt: null },
+              data: { invalidatedAt: new Date() },
+            })
+            .catch(() => {});
           return res.status(503).json({
             success: false,
             error: {
               message:
-                emailRes.error ||
                 'Unable to deliver two-factor verification code to your email. Please try again shortly.',
             },
           });
@@ -508,9 +518,20 @@ export class AuthController {
       });
 
       if (!emailRes.success) {
+        console.error('[AuthController.resendOAuthOtp] OAuth 2FA OTP resend failed:', {
+          userId: oauthUser.id,
+          provider: emailRes.provider,
+          error: emailRes.error,
+        });
+        await prisma.authChallenge
+          .updateMany({
+            where: { id: challenge.challengeId, consumedAt: null, invalidatedAt: null },
+            data: { invalidatedAt: new Date() },
+          })
+          .catch(() => {});
         return res.status(503).json({
           success: false,
-          error: { message: emailRes.error || 'Failed to resend verification email.' },
+          error: { message: 'Unable to resend two-factor verification email right now. Please try again shortly.' },
         });
       }
 

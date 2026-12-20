@@ -10,6 +10,43 @@ if (typeof net.setDefaultAutoSelectFamily === 'function') {
   net.setDefaultAutoSelectFamily(false);
 }
 
+const ipv4Cache = new Map<string, { ip: string; expiresAt: number }>();
+
+/**
+ * Resolve a hostname strictly to an IPv4 address so Nodemailer's internal
+ * `shared.resolveHostname` (which otherwise calls `resolve6` and randomly
+ * selects/falls back to IPv6) never attempts an IPv6 socket connection.
+ */
+export async function resolveIpv4Host(hostname: string): Promise<string> {
+  const trimmed = hostname.trim();
+  if (!trimmed || net.isIPv4(trimmed)) {
+    return trimmed;
+  }
+
+  const cached = ipv4Cache.get(trimmed);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.ip;
+  }
+
+  try {
+    const v4Addresses = await dns.promises.resolve4(trimmed);
+    if (v4Addresses.length > 0 && net.isIPv4(v4Addresses[0])) {
+      ipv4Cache.set(trimmed, { ip: v4Addresses[0], expiresAt: Date.now() + 5 * 60 * 1000 });
+      return v4Addresses[0];
+    }
+  } catch {
+    // Fall through to dns.lookup with family: 4
+  }
+
+  const lookedUp = await dns.promises.lookup(trimmed, { family: 4 });
+  if (lookedUp?.address && net.isIPv4(lookedUp.address)) {
+    ipv4Cache.set(trimmed, { ip: lookedUp.address, expiresAt: Date.now() + 5 * 60 * 1000 });
+    return lookedUp.address;
+  }
+
+  throw new Error(`Unable to resolve IPv4 address for SMTP host ${trimmed}`);
+}
+
 const ipv4OnlyLookup = (
   hostname: string,
   options: dns.LookupOneOptions | dns.LookupAllOptions,
@@ -82,77 +119,113 @@ export function getEmailProviderConfig() {
 let smtpTransporter: nodemailer.Transporter | null = null;
 let smtpTransporterKey = '';
 
-function getSmtpTransporter(): { transporter: nodemailer.Transporter; provider: 'resend_smtp' | 'smtp' } | null {
+async function createIpv4SmtpTransport(opts: {
+  hostname: string;
+  port: number;
+  secure: boolean;
+  user: string;
+  pass: string;
+}): Promise<nodemailer.Transporter> {
+  const ipv4Host = await resolveIpv4Host(opts.hostname);
+  return nodemailer.createTransport({
+    host: ipv4Host,
+    port: opts.port,
+    secure: opts.secure,
+    family: 4,
+    autoSelectFamily: false,
+    lookup: ipv4OnlyLookup,
+    servername: opts.hostname,
+    tls: { servername: opts.hostname },
+    pool: true,
+    maxConnections: 5,
+    connectionTimeout: 8000,
+    greetingTimeout: 8000,
+    socketTimeout: 10000,
+    auth: {
+      user: opts.user,
+      pass: opts.pass,
+    },
+  } as any);
+}
+
+async function getSmtpTransporter(overridePort?: number): Promise<{
+  transporter: nodemailer.Transporter;
+  provider: 'resend_smtp' | 'smtp';
+  hostname: string;
+  port: number;
+  user: string;
+  pass: string;
+} | null> {
   const cfg = getEmailProviderConfig();
 
   // Resend SMTP takes priority when RESEND_API_KEY / RESEND_SMTP_PASS is present and SMTP_HOST is unset or smtp.resend.com
   if (cfg.resendSmtpPass && (!cfg.smtpHost || cfg.smtpHost === 'smtp.resend.com')) {
-    const port = Number(process.env.RESEND_SMTP_PORT || process.env.SMTP_PORT || 465);
+    const port = overridePort ?? Number(process.env.RESEND_SMTP_PORT || process.env.SMTP_PORT || 465);
     const key = `resend:${port}:${cfg.resendSmtpPass.slice(0, 8)}`;
     if (!smtpTransporter || smtpTransporterKey !== key) {
-      smtpTransporter = nodemailer.createTransport({
-        host: 'smtp.resend.com',
+      smtpTransporter = await createIpv4SmtpTransport({
+        hostname: 'smtp.resend.com',
         port,
         secure: port === 465,
-        family: 4,
-        autoSelectFamily: false,
-        lookup: ipv4OnlyLookup,
-        tls: { servername: 'smtp.resend.com' },
-        pool: true,
-        maxConnections: 5,
-        connectionTimeout: 8000,
-        socketTimeout: 8000,
-        auth: {
-          user: 'resend',
-          pass: cfg.resendSmtpPass,
-        },
-      } as any);
+        user: 'resend',
+        pass: cfg.resendSmtpPass,
+      });
       smtpTransporterKey = key;
     }
-    return { transporter: smtpTransporter, provider: 'resend_smtp' };
+    return {
+      transporter: smtpTransporter,
+      provider: 'resend_smtp',
+      hostname: 'smtp.resend.com',
+      port,
+      user: 'resend',
+      pass: cfg.resendSmtpPass,
+    };
   }
 
   if (cfg.customSmtpConfigured) {
-    const port = Number(process.env.SMTP_PORT || 587);
+    const port = overridePort ?? Number(process.env.SMTP_PORT || 587);
     const key = `smtp:${cfg.smtpHost}:${port}:${cfg.smtpUser}`;
     if (!smtpTransporter || smtpTransporterKey !== key) {
-      smtpTransporter = nodemailer.createTransport({
-        host: cfg.smtpHost,
+      smtpTransporter = await createIpv4SmtpTransport({
+        hostname: cfg.smtpHost,
         port,
         secure: port === 465 || process.env.SMTP_SECURE === 'true',
-        family: 4,
-        autoSelectFamily: false,
-        lookup: ipv4OnlyLookup,
-        tls: { servername: cfg.smtpHost },
-        pool: true,
-        connectionTimeout: 8000,
-        socketTimeout: 8000,
-        auth: { user: cfg.smtpUser, pass: cfg.smtpPass },
-      } as any);
+        user: cfg.smtpUser,
+        pass: cfg.smtpPass,
+      });
       smtpTransporterKey = key;
     }
-    return { transporter: smtpTransporter, provider: 'smtp' };
+    return {
+      transporter: smtpTransporter,
+      provider: 'smtp',
+      hostname: cfg.smtpHost,
+      port,
+      user: cfg.smtpUser,
+      pass: cfg.smtpPass,
+    };
   }
 
   if (cfg.gmailSmtpConfigured) {
-    const key = `gmail:${cfg.gmailUser}`;
+    const port = overridePort ?? 465;
+    const key = `gmail:${port}:${cfg.gmailUser}`;
     if (!smtpTransporter || smtpTransporterKey !== key) {
-      smtpTransporter = nodemailer.createTransport({
-        host: 'smtp.gmail.com',
-        port: 465,
-        secure: true,
-        family: 4,
-        autoSelectFamily: false,
-        lookup: ipv4OnlyLookup,
-        tls: { servername: 'smtp.gmail.com' },
-        pool: true,
-        connectionTimeout: 8000,
-        socketTimeout: 8000,
-        auth: { user: cfg.gmailUser, pass: cfg.gmailPass },
-      } as any);
+      smtpTransporter = await createIpv4SmtpTransport({
+        hostname: 'smtp.gmail.com',
+        port,
+        secure: port === 465,
+        user: cfg.gmailUser,
+        pass: cfg.gmailPass,
+      });
       smtpTransporterKey = key;
     }
-    return { transporter: smtpTransporter, provider: 'smtp' };
+    return {
+      transporter: smtpTransporter,
+      provider: 'smtp',
+      hostname: 'smtp.gmail.com',
+      port,
+      user: cfg.gmailUser,
+      pass: cfg.gmailPass,
+    };
   }
 
   return null;
@@ -251,16 +324,22 @@ export class EmailDispatcherService {
 
       // If Resend API rejects (e.g. unverified sender or network outage), fall back to custom/Gmail SMTP if configured
       if (cfg.customSmtpConfigured || cfg.gmailSmtpConfigured) {
-        const fallbackSmtp = getSmtpTransporter();
+        const fallbackSmtp = await getSmtpTransporter().catch((err) => {
+          console.error('[EmailDispatcher] Failed to initialize fallback SMTP transport:', err?.message || err);
+          return null;
+        });
         if (fallbackSmtp && fallbackSmtp.provider === 'smtp') {
-          console.info(`[EmailDispatcher] Falling back to ${fallbackSmtp.provider} for ${input.to}`);
+          console.info(`[EmailDispatcher] Falling back to ${fallbackSmtp.provider} (${fallbackSmtp.hostname}:${fallbackSmtp.port}) for ${input.to}`);
           return this.sendViaSmtp(input, cfg.from, fallbackSmtp.transporter, 'smtp');
         }
       }
       return lastResult;
     }
 
-    const smtp = getSmtpTransporter();
+    const smtp = await getSmtpTransporter().catch((err) => {
+      console.error('[EmailDispatcher] Failed to initialize SMTP transport:', err?.message || err);
+      return null;
+    });
     if (smtp) {
       let lastSmtpResult: EmailDispatchResult = {
         success: false,
@@ -274,6 +353,18 @@ export class EmailDispatcherService {
           await this.sleep(400 * Math.pow(2, attempt - 1));
         }
       }
+
+      // If port 587 failed (e.g. outbound 587 blocked on host), try SMTPS port 465 over IPv4 for supported hosts
+      if (smtp.port === 587 && (smtp.hostname === 'smtp.gmail.com' || smtp.hostname === 'smtp.resend.com')) {
+        console.warn(`[EmailDispatcher] Port 587 failed for ${smtp.hostname}; retrying over SMTPS port 465 (IPv4)`);
+        const smtps = await getSmtpTransporter(465).catch(() => null);
+        if (smtps) {
+          const smtpsRes = await this.sendViaSmtp(input, cfg.from, smtps.transporter, smtps.provider);
+          if (smtpsRes.success) return smtpsRes;
+          lastSmtpResult = smtpsRes;
+        }
+      }
+
       return lastSmtpResult;
     }
 
@@ -383,6 +474,7 @@ export class EmailDispatcherService {
       return { success: true, provider, providerMessageId: info.messageId };
     } catch (err: any) {
       const errMsg = err?.message || 'SMTP delivery failed';
+      console.error(`[EmailDispatcher] SMTP delivery failed provider=${provider} to=${input.to}: ${errMsg}`);
       await this.recordAttempt(input, provider, 'failed', undefined, errMsg);
       return { success: false, provider, error: errMsg };
     }

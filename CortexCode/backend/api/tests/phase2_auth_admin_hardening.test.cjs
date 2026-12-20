@@ -70,7 +70,9 @@ test('GitHub login button and IPv4-only SMTP transport configuration', () => {
   assert.equal(loginSrc.includes('GitBranch'), false);
   assert.equal(emailDispatcherSrc.includes("dns.setDefaultResultOrder('ipv4first')"), true);
   assert.equal(emailDispatcherSrc.includes('setDefaultAutoSelectFamily(false)'), true);
-  assert.equal(emailDispatcherSrc.includes('ipv4OnlyLookup'), true);
+  assert.equal(emailDispatcherSrc.includes('resolveIpv4Host'), true);
+  assert.equal(emailDispatcherSrc.includes('dns.promises.resolve4'), true);
+  assert.equal(emailDispatcherSrc.includes('servername: opts.hostname'), true);
   assert.equal(emailDispatcherSrc.includes('autoSelectFamily: false'), true);
   assert.equal(appSrc.includes("dns.setDefaultResultOrder('ipv4first')"), true);
 });
